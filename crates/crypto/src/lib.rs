@@ -5,8 +5,11 @@
 //! - сообщения — `Noise_K`: одно письмо, прочесть которое может только владелец ключа, а
 //!   отправителя подтверждает сам шифр;
 //! - звонки — `Noise_KK`: обе стороны знают ключи друг друга, а ключ разговора временный. Тот,
-//!   кто позже украдёт долгий ключ, записанный разговор не расшифрует.
+//!   кто позже украдёт долгий ключ, записанный разговор не расшифрует;
+//! - знакомство без сервера — `Noise_XX`, подробнее в `meeting`.
 
+mod backup;
+mod meeting;
 mod tunnel;
 mod vault;
 
@@ -17,6 +20,8 @@ use sha2::{Digest, Sha512};
 use snow::{Builder, HandshakeState};
 use zeroize::Zeroizing;
 
+pub use backup::{open_backup, seal_backup};
+pub use meeting::{Channel, MAX_SIGNAL, Meeting, Secret};
 pub use tunnel::Tunnel;
 pub use vault::Sealer;
 
@@ -58,6 +63,16 @@ impl PublicKey {
     pub fn to_text(&self) -> String {
         encode(&self.0)
     }
+
+    /// Отпечаток: по нему человека без аккаунта отличают от остальных.
+    pub fn mark(&self) -> [u8; 32] {
+        digest(&[b"p2call/user/1", self.0.as_slice()].concat())
+    }
+}
+
+/// SHA-256: для отпечатков и проверки, что текст скопирован целиком.
+pub fn digest(data: &[u8]) -> [u8; 32] {
+    sha2::Sha256::digest(data).into()
 }
 
 /// Ключ этого устройства. Закрытая часть никогда его не покидает.
@@ -125,12 +140,7 @@ impl Identity {
             .remote_public_key(&to.0)?
             .prologue(&prologue)?
             .build_initiator()?;
-        let mut padded = Zeroizing::new(Vec::with_capacity(text.len() + PADDING + 4));
-        padded.extend_from_slice(&(text.len() as u32).to_le_bytes());
-        padded.extend_from_slice(text);
-        let full = padded.len().next_multiple_of(PADDING);
-        padded.resize(full, 0);
-        Ok(encode(&write(&mut state, &padded)?))
+        Ok(encode(&write(&mut state, &pad(text))?))
     }
 
     /// Открывает сообщение и заодно убеждается, что его написал владелец ключа `from`.
@@ -141,10 +151,7 @@ impl Identity {
             .remote_public_key(&from.0)?
             .prologue(&prologue)?
             .build_responder()?;
-        let padded = Zeroizing::new(read(&mut state, &decode(sealed)?)?);
-        let (length, text) = padded.split_first_chunk().context("сообщение обрезано")?;
-        let length = u32::from_le_bytes(*length) as usize;
-        Ok(text.get(..length).context("сообщение обрезано")?.to_vec())
+        unpad(&Zeroizing::new(read(&mut state, &decode(sealed)?)?))
     }
 
     /// Начинает звонок: возвращает незаконченное рукопожатие и предложение для собеседника.
@@ -217,6 +224,22 @@ impl Received {
         let answer = write(&mut self.0, &key)?;
         Ok((key, encode(&answer)))
     }
+}
+
+/// Дополняет нулями до круглой длины.
+fn pad(data: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut padded = Zeroizing::new(Vec::with_capacity(data.len() + PADDING + 4));
+    padded.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    padded.extend_from_slice(data);
+    let full = padded.len().next_multiple_of(PADDING);
+    padded.resize(full, 0);
+    padded
+}
+
+fn unpad(padded: &[u8]) -> Result<Vec<u8>> {
+    let (length, data) = padded.split_first_chunk().context("сообщение обрезано")?;
+    let length = u32::from_le_bytes(*length) as usize;
+    Ok(data.get(..length).context("сообщение обрезано")?.to_vec())
 }
 
 fn write(state: &mut HandshakeState, payload: &[u8]) -> Result<Vec<u8>> {

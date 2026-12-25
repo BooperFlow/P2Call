@@ -85,10 +85,9 @@ async fn deliver(
         };
         let Some(online) = online.upgrade() else { return };
         let Some(from) = online.device() else { return };
-        let arguments = json!({ "p_from": from, "p_to": device, "p_body": body });
         for attempt in 0..3 {
-            match online.client.call::<bool>("signal", arguments.clone()).await {
-                Ok(_) => break,
+            match online.signal(&from, &device, &body).await {
+                Ok(()) => break,
                 Err(error) => tracing::info!("сигнал: {}", p2c_net::explain(&error)),
             }
             tokio::time::sleep(Duration::from_millis(300 << attempt)).await;

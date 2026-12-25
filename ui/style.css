@@ -97,6 +97,13 @@ label.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
 .base > header { display: flex; align-items: center; gap: 4px; min-height: 44px; padding-left: 8px; margin-bottom: 4px; }
 .base > header h2 { font-size: 15px; color: var(--mint); }
 .warm { color: var(--warm); }
+.or { display: flex; align-items: center; gap: 12px; color: var(--soft); font-size: 13px; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.card { display: grid; gap: 10px; padding: 12px; border-radius: 10px; background: var(--raised); }
+.item.warm { color: var(--warm); height: auto; }
+.item.warm .icon { color: var(--warm); }
+.qr { width: min(260px, 100%); aspect-ratio: 1; align-self: center; border-radius: 10px; image-rendering: pixelated; }
+.scan { width: 100%; max-height: 60vh; border-radius: 10px; background: #000; object-fit: cover; }
 .hint { padding: 4px 8px 8px; color: var(--soft); font-size: 13px; }
 
 .face { --size: 32px; position: relative; width: var(--size); height: var(--size); border-radius: 50%; flex: none; display: grid; place-items: center; color: #10241f; font-weight: 650; font-size: calc(var(--size) * 0.42); }

@@ -65,6 +65,40 @@ adb shell am start -W -n "$package/app.p2call.MainActivity"
 sees "Подключение к базе"
 alive="$(adb shell pidof "$package" || true)"
 [ -n "$alive" ] || { echo "После повторного запуска приложения нет среди процессов"; exit 1; }
+# Жизнь без аккаунта. Сети нет нарочно: проверка не должна трогать чужие публичные узлы.
+adb shell cmd connectivity airplane-mode enable
+tap() {
+  sees "$1"
+  # Нужен сам элемент с таким текстом, а не тот, где он встречается среди прочего.
+  local place
+  place="$(grep -oE "(text|content-desc)=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" android-shots/ui.xml | tail -1 | grep -oE '[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+' | tr '][' ',,')"
+  [ -n "$place" ] || { echo "Не нашли, куда нажать: «$1»"; return 1; }
+  local x1 y1 x2 y2
+  IFS=, read -r x1 y1 _ x2 y2 <<<"$place"
+  adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+}
+tap "Без аккаунта"
+sees "Нужно только имя: его увидят друзья"
+tap "Как вас зовут"
+sleep 2
+adb shell input text Sasha
+adb shell input keyevent KEYCODE_ENTER
+sees "Друзья без аккаунта"
+adb exec-out screencap -p > android-shots/open.png
+# Ссылка друга открывает приложение, но сама никого не добавляет.
+adb shell am start -W -a android.intent.action.VIEW -d "p2call:proverka" "$package"
+sees "Прийти по ссылке друга"
+sees "p2call:proverka"
+adb exec-out screencap -p > android-shots/invite.png
+tap "Сканировать QR-код"
+sees "Наведите на QR-код"
+sleep 3
+adb exec-out screencap -p > android-shots/scan.png
+# Имя и ключ на месте и после перезапуска.
+adb shell am force-stop "$package"
+adb shell am start -W -n "$package/app.p2call.MainActivity"
+sees "Друзья без аккаунта"
+sees "Sasha"
 # Вызов приходит на заблокированный телефон с погашенным экраном и занимает весь экран.
 ring() { adb shell am broadcast -n "$package/app.p2call.RehearsalReceiver" --ez on "$1" >/dev/null; }
 top() { adb shell dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:' | head -1; }
@@ -76,7 +110,7 @@ sees "Звонит вам в P2Call"
 sees "Ответить"
 adb exec-out screencap -p > android-shots/ring.png
 top | grep -q RingActivity
-if grep -q "Подключение к базе" android-shots/ui.xml; then echo "Поверх блокировки видно приложение"; exit 1; fi
+if grep -q "Друзья без аккаунта" android-shots/ui.xml; then echo "Поверх блокировки видно приложение"; exit 1; fi
 # Звонить перестали — окно ушло само.
 ring false
 for _ in $(seq 10); do top | grep -q RingActivity || break; sleep 1; done
@@ -84,5 +118,5 @@ if top | grep -q RingActivity; then echo "Окно вызова осталось
 adb logcat -d > android-shots/log.txt
 if crashed android-shots/log.txt; then grep -A20 "FATAL EXCEPTION" android-shots/log.txt; exit 1; fi
 started="$(grep -cE "Start proc [0-9]+:$package/" android-shots/log.txt)"
-[ "$started" = 2 ] || { echo "Приложение запускалось $started раза вместо двух"; exit 1; }
+[ "$started" = 3 ] || { echo "Приложение запускалось $started раза вместо трёх"; exit 1; }
 echo "Приложение работает"

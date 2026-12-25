@@ -7,9 +7,11 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 base64.workspace = true
 chacha20poly1305 = "0.11"
 getrandom = "0.4"
+hmac = "0.13"
 sha2 = "0.11"
 snow = "0.10"
 zeroize = "1"

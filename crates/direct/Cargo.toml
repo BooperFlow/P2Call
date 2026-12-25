@@ -8,5 +8,8 @@ license.workspace = true
 [dependencies]
 p2c-crypto.workspace = true
 anyhow.workspace = true
+if-addrs = "0.16"
+parking_lot.workspace = true
+socket2 = "0.6"
 tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true

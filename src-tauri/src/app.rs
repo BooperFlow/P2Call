@@ -21,6 +21,8 @@ pub struct App {
     handle: Mutex<Option<AppHandle>>,
     visible: AtomicBool,
     /// Разговор, который попросили открыть, пока окна ещё не было.
+    /// Ссылка друга, которой открыли приложение, пока страницы ещё не было.
+    invite: Mutex<Option<String>>,
     requested: Mutex<Option<String>>,
     #[cfg(target_os = "android")]
     staying: Mutex<Option<bool>>,
@@ -58,7 +60,7 @@ impl App {
                     app.on_event(event);
                 }
             });
-            Core::new(Options { dir, guard: Guard::System }, emit)
+            Core::new(Options::new(dir, Guard::System), emit)
         })?;
         let app = Arc::new(Self {
             core,
@@ -66,6 +68,7 @@ impl App {
             handle: Mutex::default(),
             visible: AtomicBool::new(false),
             requested: Mutex::default(),
+            invite: Mutex::default(),
             #[cfg(target_os = "android")]
             staying: Mutex::default(),
             #[cfg(windows)]
@@ -192,6 +195,18 @@ impl App {
         }
     }
 
+    /// Окно открыто, пусть и без фокуса: на ПК рядом с ним работают в других программах.
+    pub fn is_shown(&self) -> bool {
+        #[cfg(target_os = "android")]
+        return self.is_visible();
+        #[cfg(not(target_os = "android"))]
+        {
+            use tauri::Manager;
+            let window = self.handle().ok().and_then(|h| h.get_webview_window("main"));
+            window.is_some_and(|w| w.is_visible().unwrap_or(true))
+        }
+    }
+
     pub fn is_visible(&self) -> bool {
         self.visible.load(Relaxed)
     }
@@ -212,6 +227,23 @@ impl App {
             }
             Choice::Open => {}
         }
+    }
+
+    /// Приложение открыли ссылкой друга. Ссылку мог подсунуть кто угодно, поэтому страница только
+    /// показывает её, а решает человек.
+    #[cfg(target_os = "android")]
+    pub fn invited(&self, link: String) {
+        if link.len() > 4000 {
+            return;
+        }
+        *self.invite.lock() = Some(link);
+        if let Ok(handle) = self.handle() {
+            let _ = handle.emit("invite", ());
+        }
+    }
+
+    pub fn take_invite(&self) -> Option<String> {
+        self.invite.lock().take()
     }
 
     pub fn take_requested(&self) -> Option<String> {

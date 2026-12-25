@@ -248,9 +248,18 @@ impl Voice {
         });
         let voice = Arc::downgrade(self);
         tokio::spawn(async move {
-            let servers = resolve(STUN.iter().map(|host| (*host).to_owned()).collect()).await;
-            if let Some(voice) = voice.upgrade() {
-                *voice.servers.write() = servers;
+            // Приложение могло запуститься раньше, чем появилась сеть.
+            let mut pause = 5;
+            while voice.strong_count() > 0 {
+                let servers = resolve(STUN.iter().map(|host| (*host).to_owned()).collect()).await;
+                if !servers.is_empty() {
+                    if let Some(voice) = voice.upgrade() {
+                        *voice.servers.write() = servers;
+                    }
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(pause)).await;
+                pause = (pause * 2).min(60);
             }
         });
         Ok(())

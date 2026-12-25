@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use futures_util::future::BoxFuture;
 use p2c_calls::IceServer;
 use p2c_crypto::Identity;
+use p2c_direct::Scope;
 use p2c_net::{Client, News, Realtime};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
@@ -18,8 +19,9 @@ use tokio::time::Instant;
 use crate::history::History;
 use crate::keys::Guard;
 use crate::model::*;
+use crate::open::{OPEN, Rendezvous};
 use crate::post::Post;
-use crate::store::{Account, Base, Settings, Store};
+use crate::store::{Account, Settings, Store};
 use crate::voice::Voice;
 
 /// Как часто обращаться к базе, чтобы она не уснула, и когда пробовать снова после неудачи.
@@ -32,12 +34,33 @@ pub struct Options {
     pub dir: PathBuf,
     /// Кому доверить ключ хранилища.
     pub guard: Guard,
+    /// Публичные узлы, пока человек не выбрал свои.
+    pub nodes: Vec<String>,
+    /// Где искать соседей.
+    pub near: Scope,
+}
+
+impl Options {
+    pub fn new(dir: PathBuf, guard: Guard) -> Self {
+        let nodes = p2c_net::NODES.map(str::to_owned).to_vec();
+        Self { dir, guard, nodes, near: Scope::Network }
+    }
+}
+
+/// Какой дорогой идут сигналы. Звонкам и почте это безразлично.
+pub(crate) enum Way {
+    Base {
+        client: Arc<Client>,
+        realtime: Realtime,
+    },
+    /// Без аккаунта: через публичные узлы и локальную сеть.
+    Open(Arc<Rendezvous>),
 }
 
 type Emit = Box<dyn Fn(Event) + Send + Sync>;
 
 pub struct Core {
-    options: Options,
+    pub(crate) options: Options,
     emit: Emit,
     vault: OnceLock<Vault>,
     problem: Mutex<Option<String>>,
@@ -54,18 +77,17 @@ pub(crate) struct Vault {
     pub history: Mutex<History>,
 }
 
-/// Вход в одну из баз: всё, что живёт от входа в аккаунт до выхода.
+/// Вход в одну из баз или жизнь без аккаунта: всё, что живёт от входа до выхода.
 pub(crate) struct Online {
-    /// Какая это база.
+    /// Какая это база; [`OPEN`] — никакой.
     pub base: String,
-    pub client: Arc<Client>,
-    pub realtime: Realtime,
+    pub way: Way,
     pub user: String,
     /// Под этим именем аккаунт лежит в хранилище.
     pub account: String,
     pub identity: Identity,
     device: RwLock<Option<String>>,
-    connected: Mutex<bool>,
+    pub connected: Mutex<bool>,
     /// Когда спрашивали ключи каждого человека.
     pub met: Mutex<HashMap<String, Instant>>,
     /// Кто на связи на каждом сервере.
@@ -83,15 +105,75 @@ pub(crate) struct Online {
     pub servers: Arc<Notify>,
     /// Список обновляют по одному: опоздавший ответ не должен затереть свежий.
     pub refreshing: tokio::sync::Mutex<()>,
-    /// Что сервер прислал, пока шёл разбор прошлого.
-    news: Mutex<Option<mpsc::UnboundedReceiver<News>>>,
     work: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Online {
+    pub fn new(
+        base: &str,
+        way: Way,
+        user: String,
+        account: String,
+        identity: Identity,
+        device: Option<String>,
+    ) -> Self {
+        Self {
+            base: base.to_owned(),
+            way,
+            user,
+            account,
+            identity,
+            device: RwLock::new(device),
+            connected: Mutex::default(),
+            met: Mutex::default(),
+            here: Mutex::default(),
+            posts: Mutex::default(),
+            mail: Mutex::default(),
+            mailbox: Arc::default(),
+            ice: RwLock::default(),
+            contacts: Arc::default(),
+            servers: Arc::default(),
+            refreshing: tokio::sync::Mutex::default(),
+            work: Mutex::default(),
+        }
+    }
+
+    /// Задачи, которые закончатся вместе с этим входом.
+    pub fn work(&self, tasks: impl IntoIterator<Item = tokio::task::JoinHandle<()>>) {
+        self.work.lock().extend(tasks);
+    }
+
     /// Пусто, пока сервер не узнал это устройство.
     pub fn device(&self) -> Option<String> {
         self.device.read().clone()
+    }
+
+    /// Сервер базы; у тех, кто без аккаунта, его нет.
+    pub fn client(&self) -> Result<&Arc<Client>> {
+        match &self.way {
+            Way::Base { client, .. } => Ok(client),
+            Way::Open(_) => bail!("Это доступно только в базах"),
+        }
+    }
+
+    pub fn open(&self) -> Option<&Arc<Rendezvous>> {
+        match &self.way {
+            Way::Base { .. } => None,
+            Way::Open(open) => Some(open),
+        }
+    }
+
+    /// Передаёт устройству сигнал. Подлинность проверит получатель.
+    pub async fn signal(&self, from: &str, to: &str, body: &Value) -> Result<()> {
+        match &self.way {
+            Way::Base { client, .. } => {
+                let arguments = json!({ "p_from": from, "p_to": to, "p_body": body });
+                // Ответ «нет» значит, что устройства больше нет или нас там не ждут. Новый список
+                // ключей всё расставит по местам.
+                client.call::<bool>("signal", arguments).await.map(drop)
+            }
+            Way::Open(open) => open.signal(&self.identity, to, body).await,
+        }
     }
 }
 
@@ -157,7 +239,7 @@ impl Core {
             }
             let knock = async {
                 match self.online(&base.id) {
-                    Ok(online) => online.client.call::<Value>("my_contacts", json!({})).await?,
+                    Ok(online) => online.client()?.call::<Value>("my_contacts", json!({})).await?,
                     Err(_) => {
                         let server = p2c_net::Connection::parse(&base.code)?;
                         json!(Client::new(server, None, Box::new(|_| {}))?.version().await?)
@@ -199,6 +281,11 @@ impl Core {
                 // Беда с одной базой не должна мешать остальным.
                 self.notice(true, format!("{}: {}", base.id, p2c_net::explain(&error)));
             }
+        }
+        if self.online(OPEN).is_err()
+            && let Err(error) = self.resume_open()
+        {
+            self.notice(true, p2c_net::explain(&error));
         }
         self.touch();
     }
@@ -266,33 +353,9 @@ impl Core {
             account.identity().map(|identity| (identity, account.device.clone()))
         })?;
         let (to_news, news) = mpsc::unbounded_channel();
-        let online = Arc::new(Online {
-            base: base.to_owned(),
-            realtime: Realtime::start(client.clone(), to_news),
-            client,
-            user,
-            account,
-            identity,
-            device: RwLock::new(device),
-            connected: Mutex::default(),
-            met: Mutex::default(),
-            here: Mutex::default(),
-            posts: Mutex::default(),
-            mail: Mutex::default(),
-            mailbox: Arc::default(),
-            ice: RwLock::default(),
-            contacts: Arc::default(),
-            servers: Arc::default(),
-            refreshing: tokio::sync::Mutex::default(),
-            news: Mutex::new(Some(news)),
-            work: Mutex::default(),
-        });
-        let before = self.sessions.write().insert(base.to_owned(), online.clone());
-        if let Some(before) = before {
-            self.voice.reset(before);
-        }
+        let way = Way::Base { realtime: Realtime::start(client.clone(), to_news), client };
+        let online = self.begin(Online::new(base, way, user, account, identity, device));
         let (core, session) = (Arc::downgrade(self), Arc::downgrade(&online));
-        let news = online.news.lock().take().context("сеанс уже запущен")?;
         let work = tokio::spawn(async move {
             let mut news = news;
             {
@@ -317,14 +380,24 @@ impl Core {
                 core.on_news(&online, news).await;
             }
         });
-        *online.work.lock() = vec![
+        online.work([
             work,
             self.keep_servers(&online),
             self.keep_contacts(&online),
             self.keep_mail(&online),
-        ];
+        ]);
         self.touch();
         Ok(())
+    }
+
+    /// Новый вход занимает место прежнего.
+    pub(crate) fn begin(&self, online: Online) -> Arc<Online> {
+        let online = Arc::new(online);
+        let before = self.sessions.write().insert(online.base.clone(), online.clone());
+        if let Some(before) = before {
+            self.voice.reset(before);
+        }
+        online
     }
 
     /// Работа, которую просят сделать, когда до неё дойдут руки. Просьбы подряд сливаются в одну.
@@ -391,7 +464,7 @@ impl Core {
     /// Сообщает серверу ключ этого устройства.
     async fn introduce(&self, online: &Online) -> Result<()> {
         let key = online.identity.public.to_text();
-        let device = match online.client.call("register_device", json!({ "p_key": key })).await {
+        let device = match online.client()?.call("register_device", json!({ "p_key": key })).await {
             Ok(device) => device,
             // Перезапусков было слишком много, но устройство сервер уже знает.
             Err(_) if online.device().is_some() => String::new(),
@@ -402,7 +475,9 @@ impl Core {
             *online.device.write() = Some(device.clone());
             self.change_account(online, |account| account.device = Some(device))?;
         }
-        online.realtime.join(format!("user:{}", online.user), None);
+        if let Way::Base { realtime, .. } = &online.way {
+            realtime.join(format!("user:{}", online.user), None);
+        }
         Ok(())
     }
 
@@ -460,7 +535,8 @@ impl Core {
             Ok(()) => self.voice.look_elsewhere(online.clone()),
             Err(error) => tracing::info!("свои устройства: {}", p2c_net::explain(&error)),
         }
-        match online.client.call::<Vec<Value>>("ice_servers", json!({})).await {
+        let Ok(client) = online.client() else { return };
+        match client.call::<Vec<Value>>("ice_servers", json!({})).await {
             Ok(servers) => crate::voice::set_servers(online, servers),
             Err(error) => tracing::info!("STUN-серверы: {}", p2c_net::explain(&error)),
         }
@@ -470,7 +546,10 @@ impl Core {
     pub fn network_changed(&self) {
         for online in self.everywhere() {
             online.mail.lock().hang_up(None);
-            online.realtime.reconnect();
+            match &online.way {
+                Way::Base { realtime, .. } => realtime.reconnect(),
+                Way::Open(open) => open.network_changed(),
+            }
         }
     }
 
@@ -481,7 +560,12 @@ impl Core {
             return State { problem: self.problem.lock().clone(), ..State::default() };
         };
         let bases = vault.store.read(|saved| saved.bases.clone());
-        let bases: Vec<BaseView> = bases.into_iter().map(|base| self.base_view(base)).collect();
+        let mut bases: Vec<BaseView> =
+            bases.into_iter().map(|base| self.base_view(base.id, base.title)).collect();
+        if let Ok(online) = self.online(OPEN) {
+            let open = online.open().map(|open| open.view(&online.identity, &online.user));
+            bases.push(BaseView { open, ..self.base_view(OPEN.to_owned(), None) });
+        }
         let (call, incoming, elsewhere) = self.voice.view();
         State {
             stage: match &bases[..] {
@@ -498,8 +582,8 @@ impl Core {
         }
     }
 
-    fn base_view(&self, base: Base) -> BaseView {
-        let view = BaseView { id: base.id, title: base.title, ..BaseView::default() };
+    fn base_view(&self, id: String, title: Option<String>) -> BaseView {
+        let view = BaseView { id, title, ..BaseView::default() };
         let Ok(online) = self.online(&view.id) else { return view };
         let here = online.here.lock().clone();
         let lost = |user: &str| online.mail.lock().is_lost(user);

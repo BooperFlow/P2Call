@@ -1,13 +1,15 @@
-//! Небольшой клиент Supabase: ровно то, что нужно P2Call, и ничего больше.
+//! Небольшой клиент Supabase и публичных узлов: ровно то, что нужно P2Call, и ничего больше.
 
 mod client;
 mod code;
+mod node;
 mod realtime;
 
 use std::sync::{Arc, LazyLock};
 
 pub use client::{ApiError, Client, Session, explain};
 pub use code::Connection;
+pub use node::{NODES, NodeNews, Nodes, node_address};
 pub use realtime::{News, Presence, Realtime};
 
 /// Доверяем только публичным удостоверяющим центрам, а не всему, что установлено в системе:

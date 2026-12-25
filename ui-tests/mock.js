@@ -1,7 +1,7 @@
 // Поддельное приложение: отвечает на просьбы страницы и записывает их.
 (() => {
   const now = Date.now();
-  const person = (id, name) => ({ id, username: id, name });
+  const person = (id, name, more) => ({ id, username: id, name, ...more });
   const me = person("me", "Саша");
   const [anna, boris, vera] = [person("anna", "Анна"), person("boris", "Борис"), person("vera", "Вера с очень длинным именем, которое никуда не влезает")];
   const chat = (who, more = {}) => ({ ...who, blocked: false, asks: false, unreachable: false, trust: "unchecked", unread: 0, last: now, ...more });
@@ -33,6 +33,15 @@
     servers: [{ id: "s1", name: "Отдел", mine: false, owner: "anna", invite: "work", here: [], members: [person("work", "Александра"), person("anna", "Анна Петровна")], channels: [{ id: "room", name: "Планёрка", kind: "voice", unread: 0, people: [] }] }],
   };
   if (query.has("bases")) state.bases.push(other);
+  const friend = person("f1", "Глеб", { username: "" });
+  const qr = Array.from({ length: 41 }, (_, y) => Array.from({ length: 41 }, (_, x) => ((x * 7 + y * 13 + x * y) % 3 ? "0" : "1")).join(""));
+  const open = {
+    id: "~", title: null, signed: true, online: true, me: person("self", "Александра", { username: "" }), servers: [],
+    chats: query.get("open") === "none" ? [] : [chat(friend)],
+    open: { paused: false, link: null, meets: [], near: null, nodes: [{ address: "wss://one.example", ready: true }, { address: "wss://two.example", ready: false }], usual_nodes: true, backup: null, unsaved: query.get("open") !== "none" },
+  };
+  if (query.has("open")) state.bases.push(open);
+  if (query.has("alone")) state.bases = [open];
 
   const say = (from, text, minutes) => ({ id: crypto.randomUUID(), from, at: now - minutes * 60000, body: { kind: "text", text } });
   const history = {
@@ -54,6 +63,7 @@
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: false, stream: false, viewers: 0, people: [], ...more });
   const inCall = (who, more = {}) => ({ device: `d${who.id[0]}`, person: who, linked: true, failed: false, muted: false, camera: null, live: false, stream: null, watching: false, ...more });
   const change = (more) => { Object.assign(state, more); emit("event", { event: "state", data: structuredClone(state) }); };
+  const changeOpen = (more) => change({ bases: state.bases.map((one) => (one.id === "~" ? { ...one, open: { ...one.open, ...more } } : one)) });
   const changeCall = (more) => change({ call: state.call && { ...state.call, ...more } });
 
   const PAGE = 50;
@@ -63,7 +73,7 @@
     start: () => ({ state, platform: query.get("os") ?? "linux", version: "0.1.0", visible: true, chat: query.get("chat"), update: { state: "none" }, popped: [], can_pin: query.get("os") === "windows" }),
     state: () => state,
     history: ({ base: home, chat, before }) => {
-      if (home !== base.id) return { start: 0, waiting: [], messages: [say("anna", "Отчёт готов?", 3)] };
+      if (home !== base.id) return { start: 0, waiting: [], messages: [say(home === "~" ? "f1" : "anna", "Отчёт готов?", 3)] };
       const all = history[chat] ?? [];
       const end = before ?? all.length;
       const start = Math.max(0, end - PAGE);
@@ -124,6 +134,32 @@
       change({ stage: state.stage === "main" ? "main" : "login", bases: [...state.bases, fresh] });
       return fresh.id;
     },
+    start_open: ({ name }) => {
+      if (name === "сбой") throw "Имя — от 1 до 40 символов";
+      const fresh = structuredClone(open);
+      Object.assign(fresh, { chats: [], me: { ...open.me, name } });
+      fresh.open.unsaved = false;
+      change({ stage: "main", bases: [...state.bases, fresh] });
+    },
+    make_link: () => changeOpen({ link: { text: `p2call:${"aB3_".repeat(16)}`, qr, until: Date.now() + 600000 } }),
+    drop_link: () => changeOpen({ link: null }),
+    use_link: ({ link }) => {
+      if (!link.startsWith("p2call:")) throw "Это не ссылка для знакомства в P2Call";
+      changeOpen({ meets: [{ id: "m1", name: null, code: null, near: false, asks: false }] });
+    },
+    look_near: ({ on }) => changeOpen({ near: on ? window.mock.near ?? [] : null }),
+    meet_near: () => changeOpen({ meets: [{ id: "m2", name: "Дина", code: "11111 22222 33333", near: true, asks: true }] }),
+    answer_meet: () => changeOpen({ meets: [] }),
+    take_key: () => changeOpen({ paused: false }),
+    make_backup: () => { changeOpen({ backup: Date.now(), unsaved: false }); return "/home/user/Загрузки/P2Call-друзья-2026-12-25.p2call"; },
+    restore_backup: ({ password }) => {
+      if (password !== "верный пароль") throw "Пароль не подходит, или файл повреждён";
+      change({ stage: "main", bases: [...state.bases.filter((one) => one.id !== "~"), structuredClone(open)] });
+      return 1;
+    },
+    set_nodes: ({ nodes }) => changeOpen({ nodes: nodes.map((address) => ({ address, ready: false })) }),
+    forget_open: () => change({ stage: state.bases.length > 1 ? "main" : "connect", bases: state.bases.filter((one) => one.id !== "~") }),
+    take_invite: () => query.get("invite"),
     forget_base: ({ base: gone }) => change({ bases: state.bases.filter((one) => one.id !== gone) }),
   };
 
@@ -142,7 +178,7 @@
   const listeners = new Map();
   const emit = (name, payload) => listeners.get(name)?.forEach((listener) => listener({ payload }));
   window.mock = {
-    calls: [], state, change, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
+    calls: [], state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
     ready: () => Boolean(document.querySelector("#app")?.childElementCount),
   };

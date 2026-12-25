@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 use crate::chat::FRESH;
-use crate::core::{Core, Online, channel};
+use crate::core::{Core, Online, Way, channel};
 use crate::model::*;
 use crate::store::Account;
 
@@ -41,7 +41,8 @@ fn speakers(here: &[(&String, String, &Whereabouts)], channel: &str) -> Vec<Spea
 impl Core {
     pub(crate) async fn refresh_servers(self: &Arc<Self>, online: &Arc<Online>) {
         let _turn = online.refreshing.lock().await;
-        let servers: Vec<Server> = match online.client.call("my_servers", json!({})).await {
+        let Way::Base { client, realtime } = &online.way else { return };
+        let servers: Vec<Server> = match client.call("my_servers", json!({})).await {
             Ok(servers) => servers,
             Err(error) => {
                 tracing::info!("серверы: {}", p2c_net::explain(&error));
@@ -54,7 +55,7 @@ impl Core {
         };
         let new: BTreeSet<String> = servers.iter().map(|server| server.id.clone()).collect();
         for gone in old.difference(&new) {
-            online.realtime.leave(format!("server:{gone}"));
+            realtime.leave(format!("server:{gone}"));
             online.here.lock().remove(gone);
         }
         let saved = self.change_account(online, |account| {
@@ -71,7 +72,7 @@ impl Core {
         if let Some(device) = online.device() {
             for fresh in new.difference(&old) {
                 online.here.lock().insert(fresh.clone(), Here::new());
-                online.realtime.join(format!("server:{fresh}"), Some(device.clone()));
+                realtime.join(format!("server:{fresh}"), Some(device.clone()));
                 self.tell_place(online, fresh);
             }
         }
@@ -91,7 +92,9 @@ impl Core {
     pub(crate) fn tell_place(&self, online: &Online, server: &str) {
         let place = self.voice.whereabouts(&online.base, server);
         let state = serde_json::to_value(place).unwrap_or_default();
-        online.realtime.track(format!("server:{server}"), state);
+        if let Way::Base { realtime, .. } = &online.way {
+            realtime.track(format!("server:{server}"), state);
+        }
     }
 
     pub(crate) fn tell_places(&self) {
@@ -192,7 +195,7 @@ impl Core {
         arguments: Value,
     ) -> Result<T> {
         let online = self.online(base)?;
-        let answer = online.client.call(function, arguments).await?;
+        let answer = online.client()?.call(function, arguments).await?;
         self.refresh_servers(&online).await;
         Ok(answer)
     }

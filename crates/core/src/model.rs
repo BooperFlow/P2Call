@@ -144,6 +144,59 @@ pub struct BaseView {
     pub me: Profile,
     pub chats: Vec<ChatView>,
     pub servers: Vec<ServerView>,
+    /// Это не база, а жизнь без аккаунта.
+    pub open: Option<OpenView>,
+}
+
+/// Что показать тому, кто без аккаунта, сверх обычного.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct OpenView {
+    /// Этот же ключ работает на другом устройстве, а здесь остановлен.
+    pub paused: bool,
+    pub link: Option<LinkView>,
+    /// Знакомства, которые ещё не закончились.
+    pub meets: Vec<MeetView>,
+    /// Кто рядом; пусто — экран «Рядом» закрыт.
+    pub near: Option<Vec<Neighbour>>,
+    pub nodes: Vec<NodeView>,
+    /// Список узлов обычный, а не свой.
+    pub usual_nodes: bool,
+    pub backup: Option<i64>,
+    /// С последней копии друзья изменились.
+    pub unsaved: bool,
+}
+
+/// Одноразовая ссылка, по которой ещё никто не пришёл.
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkView {
+    pub text: String,
+    /// QR-код построчно: «1» — тёмная клетка.
+    pub qr: Vec<String>,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MeetView {
+    pub id: String,
+    /// Имя, которым назвался человек; пусто — он ещё не ответил.
+    pub name: Option<String>,
+    /// Код безопасности: у обоих он должен быть один и тот же.
+    pub code: Option<String>,
+    pub near: bool,
+    /// Ждёт решения здесь; иначе ждём другую сторону.
+    pub asks: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Neighbour {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NodeView {
+    pub address: String,
+    pub ready: bool,
 }
 
 /// Кто звонит и в какой базе.

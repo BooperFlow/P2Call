@@ -37,6 +37,49 @@ pub enum Ask {
     ForgetBase {
         base: String,
     },
+    // Без аккаунта: среди баз эта жизнь зовётся `p2c_core::OPEN`.
+    StartOpen {
+        name: String,
+    },
+    ForgetOpen,
+    /// Снова работать здесь, а не на другом устройстве с тем же ключом.
+    TakeKey,
+    SetNodes {
+        nodes: Vec<String>,
+    },
+    MakeLink,
+    DropLink,
+    /// Ссылка, которой открыли приложение.
+    TakeInvite,
+    UseLink {
+        link: String,
+    },
+    /// Ищет QR-код в чёрно-белом кадре; яркость точек — в base64.
+    Scan {
+        width: usize,
+        light: String,
+    },
+    /// Экран «Рядом»: пока он открыт, просьбу надо повторять.
+    LookNear {
+        on: bool,
+    },
+    MeetNear {
+        id: String,
+    },
+    AnswerMeet {
+        id: String,
+        yes: bool,
+    },
+    /// Сохраняет копию в файл; `day` попадёт в его имя.
+    MakeBackup {
+        password: String,
+        day: String,
+    },
+    /// Файл копии в base64.
+    RestoreBackup {
+        file: String,
+        password: String,
+    },
     // Вход
     SignIn {
         base: String,
@@ -289,6 +332,36 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::BaseCode { base } => json!(core.base_code(&base)?),
         Ask::RenameBase { base, title } => json!(core.rename_base(&base, &title)?),
         Ask::ForgetBase { base } => json!(core.forget_base(&base).await?),
+        Ask::StartOpen { name } => json!(core.start_open(&name)?),
+        Ask::ForgetOpen => json!(core.forget_open().await?),
+        Ask::TakeKey => json!(core.take_key()?),
+        Ask::SetNodes { nodes } => json!(core.set_nodes(&nodes)?),
+        Ask::MakeLink => json!(core.make_link()?),
+        Ask::DropLink => json!(core.drop_link()?),
+        Ask::TakeInvite => json!(app.take_invite()),
+        Ask::UseLink { link } => json!(core.use_link(&link)?),
+        Ask::Scan { width, light } => {
+            let light = crate::backup::read(&light)?;
+            json!(
+                tokio::task::spawn_blocking(move || crate::backup::find_code(width, &light))
+                    .await?
+            )
+        }
+        Ask::LookNear { on } => json!(core.look_near(on && app.is_shown())?),
+        Ask::MeetNear { id } => json!(core.meet_near(&id)?),
+        Ask::AnswerMeet { id, yes } => json!(core.answer_meet(&id, yes)?),
+        Ask::MakeBackup { password, day } => {
+            let file = core.make_backup(&password).await?;
+            let place = crate::backup::save(app, &day, file).await?;
+            if place.is_some() {
+                core.backup_saved()?;
+            }
+            json!(place)
+        }
+        Ask::RestoreBackup { file, password } => {
+            json!(core.restore_backup(crate::backup::read(&file)?, &password).await?)
+        }
+
         Ask::SignIn { base, login, password } => {
             json!(core.sign_in(&base, &login, &password).await?)
         }
@@ -534,6 +607,7 @@ mod tests {
         let page = [
             include_str!("../../ui/app.js"),
             include_str!("../../ui/dialogs.js"),
+            include_str!("../../ui/open.js"),
             include_str!("../../ui/tiles.js"),
             include_str!("../../ui/stream.js"),
         ];

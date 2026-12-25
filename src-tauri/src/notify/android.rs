@@ -68,6 +68,28 @@ pub async fn full_screen(on: bool, wide: bool) -> Result<()> {
     .await
 }
 
+/// Спрашивает, куда сохранить файл, и сохраняет. `false` — человек передумал.
+pub async fn save_file(name: &str, data: Vec<u8>) -> Result<bool> {
+    let name = name.to_owned();
+    JAVA.call(move |env, class| {
+        let (name, data) = (env.new_string(name)?, env.byte_array_from_slice(&data)?);
+        let args = [(&name).into(), (&data).into()];
+        env.call_static_method(class, "saveFile", "(Ljava/lang/String;[B)Z", &args)?.z()
+    })
+    .await
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_p2call_Notifier_nativeInvite(
+    mut env: JNIEnv,
+    _class: JClass,
+    link: JString,
+) {
+    if let (Some(app), Ok(link)) = (App::get(), env.get_string(&link)) {
+        app.invited(link.into());
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "system" fn Java_app_p2call_Notifier_nativeInit(env: JNIEnv, class: JClass) {
     JAVA.init(&env, class);

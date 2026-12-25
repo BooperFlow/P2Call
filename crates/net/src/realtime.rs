@@ -427,7 +427,7 @@ fn hidden(error: tokio_tungstenite::tungstenite::Error) -> anyhow::Error {
     anyhow::anyhow!("связь оборвалась: {}", kind(&error))
 }
 
-fn kind(error: &tokio_tungstenite::tungstenite::Error) -> String {
+pub(crate) fn kind(error: &tokio_tungstenite::tungstenite::Error) -> String {
     use tokio_tungstenite::tungstenite::Error;
     match error {
         Error::Io(error) => format!("сеть, {:?}", error.kind()),

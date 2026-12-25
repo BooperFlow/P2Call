@@ -7,7 +7,9 @@
 
 mod doors;
 mod link;
+mod near;
 
 pub use doors::Doors;
 pub use link::{Event, Link, Receipt};
+pub use near::{Near, Scope};
 pub use p2c_crypto::Tunnel;

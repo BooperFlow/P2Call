@@ -12,6 +12,7 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -129,6 +130,9 @@ object Notifier {
     }
 
     @JvmStatic
+    fun saveFile(name: String, data: ByteArray): Boolean = Prompts.saveFile(app, name, data)
+
+    @JvmStatic
     fun fullScreen(on: Boolean, wide: Boolean) {
         mainThread.post { MainActivity.current?.get()?.fullScreen(on, wide) }
     }
@@ -160,10 +164,38 @@ object Notifier {
 
     // -------------------------------------------------------------- вызывает приложение
 
-    internal fun visible(visible: Boolean) = worker.execute { nativeVisible(visible) }
+    internal fun visible(visible: Boolean) {
+        hearNeighbours(visible)
+        worker.execute { nativeVisible(visible) }
+    }
 
-    /** Открыли приложение нажатием на уведомление. */
+    /** Пока экран выключен, слушать всю сеть незачем: это тратит батарею. */
+    private var neighbours: WifiManager.MulticastLock? = null
+
+    private fun hearNeighbours(hear: Boolean) {
+        runCatching {
+            if (hear && neighbours == null) {
+                neighbours = app.getSystemService(WifiManager::class.java)
+                    ?.createMulticastLock("p2call")?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+            } else if (!hear) {
+                neighbours?.release()
+                neighbours = null
+            }
+        }.onFailure { warn("соседи по сети: $it") }
+    }
+
+    /** Открыли приложение нажатием на уведомление или ссылкой друга. */
     internal fun open(intent: Intent?) {
+        val link = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "p2call" }
+        if (link != null) {
+            // Ссылка одноразовая: при повторном запуске она уже ни к чему.
+            intent.data = null
+            worker.execute { nativeInvite(link.toString()) }
+            return
+        }
         val key = intent?.getStringExtra(EXTRA_KEY) ?: return
         val accept = intent.getStringExtra(EXTRA_ACCEPT) == secret
         // Повторный запуск с тем же намерением не должен снова прыгать в этот чат.
@@ -256,6 +288,9 @@ object Notifier {
 
     @JvmStatic
     private external fun nativeVisible(visible: Boolean)
+
+    @JvmStatic
+    private external fun nativeInvite(link: String)
 
     @JvmStatic
     private external fun nativeNetwork()

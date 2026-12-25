@@ -1,6 +1,7 @@
 //! Доставка сообщений напрямую: сервер не видит их даже зашифрованными.
 //!
-//! Он лишь передаёт адреса устройств, запечатанные их ключами. Пока собеседника нет на связи,
+//! Он — или публичный узел, если аккаунта нет, — лишь передаёт адреса устройств, запечатанные их
+//! ключами. Пока собеседника нет на связи,
 //! письмо ждёт здесь, в запечатанном хранилище отправителя, и уходит, когда в сети оба.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -32,6 +33,7 @@ const ANSWER: Duration = Duration::from_secs(8);
 const MISSED: Duration = Duration::from_secs(3);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
+const PATIENT_PAUSE: Duration = Duration::from_secs(600);
 const QUIET: Duration = Duration::from_secs(3600);
 /// Скольким устройствам сказать, что мы снова на связи.
 const GREETINGS: usize = 150;
@@ -82,6 +84,8 @@ struct Invitation {
 
 #[derive(Default)]
 pub(crate) struct Post {
+    /// Сигналы идут через публичные узлы.
+    pub patient: bool,
     peers: HashMap<String, Peer>,
     /// Виденные приглашения: повторно на них не отвечают.
     seen: VecDeque<String>,
@@ -95,6 +99,8 @@ struct Peer {
     turn: u64,
     retry: Instant,
     pause: Duration,
+    /// Реже этого не пробуем.
+    last_pause: Duration,
     since: Instant,
     /// Сколько раз подряд устройство отвечало, но дорога к нему не нашлась.
     lost: u32,
@@ -115,7 +121,7 @@ enum Stage {
 }
 
 impl Peer {
-    fn new(user: &str) -> Self {
+    fn new(user: &str, last_pause: Duration) -> Self {
         let now = Instant::now();
         Self {
             user: user.to_owned(),
@@ -123,6 +129,7 @@ impl Peer {
             turn: 0,
             retry: now,
             pause: FIRST_PAUSE,
+            last_pause,
             since: now,
             lost: 0,
             flying: BTreeMap::new(),
@@ -134,7 +141,7 @@ impl Peer {
         self.stage = Stage::Idle;
         self.flying.clear();
         self.retry = Instant::now() + self.pause;
-        self.pause = (self.pause * 2).min(LAST_PAUSE);
+        self.pause = (self.pause * 2).min(self.last_pause);
     }
 
     fn hurry(&mut self) {
@@ -145,7 +152,9 @@ impl Peer {
 
 impl Post {
     fn peer(&mut self, user: &str, device: &str) -> &mut Peer {
-        self.peers.entry(device.to_owned()).or_insert_with(|| Peer::new(user))
+        // Лишний раз чужие узлы не беспокоим: человек сам скажет, что вернулся.
+        let last = if self.patient { PATIENT_PAUSE } else { LAST_PAUSE };
+        self.peers.entry(device.to_owned()).or_insert_with(|| Peer::new(user, last))
     }
 
     /// Рвёт соединения: сменилась сеть или человека заблокировали.
@@ -184,6 +193,7 @@ impl Core {
         id: Uuid,
         letter: Letter,
     ) -> Result<()> {
+        online.open().map_or(Ok(()), |open| open.check())?;
         let (people, channel) = self.addressees(online, chat)?;
         if let Err(error) = self.learn(online, &people, false).await {
             // Без связи письмо подождёт, а ключи узнаем перед отправкой.
@@ -392,7 +402,7 @@ impl Core {
             peer.since = Instant::now();
             peer.stage = Stage::Asked { name: name.clone(), offer: Box::new(offer), doors };
         }
-        signal(online, &own, device, json!({ "t": "mail", "link": name, "hs": sealed })).await
+        online.signal(&own, device, &json!({ "t": "mail", "link": name, "hs": sealed })).await
     }
 
     /// Сигнал о прямом соединении. Отправителя подставил сервер, а ключи проверит рукопожатие.
@@ -458,7 +468,7 @@ impl Core {
         let reply = json!({ "t": "mail", "link": name, "yes": answer, "box": addresses });
         // Стучаться начинаем сразу: пока ответ в пути, наш роутер уже откроет дорогу.
         self.open_link(online, &device, turn, (doors, tunnel, note.to));
-        signal(online, &own, &device, reply).await
+        online.signal(&own, &device, &reply).await
     }
 
     fn on_answer(
@@ -619,20 +629,16 @@ impl Core {
             devices.filter(|device| **device != own).take(GREETINGS).cloned().collect()
         });
         let online = online.clone();
+        let mut hello = json!({ "t": "mail", "hi": true });
+        if let Some(open) = online.open() {
+            hello["card"] = open.card();
+        }
         tokio::spawn(async move {
             for device in devices {
-                if signal(&online, &own, &device, json!({ "t": "mail", "hi": true })).await.is_err()
-                {
+                if online.signal(&own, &device, &hello).await.is_err() {
                     return;
                 }
             }
         });
     }
-}
-
-async fn signal(online: &Online, from: &str, to: &str, body: Value) -> Result<()> {
-    let arguments = json!({ "p_from": from, "p_to": to, "p_body": body });
-    // Ответ «нет» значит, что устройства больше нет или нас там не ждут. Новый список ключей всё
-    // расставит по местам, а до тех пор письмо подождёт.
-    online.client.call::<bool>("signal", arguments).await.map(drop)
 }

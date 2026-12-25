@@ -158,11 +158,12 @@ impl Core {
 
     pub async fn sign_out(&self, base: &str) -> Result<()> {
         let online = self.online(base)?;
+        let client = online.client()?;
         // Сперва кладём трубку: собеседники не должны ждать.
         self.voice.quit(&online).await;
         self.drop_session(base)?;
         self.go_offline(&online);
-        online.client.sign_out().await;
+        client.sign_out().await;
         Ok(())
     }
 
@@ -175,25 +176,32 @@ impl Core {
         Ok(())
     }
 
-    pub async fn set_name(&self, base: &str, name: &str) -> Result<()> {
+    pub async fn set_name(self: &Arc<Self>, base: &str, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 40 {
             bail!("Имя — от 1 до 40 символов");
         }
         let online = self.online(base)?;
-        online.client.call::<()>("set_name", json!({ "p_name": name })).await?;
+        if let Ok(client) = online.client() {
+            client.call::<()>("set_name", json!({ "p_name": name })).await?;
+        }
         self.change_account(&online, |account| {
             if let Some(me) = &mut account.me {
                 me.name = name.to_owned();
             }
-        })
+        })?;
+        if online.open().is_some() {
+            // Друзьям о новом имени говорим сами: сервера, который бы это сделал, нет.
+            self.greet(&online, None);
+        }
+        Ok(())
     }
 
     /// Удаляет аккаунт на сервере и всё о нём на этом устройстве.
     pub async fn delete_account(&self, base: &str) -> Result<()> {
         let online = self.online(base)?;
         self.voice.quit(&online).await;
-        online.client.call::<()>("delete_account", json!({})).await?;
+        online.client()?.call::<()>("delete_account", json!({})).await?;
         let vault = self.vault()?;
         self.drop_session(base)?;
         let account = vault.store.change(|saved| saved.accounts.remove(&online.account));
@@ -206,7 +214,7 @@ impl Core {
 
     pub async fn own_devices(&self, base: &str) -> Result<Vec<OwnDevice>> {
         let online = self.online(base)?;
-        let mut devices: Vec<OwnDevice> = online.client.call("my_devices", json!({})).await?;
+        let mut devices: Vec<OwnDevice> = online.client()?.call("my_devices", json!({})).await?;
         let own = online.device();
         for device in &mut devices {
             device.current = Some(&device.id) == own.as_ref();
@@ -220,7 +228,7 @@ impl Core {
         if Some(device) == online.device().as_deref() {
             bail!("Это устройство отвязывается выходом из аккаунта");
         }
-        online.client.call("remove_device", json!({ "p_device": device })).await
+        online.client()?.call("remove_device", json!({ "p_device": device })).await
     }
 }
 

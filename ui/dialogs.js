@@ -2,9 +2,10 @@
 
 import { face, h, icon, tool } from "./dom.js";
 import { volume } from "./tiles.js";
-import { app, ask, baseOf, connection, copied, credentials, dm, notice, openChat, please } from "./app.js";
+import { app, ask, baseOf, connection, copied, credentials, dm, handle, notice, openChat, please } from "./app.js";
+import { OPEN, forgetFriend, openCard } from "./open.js";
 
-function open(title, parts, { wide = false, onclose } = {}) {
+export function open(title, parts, { wide = false, onclose } = {}) {
   const dialog = h("dialog", { class: wide ? "wide" : "", "aria-label": title, onclick: (event) => { if (event.target === dialog) dialog.close(); } });
   dialog.append(h("div.inner", h("div.top", h("h2", title), tool("close", "Закрыть", () => dialog.close())), parts));
   dialog.addEventListener("close", () => {
@@ -17,7 +18,7 @@ function open(title, parts, { wide = false, onclose } = {}) {
 }
 
 /** Форма в окошке: закрывается, когда всё удалось. */
-function form(title, parts, submit, onsubmit) {
+export function form(title, parts, submit, onsubmit) {
   const problem = h("p.bad", { role: "alert", hidden: true });
   const button = h("button.button.main", { type: "submit" }, submit);
   const dialog = open(title, h("form.stack", {
@@ -38,8 +39,8 @@ function form(title, parts, submit, onsubmit) {
   return dialog;
 }
 
-const text = (options) => h("input", { type: "text", autocomplete: "off", spellcheck: false, required: true, ...options });
-const button = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
+export const text = (options) => h("input", { type: "text", autocomplete: "off", spellcheck: false, required: true, ...options });
+export const button = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
 
 export function confirmed(title, about, yes) {
   return new Promise((resolve) => {
@@ -59,7 +60,7 @@ export function newPerson({ id: base }) {
 export async function personCard(person, device) {
   const { base } = person;
   const { me, chats } = baseOf(base);
-  if (person.id === me.id) return baseCard(base);
+  if (person.id === me.id) return base === OPEN ? openCard() : baseCard(base);
   const chat = chats.find((known) => known.id === person.id);
   const got = device && (await please("settings"));
   const act = (work) => async () => {
@@ -67,20 +68,20 @@ export async function personCard(person, device) {
     await work();
   };
   const talk = act(async () => {
-    if (await please("open_chat", { base, user: person.id })) openChat(dm(person));
+    if (base === OPEN || (await please("open_chat", { base, user: person.id }))) openChat(dm(person));
   });
   const forget = act(async () => {
     if (await confirmed(`Удалить переписку с ${person.name}?`, "Она исчезнет с этого устройства. У собеседника останется.", "Удалить")) please("remove_contact", { base, user: person.id });
   });
   const blocked = Boolean(chat?.blocked);
   const dialog = open(person.name, [
-    h("div.row", face(person), h("span.soft", `@${person.username}`)),
+    h("div.row", face(person), h("span.soft", handle(person))),
     got && [volume("Громкость голоса", person, false, got.value), volume("Громкость стрима", person, true, got.value)],
     h("div.actions",
       app.chat !== dm(person) && button("Написать", talk),
       button("Проверить шифрование", act(() => safety(person))),
       button(blocked ? "Разблокировать" : "Заблокировать", act(() => please("set_blocked", { base, user: person.id, blocked: !blocked }))),
-      chat && button("Удалить переписку", forget, "danger")),
+      chat && (base === OPEN ? button("Удалить друга", act(() => forgetFriend(person)), "danger") : button("Удалить переписку", forget, "danger"))),
   ]);
 }
 
@@ -103,7 +104,9 @@ export async function safety(person) {
   const dialog = open(`Шифрование с ${person.name}`, [
     h("p", state),
     h("div.code", code),
-    h("p.soft.small", `Устройств у собеседника: ${devices}. Код меняется, когда у кого-то из вас добавляется или исчезает устройство.`),
+    h("p.soft.small", base === OPEN
+      ? "Код меняется, только если у кого-то из вас появился новый ключ, а тогда и познакомиться нужно заново."
+      : `Устройств у собеседника: ${devices}. Код меняется, когда у кого-то из вас добавляется или исчезает устройство.`),
     h("div.actions", button("Скопировать", () => copied(code)),
       trust === "changed" && button("Доверять без сверки", mark(false, "Новый ключ принят")),
       trust === "verified" ? button("Снять отметку", mark(false, "Отметка снята")) : button("Коды совпали", mark(true, "Собеседник проверен"), "main")),
@@ -327,7 +330,7 @@ export async function settings() {
   document.addEventListener("update", drawUpdate);
 
   const guard = { system: android ? "Ключ хранилища защищён системой Android." : "Ключ хранилища лежит в системной связке ключей.", file: "Системная связка ключей недоступна, поэтому ключ хранилища лежит в файле рядом с данными. Прочитать его может любой, у кого есть доступ к вашей учётной записи на этом компьютере." }[app.state.guard];
-  const bases = h("div.choices", app.state.bases.map((base) => h("button.item", { type: "button", onclick: () => { dialog.close(); baseCard(base.id); } },
+  const bases = h("div.choices", app.state.bases.map((base) => h("button.item", { type: "button", onclick: () => { dialog.close(); base.open ? openCard() : baseCard(base.id); } },
     base.signed ? face(base.me) : icon("people"),
     h("div.grow", h("div.cut", base.signed ? base.me.name : "Вход не выполнен"), h("div.soft.small.cut", base.name)), icon("gear"))));
 

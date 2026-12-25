@@ -495,4 +495,194 @@ export default {
     await page.click(".bar button", "Обновить");
     await page.until("window.mock.calls.some(([n]) => n === 'install_update')");
   },
+
+  "без аккаунта: только имя, потом база рядом": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("?stage=connect", size);
+      await page.shot(size ? "first-phone" : "first");
+      assert.ok(await page.run(inside));
+      await page.click("button", "Без аккаунта");
+      await page.until("document.querySelector('h1').textContent === 'Без аккаунта'");
+      assert.equal(await page.run("document.querySelectorAll('input').length"), 1, "кроме имени ничего не спрашивают");
+      assert.match(await page.text(".gate"), /потеря устройства означает потерю всех друзей/);
+      await page.shot(size ? "begin-phone" : "begin");
+      await page.type("input", "сбой");
+      await page.click("button[type=submit]", "Начать");
+      await page.until("document.querySelector('.bad:not([hidden])')?.textContent.includes('Имя')");
+      await page.type("input", "Саша");
+      await page.click("button[type=submit]", "Начать");
+      await page.until("!!document.querySelector('.frame')");
+      assert.deepEqual((await page.called("start_open")).at(-1), { name: "Саша" });
+      assert.doesNotMatch(await page.text("body"), /@|undefined|null|Создать сервер/);
+      assert.match(await page.text("body"), /Подключить базу/);
+      await page.shot(size ? "open-empty-phone" : "open-empty");
+    }
+  },
+
+  "без аккаунта: раздел рядом с базой, друг и чат": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("?open", size);
+      const list = await page.text("body");
+      assert.match(list, /Без аккаунта/);
+      assert.match(list, /Глеб/);
+      assert.match(list, /Сделайте резервную копию/);
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "open-list-phone" : "open-list");
+      await page.click("button.item", "Глеб");
+      await page.until("window.mock.calls.some(([n, a]) => n === 'history' && a.base === '~' && a.chat === 'dm:f1')");
+      assert.doesNotMatch(await page.text("body"), /@(\s|,|$)/m, "пустого логина не видно");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "open-chat-phone" : "open-chat");
+    }
+  },
+
+  "без аккаунта: ссылка с QR-кодом, чужая ссылка и подтверждение": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("?open", size);
+      await page.click("button[aria-label='Добавить друга']");
+      await page.click("dialog button", "Создать ссылку");
+      await page.until("!!document.querySelector('dialog canvas.qr')");
+      assert.match(await page.text("dialog"), /Ссылка сработает один раз\. Действует ещё (10:00|9:5\d)/);
+      assert.ok(await page.run("(() => { const c = document.querySelector('canvas.qr'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; return d[0] === 255 && d.some((v, i) => i % 4 === 0 && v === 0); })()"), "код чёрный на белом");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "link-phone" : "link");
+      await page.click("dialog button", "Отозвать");
+      await page.until("!document.querySelector('dialog canvas.qr')");
+      assert.equal((await page.called("drop_link")).length, 1);
+      await page.type("dialog input", "https://example.com");
+      await page.click("dialog button[type=submit]", "Добавить");
+      await page.until("document.querySelector('dialog .bad:not([hidden])')?.textContent.includes('Это не ссылка')");
+      await page.type("dialog input", "p2call:abc");
+      await page.click("dialog button[type=submit]", "Добавить");
+      await page.until("!document.querySelector('dialog[open]') && document.body.innerText.includes('Ждём ответа друга')");
+
+      await page.run("void mock.changeOpen({ meets: [{ id: 'm9', name: '<b>Ева</b>', code: '12345 67890', near: false, asks: true }] })");
+      await page.until("document.querySelector('dialog[open]')?.innerText.includes('Добавить: <b>Ева</b>?')", "вопрос с именем как есть");
+      assert.match(await page.text("dialog"), /12345 67890/);
+      assert.match(await page.text("dialog"), /IP-адреса/);
+      assert.deepEqual(await page.called("answer_meet"), [], "без согласия никого не добавляют");
+      await page.shot(size ? "meet-phone" : "meet");
+      await page.click("dialog button.main", "Добавить");
+      await page.until("window.mock.calls.some(([n]) => n === 'answer_meet')");
+      assert.deepEqual(await page.called("answer_meet"), [{ id: "m9", yes: true }]);
+      await page.until("!document.querySelector('dialog[open]')");
+    }
+  },
+
+  "без аккаунта: закрытый вопрос не всплывает снова": async (page, assert) => {
+    await page.open("?open");
+    const meet = "{ id: 'm9', name: 'Ева', code: '12345', near: false, asks: true }";
+    await page.run(`void mock.changeOpen({ meets: [${meet}] })`);
+    await page.until("!!document.querySelector('dialog[open]')");
+    await page.run("void document.querySelector('dialog[open]').close()");
+    await page.run(`void mock.changeOpen({ meets: [${meet}], unsaved: false })`);
+    await page.until("document.body.innerText.includes('Добавить: Ева?')");
+    assert.equal(await page.run("!!document.querySelector('dialog[open]')"), false);
+    await page.click("button.item", "Добавить: Ева?");
+    await page.click("dialog button", "Не добавлять");
+    await page.until("window.mock.calls.some(([n]) => n === 'answer_meet')");
+    assert.deepEqual(await page.called("answer_meet"), [{ id: "m9", yes: false }]);
+  },
+
+  "без аккаунта: «Рядом» виден только пока открыт": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("?open", size);
+      await page.click("button[aria-label='Добавить друга']");
+      await page.click("dialog button", "Найти рядом");
+      await page.until("document.querySelector('dialog[open]')?.innerText.includes('Пока никого не видно')");
+      assert.deepEqual(await page.called("look_near"), [{ on: true }]);
+      await page.run("void (mock.near = [{ id: 'n1', name: 'Дина' }])");
+      await page.until("(document.querySelector('dialog[open]')?.innerText ?? '').includes('Дина')", "сосед в списке", 8000);
+      await page.until("window.mock.calls.filter(([n]) => n === 'look_near').length >= 2", "просьба повторяется", 8000);
+      await page.shot(size ? "near-phone" : "near");
+      await page.click("dialog button", "Дина");
+      await page.until("document.querySelector('dialog[open]')?.innerText.includes('Добавить: Дина?')");
+      assert.deepEqual(await page.called("meet_near"), [{ id: "n1" }]);
+      assert.deepEqual((await page.called("look_near")).at(-1), { on: false }, "экран закрыт — нас больше не видно");
+      const asked = (await page.called("look_near")).length;
+      await new Promise((resume) => setTimeout(resume, 2800));
+      assert.equal((await page.called("look_near")).length, asked);
+    }
+  },
+
+  "без аккаунта: копия, восстановление, узлы и удаление": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("?open", size);
+      await page.click("button.item", "Сделайте резервную копию");
+      await page.run("void document.querySelectorAll('dialog input').forEach((e, i) => (e.value = ['длинный пароль', 'другой пароль'][i]))");
+      await page.click("dialog button[type=submit]", "Сохранить копию");
+      await page.until("document.querySelector('dialog .bad:not([hidden])')?.textContent === 'Пароли не совпадают'");
+      assert.deepEqual(await page.called("make_backup"), []);
+      await page.shot(size ? "backup-phone" : "backup");
+      await page.run("void document.querySelectorAll('dialog input').forEach((e) => (e.value = 'длинный пароль'))");
+      await page.click("dialog button[type=submit]", "Сохранить копию");
+      await page.until("!document.querySelector('dialog[open]')");
+      const [made] = await page.called("make_backup");
+      assert.equal(made.password, "длинный пароль");
+      assert.match(made.day, /^\d{4}-\d\d-\d\d$/);
+      assert.doesNotMatch(await page.text("body"), /Сделайте резервную копию/);
+
+      await page.click("button[aria-label='Без аккаунта']");
+      await page.until("document.querySelector('dialog[open]')?.innerText.includes('two.example')");
+      assert.match(await page.text("dialog"), /Последняя копия/);
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "open-card-phone" : "open-card");
+      await page.run("void (document.querySelector('dialog details').open = true)");
+      await page.type("dialog textarea", " wss://mine.example \n\n");
+      await page.click("dialog button", "Сохранить узлы");
+      await page.until("document.querySelector('dialog').innerText.includes('mine.example')");
+      assert.deepEqual(await page.called("set_nodes"), [{ nodes: ["wss://mine.example"] }]);
+
+      await page.click("dialog button", "Восстановить из копии");
+      await page.until("!!document.querySelector('dialog input[type=file]')");
+      await page.run("(() => { const files = new DataTransfer(); files.items.add(new File([new Uint8Array([0, 200, 255])], 'copy.p2call')); document.querySelector('input[type=file]').files = files.files; })()");
+      await page.type("dialog input[type=password]", "верный пароль");
+      await page.click("dialog button[type=submit]", "Восстановить");
+      await page.until("!document.querySelector('dialog[open]')");
+      assert.deepEqual(await page.called("restore_backup"), [{ file: "AMj/", password: "верный пароль" }]);
+
+      await page.click("button[aria-label='Без аккаунта']");
+      await page.click("dialog button", "Удалить ключ и друзей");
+      await page.until("document.querySelector('dialog[open]')?.innerText.includes('Удалить ключ и друзей?')");
+      assert.deepEqual(await page.called("forget_open"), [], "без подтверждения ничего не удаляют");
+      await page.click("dialog[open] button.danger", "Удалить");
+      await page.until("window.mock.calls.some(([n]) => n === 'forget_open')");
+      await page.until("!document.body.innerText.includes('Глеб')");
+    }
+  },
+
+  "без аккаунта: настройки ведут в свой раздел, а не в карточку базы": async (page, assert) => {
+    await page.open("?open");
+    await page.click("button[aria-label='Настройки']");
+    await page.click("dialog button.item", "Без аккаунта");
+    await page.until("document.querySelector('dialog[open]')?.innerText.includes('Публичные узлы')");
+    assert.deepEqual(await page.called("own_devices"), []);
+  },
+
+  "без аккаунта: ключ занят другим устройством": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("?alone", size);
+      await page.run("void mock.changeOpen({ paused: true })");
+      await page.until("document.body.innerText.includes('работает на другом устройстве')");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "paused-phone" : "paused");
+      await page.click("button", "Продолжить здесь");
+      await page.until("!document.body.innerText.includes('работает на другом устройстве')");
+      assert.equal((await page.called("take_key")).length, 1);
+    }
+  },
+
+  "без аккаунта: приложение открыли ссылкой друга": async (page, assert) => {
+    await page.open("?open&invite=p2call:zzz", phone);
+    await page.until("document.querySelector('dialog[open] input')?.value === 'p2call:zzz'");
+    assert.deepEqual(await page.called("use_link"), [], "сама по себе ссылка никого не добавляет");
+    await page.shot("invited-phone");
+    // Имени ещё нет: сначала оно, потом ссылка.
+    await page.open("?stage=connect&invite=p2call:zzz", phone);
+    await page.click("button", "Без аккаунта");
+    await page.until("document.querySelector('h1').textContent === 'Без аккаунта'");
+    await page.type("input", "Саша");
+    await page.click("button[type=submit]", "Начать");
+    await page.until("document.querySelector('dialog[open] input')?.value === 'p2call:zzz'");
+  },
 };

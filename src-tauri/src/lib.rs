@@ -1,6 +1,7 @@
 //! Окно, трей, уведомления и обновления. Вся логика — в `p2c-core`.
 
 mod app;
+mod backup;
 mod commands;
 #[cfg(target_os = "android")]
 mod java;

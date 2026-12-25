@@ -4,6 +4,8 @@
 //! `P2CALL_TEST_KEY`; без них проверка пропускается.
 #![cfg(not(target_os = "android"))]
 
+mod relay;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,7 +53,7 @@ fn second_code() -> String {
 impl App {
     fn open(dir: PathBuf, login: &str) -> Self {
         let (sender, events) = mpsc::unbounded_channel();
-        let options = Options { dir: dir.clone(), guard: Guard::File };
+        let options = Options::new(dir.clone(), Guard::File);
         let core = Core::new(options, Box::new(move |event| drop(sender.send(event)))).unwrap();
         Self { core, events, dir, login: login.to_owned(), base: String::new() }
     }
@@ -521,4 +523,76 @@ async fn two_bases_work_side_by_side() {
     drop(c);
     b.core.view(None).unwrap();
     tokio::join!(a.close(), b.close());
+}
+
+/// У Алисы есть аккаунт в базе, у Боба нет ничего, кроме имени.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_friend_without_an_account_learns_nothing_about_the_base() {
+    need_server!();
+    let node = relay::Relay::start().await;
+    let open = |dir: PathBuf| {
+        let (sender, events) = mpsc::unbounded_channel();
+        let port = 20_000 + (uuid::Uuid::new_v4().as_u128() % 20_000) as u16;
+        let near = Scope::Computer(port);
+        let options = Options { nodes: vec![node.url()], near, ..Options::new(dir, Guard::File) };
+        let core = Core::new(options, Box::new(move |event| drop(sender.send(event)))).unwrap();
+        (core, events)
+    };
+    let dir =
+        |name: &str| std::env::temp_dir().join(format!("p2call-{name}-{}", uuid::Uuid::new_v4()));
+    let (alice_dir, bob_dir) = (dir("alice"), dir("bob"));
+    let ((alice, events), (bob, mut heard)) = (open(alice_dir.clone()), open(bob_dir.clone()));
+    let login = format!("alice_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let base = alice.add_base(&code().unwrap()).await.unwrap();
+    alice.sign_up(&base, &login, PASSWORD).await.unwrap();
+    let mut alice =
+        App { core: alice, events, dir: alice_dir, login: login.clone(), base: base.clone() };
+    alice.until("связь с сервером", |state| state.online).await;
+
+    alice.core.start_open("Алиса").unwrap();
+    bob.start_open("Боб").unwrap();
+    let link = alice.core.make_link().unwrap().text;
+    bob.use_link(&link).unwrap();
+    let ask = |core: &Core| {
+        let bases = core.state().bases;
+        let open = bases.iter().find_map(|base| base.open.as_ref())?;
+        open.meets.iter().find(|meet| meet.asks).map(|meet| meet.id.clone())
+    };
+    alice.until("вопрос", |_| ask(&alice.core).is_some()).await;
+    alice.core.answer_meet(&ask(&alice.core).unwrap(), true).unwrap();
+    let friends = alice.until_in(OPEN, "друг без аккаунта", |state| state.chats.len() == 1).await;
+    // Раздел отдельный: в базе этого друга нет.
+    assert!(alice.state().chats.is_empty());
+    let bob_id = friends.chats[0].person.id.clone();
+    alice.core.send(OPEN, &format!("dm:{bob_id}"), "привет").await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(40), async {
+        while let Some(event) = heard.recv().await {
+            if let Event::Message { message, .. } = event
+                && is("привет")(&message.body)
+            {
+                return true;
+            }
+        }
+        false
+    });
+    assert!(got.await.unwrap_or(false), "сообщение другу без аккаунта не пришло");
+
+    // Боб знает только имя, а база по-прежнему работает.
+    let seen = serde_json::to_string(&bob.state()).unwrap();
+    let account = alice.id();
+    for secret in
+        [&base, &login, &account, &code().unwrap(), &std::env::var("P2CALL_TEST_KEY").unwrap()]
+    {
+        assert!(!seen.contains(secret.as_str()) && !link.contains(secret.as_str()));
+        assert!(!node.seen.lock().text.join("").contains(secret.as_str()));
+    }
+    assert!(seen.contains("Алиса") && alice.state().online);
+    alice.core.sign_out(&base).await.unwrap();
+    assert_eq!(alice.core.state().stage, Stage::Main, "без базы друзья остаются");
+    alice.core.sign_in(&base, &login, PASSWORD).await.unwrap();
+    alice.until("снова в базе", |state| state.online).await;
+    drop(bob);
+    let _ = std::fs::remove_dir_all(bob_dir);
+    alice.events.close();
+    alice.close().await;
 }

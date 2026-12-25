@@ -32,6 +32,27 @@ pub struct Saved {
     /// Свои ключи и знакомые у каждого аккаунта отдельные.
     pub accounts: BTreeMap<String, Account>,
     pub settings: Settings,
+    /// Жизнь без аккаунта; пусто — человек её не заводил.
+    pub open: Option<Open>,
+}
+
+/// То, что нужно без аккаунта сверх обычного [`Account`]: он лежит среди остальных.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Open {
+    /// Секрет, по которому встречаются устройства с одним и тем же ключом.
+    pub own: String,
+    /// Номер этой установки: в резервную копию он не попадает.
+    pub install: String,
+    /// С какого времени ключ работает здесь: из двух устройств остаётся то, где он позже.
+    pub since: i64,
+    /// Ключ сейчас работает на другом устройстве, а здесь остановлен.
+    pub paused: bool,
+    /// Свой список узлов; пусто — обычный.
+    pub nodes: Option<Vec<String>>,
+    /// Когда сделали последнюю копию и менялись ли с тех пор друзья.
+    pub backup: Option<i64>,
+    pub unsaved: bool,
 }
 
 /// База Supabase и вход в неё.
@@ -72,8 +93,8 @@ impl Saved {
 #[serde(default)]
 pub struct Account {
     pub me: Option<Profile>,
-    private_key: String,
-    public_key: String,
+    pub(crate) private_key: String,
+    pub(crate) public_key: String,
     pub device: Option<String>,
     pub people: BTreeMap<String, Person>,
     pub servers: Vec<Server>,
@@ -100,6 +121,11 @@ pub struct Person {
     /// Устройства и их ключи: запоминаются с первого раза, перемены видны.
     pub devices: BTreeMap<String, String>,
     pub trust: Trust,
+    /// Друг без аккаунта: общий секрет для места встречи и узлы, которые он слушает.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub secret: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,6 +378,55 @@ mod tests {
         assert_eq!(first, again);
         let raw = std::fs::read(dir.join(FILE)).unwrap();
         assert!(!raw.windows(6).any(|part| part == b"secret"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Хранилище в том виде, в каком его писала версия 0.3.0.
+    #[test]
+    fn a_vault_of_the_last_version_opens_without_losses() {
+        let dir = files::tests::folder();
+        let store = Store::open(&dir, Guard::File).unwrap();
+        let identity = Identity::generate().unwrap();
+        let person = serde_json::json!({
+            "username": "boris", "name": "Борис", "contact": true, "blocked": false, "asks": false,
+            "devices": { "d1": "key" }, "trust": "verified",
+        });
+        let letter = serde_json::json!({
+            "id": "6f0b0d0e-7a53-4b86-9f0a-1d5a2a9f7f11", "at": 5, "channel": null,
+            "letter": { "kind": "text", "text": "жду" }, "to": ["u2"], "done": [],
+        });
+        let account = serde_json::json!({
+            "me": { "id": "u1", "username": "anna", "name": "Анна" },
+            "private_key": *identity.private_text(), "public_key": identity.public.to_text(),
+            "device": "d0", "people": { "u2": person }, "servers": [],
+            "chats": { "dm:u2": { "file": "f", "unread": 3, "last": 7 } },
+            "contacts_pending": {}, "contacts_synced": true, "outbox": [letter],
+        });
+        let base =
+            serde_json::json!({ "id": "b.example", "title": "Дом", "code": "c", "session": null });
+        let old = serde_json::json!({
+            "bases": [base], "accounts": { "b.example/u1": account },
+            "settings": { "ring_sound": false, "volumes": { "u2": 0.5 } },
+        });
+        let sealed = store.sealer.seal(LABEL, &serde_json::to_vec(&old).unwrap()).unwrap();
+        files::write(&dir.join(FILE), &sealed).unwrap();
+        drop(store);
+
+        // Открыли, записали уже новой версией и открыли ещё раз.
+        for _ in 0..2 {
+            let store = Store::open(&dir, Guard::File).unwrap();
+            store.change(|saved| {
+                assert!(saved.open.is_none(), "без аккаунта никто не просил");
+                assert_eq!(saved.base("b.example").unwrap().title.as_deref(), Some("Дом"));
+                assert!(!saved.settings.ring_sound && saved.settings.volumes["u2"] == 0.5);
+                let account = saved.accounts.get_mut("b.example/u1").unwrap();
+                assert!(account.identity().unwrap().public == identity.public);
+                let person = &account.people["u2"];
+                assert!(person.contact && person.trust == Trust::Verified);
+                assert_eq!((person.devices.len(), account.outbox.len()), (1, 1));
+                assert_eq!((account.chats["dm:u2"].unread, account.chats["dm:u2"].last), (3, 7));
+            });
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

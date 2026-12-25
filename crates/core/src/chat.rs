@@ -49,10 +49,12 @@ impl Core {
 
     /// Спрашивает у сервера имена и ключи. `force` — даже если спрашивали только что.
     pub(crate) async fn learn(&self, online: &Online, users: &[String], force: bool) -> Result<()> {
+        // Без аккаунта ключ узнают один раз, при знакомстве, и сменить его никто не может.
+        let Ok(client) = online.client() else { return Ok(()) };
         let stale = users.iter().filter(|user| force || !self.is_fresh(online, user));
         let stale: Vec<&String> = stale.collect();
         for part in stale.chunks(200) {
-            let cards: Vec<Card> = online.client.call("people", json!({ "p_users": part })).await?;
+            let cards: Vec<Card> = client.call("people", json!({ "p_users": part })).await?;
             let mut changed = Vec::new();
             self.change_account(online, |account| {
                 for card in cards {
@@ -121,7 +123,7 @@ impl Core {
         let online = self.online(base)?;
         let login = login.trim().trim_start_matches('@').to_lowercase();
         let found: Option<Profile> =
-            online.client.call("find_user", json!({ "p_login": login })).await?;
+            online.client()?.call("find_user", json!({ "p_login": login })).await?;
         let found = found.context("Такого логина нет")?;
         if found.id == online.user {
             bail!("Это вы");
@@ -152,12 +154,19 @@ impl Core {
         let online = self.online(base)?;
         self.forget_history(base, &dm(user))?;
         self.change_account(&online, |account| {
-            if account.people.contains_key(user) {
+            if online.open().is_some() {
+                // Вместе с человеком исчезает и место встречи: дозвониться он больше не сможет.
+                account.people.remove(user);
+            } else if account.people.contains_key(user) {
                 account.set_contact(user, false);
             }
             // Недоставленное тоже больше не нужно.
             account.outbox.retain(|parcel| parcel.chat() != dm(user));
         })?;
+        if let Some(open) = online.open() {
+            online.mail.lock().hang_up(Some(user));
+            open.friends_changed();
+        }
         online.contacts.notify_one();
         Ok(())
     }
@@ -175,7 +184,7 @@ impl Core {
         })?;
         for (user, on) in pending {
             let arguments = json!({ "p_user": user, "p_on": on });
-            online.client.call::<()>("set_contact", arguments).await?;
+            online.client()?.call::<()>("set_contact", arguments).await?;
             self.change_account(online, |account| {
                 // Пока сервер отвечал, человек мог и передумать.
                 if account.contacts_pending.get(&user) == Some(&on) {
@@ -183,14 +192,16 @@ impl Core {
                 }
             })?;
         }
-        let known: Vec<Contact> = online.client.call("my_contacts", json!({})).await?;
+        let known: Vec<Contact> = online.client()?.call("my_contacts", json!({})).await?;
         self.change_account(online, |account| account.adopt_contacts(known))
     }
 
     pub async fn set_blocked(&self, base: &str, user: &str, blocked: bool) -> Result<()> {
         let online = self.online(base)?;
-        let arguments = json!({ "p_user": user, "p_blocked": blocked });
-        online.client.call::<()>("set_blocked", arguments).await?;
+        if let Ok(client) = online.client() {
+            let arguments = json!({ "p_user": user, "p_blocked": blocked });
+            client.call::<()>("set_blocked", arguments).await?;
+        }
         self.change_account(&online, |account| {
             account.people.entry(user.to_owned()).or_default().blocked = blocked;
         })?;
@@ -226,6 +237,9 @@ impl Core {
             let person = account.people.entry(user.to_owned()).or_default();
             person.trust = if verified { Trust::Verified } else { Trust::Unchecked };
         })?;
+        if let Some(open) = online.open() {
+            open.friends_changed();
+        }
         online.mailbox.notify_one();
         Ok(())
     }
@@ -353,10 +367,10 @@ impl Core {
 
     /// Забирает письма, которые через сервер прислали устройства с версией до 0.3.
     pub(crate) async fn fetch_mail(self: &Arc<Self>, online: &Arc<Online>) {
-        let Some(device) = online.device() else { return };
+        let (Some(device), Ok(client)) = (online.device(), online.client()) else { return };
         loop {
             let arguments = json!({ "p_device": device });
-            match online.client.call::<Vec<Envelope>>("fetch_mail", arguments).await {
+            match client.call::<Vec<Envelope>>("fetch_mail", arguments).await {
                 Ok(letters) if letters.is_empty() => return,
                 Ok(letters) => {
                     if !self.receive(online, letters).await {
@@ -377,7 +391,7 @@ impl Core {
         online: &Arc<Online>,
         letters: Vec<Envelope>,
     ) -> bool {
-        let Some(device) = online.device() else { return false };
+        let (Some(device), Ok(client)) = (online.device(), online.client()) else { return false };
         let mut done = Vec::new();
         for letter in letters.into_iter().filter(|letter| letter.to == device) {
             let mail = letter.mail.clone();
@@ -391,7 +405,7 @@ impl Core {
             return false;
         }
         let arguments = json!({ "p_device": device, "p_mail": done });
-        match online.client.call::<()>("ack_mail", arguments).await {
+        match client.call::<()>("ack_mail", arguments).await {
             Ok(()) => true,
             Err(error) => {
                 tracing::info!("почта: {}", p2c_net::explain(&error));
@@ -503,6 +517,9 @@ impl Core {
             return;
         }
         let body = signal["body"].take();
+        if online.open().is_some() && body["card"].is_object() {
+            self.on_card(online, &user, &body["card"]);
+        }
         if body["t"] == "mail" {
             // Поиск дороги занимает секунды, а новости ждать не должны.
             let (core, online) = (self.clone(), online.clone());
