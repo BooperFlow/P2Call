@@ -54,6 +54,7 @@ jobs:
           cargo test -p p2c-core --test live -- --nocapture
         env:
           RUST_LOG: p2c_core=debug,p2c_net=debug
+          RUST_BACKTRACE: 1
 
   ui:
     name: Интерфейс

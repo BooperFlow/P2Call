@@ -117,6 +117,21 @@ impl App {
         assert!(got.is_ok(), "{}: сообщение в {chat} не пришло", self.login);
     }
 
+    /// Телефон здоровается сам, и только тогда этот компьютер узнаёт, что в аккаунт вошли ещё где-то.
+    async fn warned_of_new_device(&mut self) {
+        let wait = async {
+            loop {
+                if let Event::Alert(alert) = self.events.recv().await.unwrap()
+                    && alert.title.contains("нового устройства")
+                {
+                    return;
+                }
+            }
+        };
+        let got = tokio::time::timeout(Duration::from_secs(20), wait).await;
+        assert!(got.is_ok(), "{}: о новом устройстве не предупредили", self.login);
+    }
+
     /// Сколько сообщений этого разговора ещё никто не получил.
     fn waiting(&self, chat: &str) -> usize {
         self.core.history(&self.base, chat, None).unwrap().waiting.len()
@@ -247,12 +262,13 @@ async fn messages_reach_people_online_and_offline() {
 #[tokio::test(flavor = "multi_thread")]
 async fn own_messages_reach_all_own_devices() {
     need_server!();
-    let (a, mut b) = tokio::join!(App::new("nina"), App::new("oleg"));
+    let (mut a, mut b) = tokio::join!(App::new("nina"), App::new("oleg"));
     let (a_id, b_id) = (a.id(), b.id());
     let (to_a, to_b) = (format!("dm:{a_id}"), format!("dm:{b_id}"));
     a.core.add_contact(&a.base, &b.login).await.unwrap();
     b.core.add_contact(&b.base, &a.login).await.unwrap();
     let mut phone = a.second().await;
+    a.warned_of_new_device().await;
     assert_eq!(a.core.own_devices(&a.base).await.unwrap().len(), 2);
 
     a.core.send(&a.base, &to_b, "с компьютера").await.unwrap();

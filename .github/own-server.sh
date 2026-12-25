@@ -12,8 +12,10 @@ sed -i -e 's#setup.sh | sh$#setup.sh | sh -s -- -y#' \
   -e '/^grep /d' "$steps"
 cat "$steps"
 cd "$(mktemp -d)"
+trap 'docker compose ps -a; docker compose logs --tail 40' ERR
 # shellcheck disable=SC1090
 source "$steps"
+docker stats --no-stream
 key="$(sed -n 's/^SUPABASE_PUBLISHABLE_KEY=//p' .env)"
 echo "::add-mask::$key"
 {

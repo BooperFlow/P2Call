@@ -80,10 +80,10 @@ Windows может предупредить о неизвестном издат
    sed -i 's/^ENABLE_EMAIL_AUTOCONFIRM=.*/ENABLE_EMAIL_AUTOCONFIRM=true/' .env
    ```
 
-3. Запустите сервер. Если Docker только что установился, сначала выйдите из системы и войдите снова.
+3. Запустите только то, что нужно P2Call. Если Docker только что установился, сначала выйдите из системы и войдите снова.
 
    ```sh
-   sh run.sh start
+   docker compose up -d --wait api-gw auth rest realtime
    ```
 
 4. Добавьте таблицы P2Call. Обновить их можно той же командой, данные она не стирает.
