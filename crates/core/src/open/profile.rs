@@ -74,7 +74,11 @@ impl Core {
         let online = Online::new(OPEN, Way::Open(open), user, OPEN.to_owned(), identity, device);
         online.mail.lock().patient = true;
         let online = self.begin(online);
-        online.work([self.keep_open(&online, news, heard), self.keep_mail(&online)]);
+        online.work([
+            self.keep_open(&online, news, heard),
+            self.keep_mail(&online),
+            self.keep_files(&online),
+        ]);
         // Если интернета нет, друзья могут быть в этой же сети.
         self.greet(&online, None);
         self.touch();
@@ -91,6 +95,9 @@ impl Core {
             saved.accounts.remove(OPEN)
         });
         self.go_offline(&online);
+        for (id, held) in account.iter().flat_map(|account| &account.files) {
+            self.erase_file(*id, held);
+        }
         for chat in account.iter().flat_map(|account| account.chats.values()) {
             vault.history.lock().forget(&chat.file)?;
         }

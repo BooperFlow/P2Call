@@ -12,6 +12,6 @@ mod near;
 
 pub use bulk::{FileId, Gone, PIECE, Portion, Wish};
 pub use doors::Doors;
-pub use link::{Event, Link, Receipt};
+pub use link::{Event, Giver, Link, Receipt};
 pub use near::{Near, Scope};
 pub use p2c_crypto::Tunnel;

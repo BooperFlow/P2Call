@@ -208,6 +208,9 @@ impl Core {
         for chat in account.iter().flat_map(|account| account.chats.values()) {
             vault.history.lock().forget(&chat.file)?;
         }
+        for (id, held) in account.iter().flat_map(|account| &account.files) {
+            self.erase_file(*id, held);
+        }
         self.go_offline(&online);
         Ok(())
     }

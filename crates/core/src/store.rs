@@ -9,6 +9,7 @@ use p2c_net::{Connection, Session};
 use p2c_shared::{AudioSettings, StreamQuality};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::core::dm;
 use crate::files;
@@ -105,6 +106,37 @@ pub struct Account {
     pub contacts_synced: bool,
     /// Письма, которые ещё не все получили.
     pub outbox: Vec<Parcel>,
+    /// Фото и файлы из переписки, по номерам их сообщений.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<Uuid, Held>,
+}
+
+/// Файл из переписки: где он лежит или у кого его просить.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Held {
+    pub chat: String,
+    pub size: u64,
+    /// Фото лежит запечатанным рядом с перепиской, а не в папке человека.
+    pub photo: bool,
+    /// Весь ли он здесь.
+    pub whole: bool,
+    /// Куда сохранён или сохраняется; у фото пусто.
+    pub place: String,
+    /// Когда файл меняли: изменённый под прежним именем не отдаём.
+    pub changed: Option<i64>,
+    /// Человек и устройство, которые его прислали.
+    pub from: Option<(String, String)>,
+    pub paused: bool,
+    pub lost: bool,
+}
+
+impl Held {
+    /// Пора ли его получать: фото — сразу, остальное — когда человек выбрал место.
+    pub fn wanted(&self) -> bool {
+        let chosen = self.photo || !self.place.is_empty();
+        !self.whole && !self.paused && !self.lost && chosen
+    }
 }
 
 /// Человек, чьи ключи мы видели.
@@ -173,6 +205,12 @@ pub struct Chat {
     pub file: String,
     pub unread: u32,
     pub last: i64,
+    /// Через сколько секунд удалять новые сообщения; ноль — никогда.
+    pub timer: u32,
+    /// Когда срок выбрали: из двух выбранных разом остаётся поздний.
+    pub timer_at: i64,
+    /// Когда истечёт ближайшее сообщение.
+    pub until: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

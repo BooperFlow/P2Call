@@ -1,7 +1,7 @@
 //! Переписка на этом устройстве: у каждого разговора свой файл, куда сообщения только
 //! дописываются. Каждая запись запечатана отдельно и привязана к своему месту в файле.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::files;
+use crate::model::FileView;
+use crate::shelf::FileCard;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -24,11 +26,14 @@ pub struct Message {
     /// Написано на другом своём устройстве, а сюда дошло не сразу.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// Когда сообщение удалится само.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 impl Message {
     pub fn new(id: Uuid, from: impl Into<String>, at: i64, body: Body) -> Self {
-        Self { id, from: from.into(), at, body, late: false }
+        Self { id, from: from.into(), at, body, late: false, until: None }
     }
 }
 
@@ -42,6 +47,15 @@ pub enum Body {
     Call {
         mine: bool,
         seconds: Option<u32>,
+    },
+    /// Фото или файл; `device` — устройство, у которого его просить.
+    File {
+        file: FileCard,
+        device: String,
+    },
+    /// Выбран срок, после которого сообщения удаляются; ноль — хранить всегда.
+    Timer {
+        seconds: u32,
     },
     /// У собеседника появилось новое устройство.
     NewDevice,
@@ -104,6 +118,8 @@ pub struct Page {
     pub messages: Vec<Message>,
     /// Свои сообщения этого разговора, которых ещё никто не получил.
     pub waiting: Vec<Uuid>,
+    /// Что с файлами из этих сообщений.
+    pub files: BTreeMap<Uuid, FileView>,
 }
 
 impl History {
@@ -150,9 +166,8 @@ impl History {
         let (number, end) = (index.starts.len(), index.end);
         let label = Self::label(file, number, message.id);
         let sealed = self.sealer.seal(&label, &serde_json::to_vec(message)?)?;
-        let mut bytes = (sealed.len() as u32).to_le_bytes().to_vec();
-        bytes.extend_from_slice(message.id.as_bytes());
-        bytes.extend_from_slice(&sealed);
+        let mut bytes = Vec::new();
+        write_record(&mut bytes, message.id, &sealed);
 
         let mut log = files::private(OpenOptions::new().write(true).create(true), &path)?;
         // Если прошлая запись оборвалась на полуслове, её остаток затирается.
@@ -184,7 +199,42 @@ impl History {
             let text = sealer.open(&Self::label(file, *number, id), sealed)?;
             messages.push(serde_json::from_slice(&text)?);
         }
-        Ok(Page { start, messages, waiting: Vec::new() })
+        Ok(Page { start, messages, waiting: Vec::new(), files: BTreeMap::new() })
+    }
+
+    /// Удаляет сообщения, у которых вышел срок. Возвращает их и время, когда истечёт следующее.
+    ///
+    /// Место записи — часть её печати, поэтому оставшиеся запечатываются заново в новый файл, и
+    /// он разом занимает место прежнего.
+    pub fn sweep(&mut self, file: &str, now: i64) -> Result<(Vec<Uuid>, Option<i64>)> {
+        let path = self.path(file);
+        let data = files::read(&path)?.unwrap_or_default();
+        let (mut fresh, mut gone, mut next) = (Vec::with_capacity(data.len()), Vec::new(), None);
+        let (mut place, mut old, mut new) = (0, 0, 0);
+        while let Some((id, length)) = record(&data[place..]) {
+            let sealed = &data[place + HEADER..][..length];
+            let text = self.sealer.open(&Self::label(file, old, id), sealed).ok();
+            let until =
+                text.as_ref().and_then(|t| serde_json::from_slice::<Message>(t).ok()?.until);
+            (place, old) = (place + HEADER + length, old + 1);
+            if until.is_some_and(|until| until <= now) {
+                gone.push(id);
+                continue;
+            }
+            next = next.into_iter().chain(until).min();
+            // Повреждённая запись такой и останется.
+            let sealed = match text {
+                Some(text) => self.sealer.seal(&Self::label(file, new, id), &text)?,
+                None => sealed.to_vec(),
+            };
+            new += 1;
+            write_record(&mut fresh, id, &sealed);
+        }
+        if !gone.is_empty() {
+            files::write(&path, &fresh)?;
+            self.known.remove(file);
+        }
+        Ok((gone, next))
     }
 
     pub fn forget(&mut self, file: &str) -> Result<()> {
@@ -194,6 +244,12 @@ impl History {
             _ => Ok(()),
         }
     }
+}
+
+fn write_record(log: &mut Vec<u8>, id: Uuid, sealed: &[u8]) {
+    log.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
+    log.extend_from_slice(id.as_bytes());
+    log.extend_from_slice(sealed);
 }
 
 /// Номер сообщения и длина его шифротекста, если запись уместилась целиком.
@@ -264,6 +320,31 @@ mod tests {
 
         assert_eq!(history.add("chat", &late(1)).unwrap(), Added::Between);
         assert_eq!(history.page("chat", None, 99).unwrap().messages[0].at, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn expired_messages_leave_no_trace() {
+        let dir = files::tests::folder();
+        let mut history = open(&dir);
+        let until = |number, until| Message { until: Some(until), ..text(number) };
+        let all = [text(1), until(2, 100), text(3), until(4, 300), until(5, 100)];
+        for message in &all {
+            history.add("chat", message).unwrap();
+        }
+        let before = std::fs::read(dir.join("chat.log")).unwrap().len();
+        assert_eq!(history.sweep("chat", 99).unwrap(), (vec![], Some(100)));
+        assert_eq!(history.sweep("chat", 100).unwrap(), (vec![all[1].id, all[4].id], Some(300)));
+        assert!(std::fs::read(dir.join("chat.log")).unwrap().len() < before * 2 / 3);
+
+        let left = [&all[0], &all[2], &all[3]].map(Clone::clone);
+        assert_eq!(history.page("chat", None, 9).unwrap().messages, left);
+        let last = text(6);
+        history.add("chat", &last).unwrap();
+        let mut history = open(&dir);
+        let seen = history.page("chat", None, 9).unwrap().messages;
+        assert_eq!((&seen[..3], &seen[3]), (&left[..], &last));
+        assert_eq!(history.sweep("chat", 500).unwrap(), (vec![all[3].id], None));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

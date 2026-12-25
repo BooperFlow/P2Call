@@ -12,8 +12,9 @@ use uuid::Uuid;
 
 use crate::core::{Core, Online, channel, dm, now};
 use crate::history::{Added, Body, Message, Page};
-use crate::mail::signal_kind;
+use crate::mail::Lane;
 use crate::model::*;
+use crate::shelf::{FileCard, clean_name};
 use crate::store::{Account, Chat, Person, Trust};
 
 /// Сколько верить тому, что сервер сказал о ключах: новое устройство должно получать письма.
@@ -21,6 +22,24 @@ pub(crate) const FRESH: Duration = Duration::from_secs(20);
 const PAGE: usize = 60;
 /// Своё сообщение, которое шло с другого устройства дольше, встаёт на своё место по времени.
 const LATE: i64 = 60 * 1000;
+
+const MIN_TIMER: u32 = 10;
+const MAX_TIMER: u32 = 366 * 24 * 3600;
+
+/// Сообщение, каким его видно в переписке. `device` — чьё устройство держит файл.
+fn message(id: Uuid, from: &str, at: i64, note: Note, device: String) -> Message {
+    let Note { text, file, ttl, timer } = note;
+    let body = match (file, timer) {
+        (_, Some(seconds)) => Body::Timer { seconds },
+        (Some(file), _) => {
+            let name = clean_name(&file.name);
+            Body::File { file: FileCard { name, ..file }, device }
+        }
+        _ => Body::Text { text },
+    };
+    let until = ttl.map(|ttl| at + i64::from(ttl) * 1000);
+    Message { until, ..Message::new(id, from, at, body) }
+}
 
 /// Кому адресован разговор.
 enum Place {
@@ -329,12 +348,20 @@ impl Core {
         message: Message,
         unread: bool,
     ) -> Result<bool> {
+        if message.until.is_some_and(|until| until <= now()) {
+            return Ok(false);
+        }
         let file = self.chat_file(online, chat)?;
         let added = self.vault()?.history.lock().add(&file, &message)?;
         if added == Added::Repeat {
             return Ok(false);
         }
-        let answered = message.from == online.user && matches!(message.body, Body::Text { .. });
+        let answered = message.from == online.user
+            && matches!(message.body, Body::Text { .. } | Body::File { .. });
+        if message.until.is_some() {
+            self.clock.notify_one();
+        }
+        self.offered(online, chat, &message)?;
         let unread = unread && !self.is_viewing(online, chat);
         self.change_account(online, |account| {
             let known: &mut Chat = account.chats.entry(chat.to_owned()).or_default();
@@ -343,6 +370,7 @@ impl Core {
                 known.unread = 0;
             }
             known.last = known.last.max(message.at);
+            known.until = known.until.into_iter().chain(message.until).min();
             known.unread += u32::from(unread);
         })?;
         // Адресат мог получить письмо ещё до того, как оно попало в переписку.
@@ -362,17 +390,22 @@ impl Core {
             let waiting = account.outbox.iter().filter(|p| p.is_waiting() && p.chat() == chat);
             waiting.map(|parcel| parcel.id).collect()
         });
+        let files = page.messages.iter().filter(|m| matches!(m.body, Body::File { .. }));
+        page.files = files.filter_map(|m| Some((m.id, self.file_view(&online, m.id)?))).collect();
         Ok(page)
     }
 
     /// Стирает переписку на этом устройстве; у собеседника она остаётся.
     pub fn forget_history(&self, base: &str, chat: &str) -> Result<()> {
         let online = self.online(base)?;
-        let removed = self.change_account(&online, |account| account.chats.remove(chat))?;
-        match removed {
-            Some(chat) => self.vault()?.history.lock().forget(&chat.file),
-            None => Ok(()),
-        }
+        self.drop_files(&online, chat)?;
+        let file = self.change_account(&online, |account| {
+            // Срок хранения выбрали оба, и он остаётся.
+            let known = account.chats.get_mut(chat)?;
+            let (timer, timer_at) = (known.timer, known.timer_at);
+            Some(std::mem::replace(known, Chat { timer, timer_at, ..Chat::default() }).file)
+        })?;
+        file.map_or(Ok(()), |file| self.vault()?.history.lock().forget(&file))
     }
 
     pub async fn send(&self, base: &str, chat: &str, text: &str) -> Result<()> {
@@ -384,11 +417,149 @@ impl Core {
             bail!("Сообщение слишком длинное: разделите его на части");
         }
         let online = self.online(base)?;
-        let id = Uuid::new_v4();
-        self.mail(&online, chat, id, Letter::Text { text: text.to_owned() }).await?;
-        let body = Body::Text { text: text.to_owned() };
-        self.record(&online, chat, Message::new(id, &online.user, now(), body), false)?;
+        let note = Note { text: text.to_owned(), ..Note::default() };
+        self.write(&online, chat, Uuid::new_v4(), note).await
+    }
+
+    /// Отправляет сообщение и сохраняет его у себя.
+    pub(crate) async fn write(
+        &self,
+        online: &Online,
+        chat: &str,
+        id: Uuid,
+        mut note: Note,
+    ) -> Result<()> {
+        if note.timer.is_none() {
+            let timer = self.account(online, |a| a.chats.get(chat).map_or(0, |chat| chat.timer));
+            note.ttl = Some(timer).filter(|timer| *timer > 0);
+        }
+        self.mail(online, chat, id, Letter::Text(note.clone())).await?;
+        let message = message(id, &online.user, now(), note, online.device().unwrap_or_default());
+        self.record(online, chat, message, false)?;
         Ok(())
+    }
+
+    // ---------------------------------------------------------------- автоудаление
+
+    /// Через сколько секунд удалять новые сообщения этого разговора; ноль — никогда. О выборе
+    /// узнают все, кто в разговоре.
+    pub async fn set_timer(&self, base: &str, chat: &str, seconds: u32) -> Result<()> {
+        if seconds != 0 && !(MIN_TIMER..=MAX_TIMER).contains(&seconds) {
+            bail!("Срок может быть от десяти секунд до года");
+        }
+        let online = self.online(base)?;
+        if !self.may_set_timer(&online, chat, &online.user) {
+            bail!("В каналах срок выбирает владелец сервера");
+        }
+        let text = match seconds {
+            0 => "Автоудаление сообщений выключено.".to_owned(),
+            _ => "Включено автоудаление сообщений. Чтобы оно работало и у вас, обновите P2Call до \
+                  0.6 или новее."
+                .to_owned(),
+        };
+        let note = Note { text, timer: Some(seconds), ..Note::default() };
+        self.write(&online, chat, Uuid::new_v4(), note).await?;
+        self.adopt_timer(&online, chat, seconds, now())
+    }
+
+    fn may_set_timer(&self, online: &Online, chat: &str, user: &str) -> bool {
+        match self.place(online, chat) {
+            Ok(Place::Person(_)) => true,
+            Ok(Place::Channel { server, .. }) => self.account(online, |account| {
+                account.servers.iter().any(|known| known.id == server && known.owner == user)
+            }),
+            Err(_) => false,
+        }
+    }
+
+    fn adopt_timer(&self, online: &Online, chat: &str, seconds: u32, at: i64) -> Result<()> {
+        self.change_account(online, |account| {
+            let chat = account.chats.entry(chat.to_owned()).or_default();
+            if at >= chat.timer_at {
+                (chat.timer, chat.timer_at) = (seconds.min(MAX_TIMER), at);
+            }
+        })
+    }
+
+    /// Узнаёт срок из пришедшего сообщения.
+    fn learn_timer(
+        &self,
+        online: &Online,
+        chat: &str,
+        from: &str,
+        at: i64,
+        note: &Note,
+    ) -> Result<()> {
+        if let Some(seconds) = note.timer {
+            if self.may_set_timer(online, chat, from) {
+                self.adopt_timer(online, chat, seconds, at)?;
+            }
+        } else if let Some(ttl) = note.ttl {
+            // О сроке договорились ещё без этого устройства.
+            let unknown =
+                |account: &Account| account.chats.get(chat).is_none_or(|c| c.timer_at == 0);
+            if self.account(online, unknown) {
+                self.adopt_timer(online, chat, ttl, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Удаляет сообщения, у которых вышел срок.
+    pub(crate) fn keep_time(self: &Arc<Self>) {
+        let (weak, bell) = (Arc::downgrade(self), self.clock.clone());
+        tokio::spawn(async move {
+            loop {
+                let next = {
+                    let Some(core) = weak.upgrade() else { return };
+                    let sweeps = core.everywhere().into_iter().map(|online| {
+                        core.sweep(&online).unwrap_or_else(|error| {
+                            tracing::warn!("автоудаление: {error:#}");
+                            None
+                        })
+                    });
+                    sweeps.flatten().min()
+                };
+                // Часы могли перевести, поэтому надолго не засыпаем.
+                let left = next.map_or(30_000, |next| (next - now()).clamp(50, 30_000));
+                let pause = Duration::from_millis(left as u64);
+                let _ = tokio::time::timeout(pause, bell.notified()).await;
+            }
+        });
+    }
+
+    /// Возвращает, когда истечёт следующее сообщение.
+    fn sweep(&self, online: &Online) -> Result<Option<i64>> {
+        let timed = self.account(online, |account| {
+            let chats = account.chats.iter();
+            let timed = chats.filter_map(|(id, c)| Some((id.clone(), c.file.clone(), c.until?)));
+            timed.collect::<Vec<_>>()
+        });
+        let mut next: Option<i64> = None;
+        for (chat, file, mut until) in timed {
+            if until <= now() {
+                let (ids, left) = self.vault()?.history.lock().sweep(&file, now())?;
+                for id in &ids {
+                    self.drop_file(online, *id)?;
+                }
+                self.change_account(online, |account| {
+                    account.outbox.retain(|parcel| !ids.contains(&parcel.id));
+                    if let Some(chat) = account.chats.get_mut(&chat) {
+                        chat.until = left;
+                        chat.unread = chat.unread.saturating_sub(ids.len() as u32);
+                    }
+                })?;
+                if !ids.is_empty() {
+                    self.emit(Event::Gone { base: online.base.clone(), chat, ids });
+                }
+                match left {
+                    Some(left) => until = left,
+                    None => continue,
+                }
+            }
+            next = Some(next.map_or(until, |next| next.min(until)));
+        }
+        Ok(next)
     }
 
     /// Кому адресовано письмо, кроме нас самих, и в каком оно канале.
@@ -504,7 +675,7 @@ impl Core {
             bail!("новое своё устройство ещё не подтвердили");
         }
         let key = self.key(online, &letter.from, &letter.device).await;
-        let Letter::Own { with, text } = Self::open_letter(online, device, &letter, key)? else {
+        let Letter::Own { with, note } = Self::open_letter(online, device, &letter, key)? else {
             bail!("своё устройство прислало чужое письмо");
         };
         let chat = match (&letter.channel, with) {
@@ -518,9 +689,10 @@ impl Core {
             }
             _ => return Ok(()),
         };
+        self.learn_timer(online, &chat, &letter.from, letter.at, &note)?;
         let late = now() - letter.at > LATE;
-        let body = Body::Text { text };
-        let message = Message { late, ..Message::new(letter.id, letter.from, letter.at, body) };
+        let message = message(letter.id, &letter.from, letter.at, note, letter.device);
+        let message = Message { late, ..message };
         self.record(online, &chat, message, false)?;
         Ok(())
     }
@@ -551,24 +723,28 @@ impl Core {
         if person.blocked {
             return Ok(());
         }
-        let body = match Self::open_letter(online, device, &letter, key) {
-            Ok(Letter::Text { text }) => Body::Text { text },
-            Ok(Letter::Missed) => Body::Call { mine: false, seconds: None },
+        let Envelope { id, from, at, .. } = &letter;
+        let plain = |body| Message::new(*id, from, *at, body);
+        let message = match Self::open_letter(online, device, &letter, key) {
+            Ok(Letter::Text(note)) => {
+                self.learn_timer(online, &chat, from, *at, &note)?;
+                message(*id, from, *at, note, letter.device.clone())
+            }
+            Ok(Letter::Missed) => plain(Body::Call { mine: false, seconds: None }),
             Ok(Letter::Own { .. }) => {
                 tracing::warn!("чужое устройство выдаёт себя за своё");
                 return Ok(());
             }
             Err(error) => {
                 tracing::warn!("письмо не расшифровать: {error:#}");
-                Body::Unreadable
+                plain(Body::Unreadable)
             }
         };
         if letter.channel.is_none() && !person.contact {
             self.change_account(online, |account| account.set_contact(&letter.from, true))?;
             online.contacts.notify_one();
         }
-        let alert = self.alert(online, &chat, &letter.from, &body);
-        let message = Message::new(letter.id, letter.from, letter.at, body);
+        let alert = self.alert(online, &chat, &letter.from, &message.body);
         if self.record(online, &chat, message, true)? && !self.is_viewing(online, &chat) {
             self.emit(Event::Alert(alert));
         }
@@ -588,6 +764,9 @@ impl Core {
         let text = match body {
             Body::Text { text } if self.settings().notify_text => text.chars().take(200).collect(),
             Body::Call { .. } => "Пропущенный звонок".to_owned(),
+            Body::File { file, .. } if file.photo.is_some() => "Фото".to_owned(),
+            Body::File { file, .. } if self.settings().notify_text => format!("Файл {}", file.name),
+            Body::File { .. } => "Файл".to_owned(),
             _ => "Новое сообщение".to_owned(),
         };
         Alert { base: online.base.clone(), chat: chat.to_owned(), title, text }
@@ -613,11 +792,11 @@ impl Core {
         if online.open().is_some() && body["card"].is_object() {
             self.on_card(online, &user, &body["card"]);
         }
-        if body["t"] == signal_kind(online, &user) {
+        if let Some(lane) = Lane::of(online, &user, &body["t"]) {
             // Поиск дороги занимает секунды, а новости ждать не должны.
             let (core, online) = (self.clone(), online.clone());
             tokio::spawn(async move {
-                if let Err(error) = core.on_mail(&online, user, device, key, &body).await {
+                if let Err(error) = core.on_mail(&online, user, device, key, lane, &body).await {
                     tracing::info!("прямое соединение: {error:#}");
                 }
             });

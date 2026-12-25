@@ -171,6 +171,7 @@ impl Core {
         let channels = server.channels.iter().map(|known| ChannelView {
             channel: known.clone(),
             unread: account.chats.get(&channel(&known.id)).map_or(0, |chat| chat.unread),
+            timer: account.chats.get(&channel(&known.id)).map_or(0, |chat| chat.timer),
             people: speakers(&here, &known.id),
         });
         ServerView {

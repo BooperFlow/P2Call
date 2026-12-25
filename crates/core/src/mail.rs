@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use p2c_crypto::{Binding, Offer, PublicKey, decode, encode};
-use p2c_direct::{Doors, Event as LinkEvent, Link, Tunnel};
+use p2c_direct::{Doors, Event as LinkEvent, FileId, Link, Portion, Tunnel};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -40,6 +40,8 @@ const QUIET: Duration = Duration::from_secs(3600);
 const GREETINGS: usize = 150;
 /// Столько писем подряд уходит одному устройству, остальные ждут расписок.
 const FLYING: usize = 16;
+/// Сколько просьб о файлах ждёт диска.
+const WISHES: usize = 512;
 
 /// Письмо, которое ещё не все получили.
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,6 +71,16 @@ impl Parcel {
         self.done.is_empty() && !self.is_own()
     }
 
+    /// Когда сообщение удалится само: после этого и отдавать его незачем.
+    pub fn until(&self) -> Option<i64> {
+        match &self.letter {
+            Letter::Text(note) | Letter::Own { note, .. } => {
+                note.ttl.map(|ttl| self.at + i64::from(ttl) * 1000)
+            }
+            Letter::Missed => None,
+        }
+    }
+
     /// Копия своего сообщения для остальных своих устройств.
     pub fn is_own(&self) -> bool {
         matches!(self.letter, Letter::Own { .. })
@@ -77,8 +89,27 @@ impl Parcel {
 
 /// Какими сигналами договариваются с этим человеком. Со своими устройствами — особыми: версии до
 /// 0.5 приняли бы обычный за просьбу незнакомца, а этот они пропускают.
-pub(crate) fn signal_kind(online: &Online, user: &str) -> &'static str {
-    if user == online.user { "self" } else { "mail" }
+///
+/// Фото и файлы идут отдельным соединением и мешать письмам не могут.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Lane {
+    Letters,
+    Files,
+}
+
+impl Lane {
+    pub fn kind(self, online: &Online, user: &str) -> &'static str {
+        match (self, user == online.user) {
+            (Self::Letters, true) => "self",
+            (Self::Letters, false) => "mail",
+            (Self::Files, true) => "self-files",
+            (Self::Files, false) => "files",
+        }
+    }
+
+    pub fn of(online: &Online, user: &str, kind: &Value) -> Option<Self> {
+        [Self::Letters, Self::Files].into_iter().find(|lane| *kind == lane.kind(online, user))
+    }
 }
 
 /// Письмо внутри прямого соединения. Отправителя подтверждает само соединение.
@@ -101,7 +132,7 @@ struct Invitation {
 pub(crate) struct Post {
     /// Сигналы идут через публичные узлы.
     pub patient: bool,
-    peers: HashMap<String, Peer>,
+    peers: HashMap<(String, Lane), Peer>,
     /// Виденные приглашения: повторно на них не отвечают.
     seen: VecDeque<String>,
     next: u64,
@@ -119,6 +150,8 @@ struct Peer {
     since: Instant,
     /// Сколько раз подряд устройство отвечало, но дорога к нему не нашлась.
     lost: u32,
+    /// Соединение не только начато, но и отвечает.
+    up: bool,
     /// Метки писем, которые сейчас в пути.
     flying: BTreeMap<u64, Uuid>,
 }
@@ -147,13 +180,14 @@ impl Peer {
             last_pause,
             since: now,
             lost: 0,
+            up: false,
             flying: BTreeMap::new(),
         }
     }
 
     /// Попытка не удалась: следующая будет позже, и каждый раз — реже.
     fn rest(&mut self) {
-        self.stage = Stage::Idle;
+        (self.stage, self.up) = (Stage::Idle, false);
         self.flying.clear();
         self.retry = Instant::now() + self.pause;
         self.pause = (self.pause * 2).min(self.last_pause);
@@ -166,11 +200,35 @@ impl Peer {
 }
 
 impl Post {
-    fn peer(&mut self, user: &str, device: &str, own: bool) -> &mut Peer {
+    fn peer(&mut self, user: &str, device: &str, lane: Lane, own: bool) -> &mut Peer {
         // Лишний раз чужие узлы не беспокоим: человек сам скажет, что вернулся. Своё устройство
         // может молчать месяцами, а вернувшись, тоже скажет само.
         let last = if self.patient || own { PATIENT_PAUSE } else { LAST_PAUSE };
-        self.peers.entry(device.to_owned()).or_insert_with(|| Peer::new(user, last))
+        self.peers.entry((device.to_owned(), lane)).or_insert_with(|| Peer::new(user, last))
+    }
+
+    fn known(&mut self, device: &str, lane: Lane, turn: u64) -> Option<&mut Peer> {
+        self.peers.get_mut(&(device.to_owned(), lane)).filter(|peer| peer.turn == turn)
+    }
+
+    /// Готово ли соединение для файлов.
+    pub fn is_up(&self, device: &str) -> bool {
+        self.peers.get(&(device.to_owned(), Lane::Files)).is_some_and(|peer| peer.up)
+    }
+
+    /// Просит файл; `false` — соединения уже нет.
+    pub fn fetch(
+        &self,
+        device: &str,
+        file: FileId,
+        (size, from): (u64, u64),
+        sink: mpsc::Sender<Portion>,
+    ) -> bool {
+        match self.peers.get(&(device.to_owned(), Lane::Files)).map(|peer| &peer.stage) {
+            Some(Stage::Open(link)) => link.fetch(file, size, from, sink),
+            _ => return false,
+        }
+        true
     }
 
     /// Рвёт соединения: сменилась сеть или человека заблокировали.
@@ -180,7 +238,9 @@ impl Post {
 
     /// Устройства человека отвечают, но напрямую до них не достучаться.
     pub fn is_lost(&self, user: &str) -> bool {
-        self.peers.values().any(|peer| peer.user == user && peer.lost >= 2)
+        self.peers
+            .iter()
+            .any(|((_, lane), peer)| *lane == Lane::Letters && peer.user == user && peer.lost >= 2)
     }
 
     fn turn(&mut self) -> u64 {
@@ -222,11 +282,11 @@ impl Core {
             }
         }
         let mut parcels = Vec::new();
-        if let Letter::Text { text } = &letter
+        if let Letter::Text(note) = &letter
             && !self.own_others(online).is_empty()
         {
             let with = people.first().filter(|_| channel.is_none()).cloned();
-            let letter = Letter::Own { with, text: text.clone() };
+            let letter = Letter::Own { with, note: note.clone() };
             parcels.push((letter, BTreeSet::from([online.user.clone()])));
         }
         if !people.is_empty() {
@@ -304,7 +364,14 @@ impl Core {
                     |parcel: &&Parcel| parcel.to.contains(user) && !parcel.done.contains(&device);
                 let parcels: Vec<&Parcel> = waiting.iter().filter(wanted).collect();
                 if !parcels.is_empty() {
-                    let pause = self.hand_over(online, &own, user, &device, &key, &parcels)?;
+                    let pause = self.hand_over(
+                        online,
+                        &own,
+                        (user, &device),
+                        &key,
+                        Lane::Letters,
+                        &parcels,
+                    )?;
                     next = next.min(pause);
                 }
             }
@@ -334,7 +401,8 @@ impl Core {
                     });
                     member && waits
                 });
-                if !parcel.to.is_empty() && parcel.at > expired {
+                let over = parcel.until().is_some_and(|until| until <= now());
+                if !parcel.to.is_empty() && parcel.at > expired && !over {
                     left.push(parcel);
                 }
             }
@@ -352,19 +420,19 @@ impl Core {
     }
 
     /// Отдаёт письма, если соединение есть, а если нет — зовёт устройство.
-    fn hand_over(
+    pub(crate) fn hand_over(
         self: &Arc<Self>,
         online: &Arc<Online>,
         own: &str,
-        user: &str,
-        device: &str,
+        (user, device): (&str, &str),
         key: &PublicKey,
+        lane: Lane,
         parcels: &[&Parcel],
     ) -> Result<Duration> {
         let mut mail = online.mail.lock();
         let turn = mail.turn();
         let mut tag = turn;
-        let peer = mail.peer(user, device, user == online.user);
+        let peer = mail.peer(user, device, lane, user == online.user);
         match &peer.stage {
             Stage::Open(link) => {
                 for parcel in parcels {
@@ -406,9 +474,10 @@ impl Core {
                 (peer.stage, peer.turn, peer.since) = (Stage::Opening, turn, Instant::now());
                 let (core, online) = (self.clone(), online.clone());
                 let (device, key) = (device.to_owned(), key.clone());
-                let kind = signal_kind(&online, user);
+                let user = user.to_owned();
                 tokio::spawn(async move {
-                    if let Err(error) = core.invite(&online, kind, &device, &key, turn).await {
+                    let invited = core.invite(&online, lane, (&user, &device), &key, turn);
+                    if let Err(error) = invited.await {
                         tracing::info!("приглашение: {}", p2c_net::explain(&error));
                     }
                 });
@@ -420,12 +489,13 @@ impl Core {
     async fn invite(
         self: &Arc<Self>,
         online: &Arc<Online>,
-        kind: &str,
-        device: &str,
+        lane: Lane,
+        (user, device): (&str, &str),
         key: &PublicKey,
         turn: u64,
     ) -> Result<()> {
         let own = online.device().context("Нет связи с сервером")?;
+        let kind = lane.kind(online, user);
         let doors = Doors::open(&self.voice.stun(online)).await?;
         let name = Uuid::new_v4().to_string();
         let note = Invitation { at: now(), to: doors.addresses.clone() };
@@ -433,9 +503,7 @@ impl Core {
         let (offer, sealed) = online.identity.offer(key, binding, &serde_json::to_vec(&note)?)?;
         {
             let mut mail = online.mail.lock();
-            let Some(peer) = mail.peers.get_mut(device).filter(|peer| peer.turn == turn) else {
-                return Ok(());
-            };
+            let Some(peer) = mail.known(device, lane, turn) else { return Ok(()) };
             peer.since = Instant::now();
             peer.stage = Stage::Asked { name: name.clone(), offer: Box::new(offer), doors };
         }
@@ -449,10 +517,12 @@ impl Core {
         user: String,
         device: String,
         key: PublicKey,
+        lane: Lane,
         body: &Value,
     ) -> Result<()> {
         if body["hi"] == true {
-            if let Some(peer) = online.mail.lock().peers.get_mut(&device) {
+            let peers = &mut online.mail.lock().peers;
+            for (_, peer) in peers.iter_mut().filter(|((known, _), _)| *known == device) {
                 peer.lost = 0;
                 peer.hurry();
                 // Наше приглашение его уже не застало: зовём заново.
@@ -462,17 +532,18 @@ impl Core {
                 }
             }
             online.mailbox.notify_one();
+            online.lorry.notify_one();
             return Ok(());
         }
         let text = |name: &str| body[name].as_str().context("неполный сигнал");
         let name = text("link")?;
         Uuid::parse_str(name).context("непонятное имя соединения")?;
         if let Ok(answer) = text("yes") {
-            return self.on_answer(online, &device, name, answer, text("box")?);
+            return self.on_answer(online, &device, lane, name, answer, text("box")?);
         }
 
         let own = online.device().context("нет устройства")?;
-        let kind = signal_kind(online, &user);
+        let kind = lane.kind(online, &user);
         let binding = Binding { id: name, place: kind, from_device: &device, to_device: &own };
         let (received, note) = online.identity.receive(&key, binding, text("hs")?)?;
         let note: Invitation = serde_json::from_slice(&note)?;
@@ -493,13 +564,14 @@ impl Core {
                 return Ok(());
             }
             let turn = mail.turn();
-            let peer = mail.peer(&user, &device, user == online.user);
+            let peer = mail.peer(&user, &device, lane, user == online.user);
             let asking = matches!(peer.stage, Stage::Opening | Stage::Asked { .. });
             // Позвали друг друга разом: соединение начинает устройство с меньшим номером.
             if asking && own < device && peer.since.elapsed() < MISSED {
                 return Ok(());
             }
             (peer.stage, peer.turn, peer.since) = (Stage::Opening, turn, Instant::now());
+            peer.up = false;
             peer.flying.clear();
             turn
         };
@@ -509,7 +581,7 @@ impl Core {
         let addresses = encode(&tunnel.seal(&serde_json::to_vec(&doors.addresses)?)?);
         let reply = json!({ "t": kind, "link": name, "yes": answer, "box": addresses });
         // Стучаться начинаем сразу: пока ответ в пути, наш роутер уже откроет дорогу.
-        self.open_link(online, &device, turn, (doors, tunnel, note.to));
+        self.open_link(online, &device, lane, turn, (doors, tunnel, note.to));
         online.signal(&own, &device, &reply).await
     }
 
@@ -517,13 +589,15 @@ impl Core {
         self: &Arc<Self>,
         online: &Arc<Online>,
         device: &str,
+        lane: Lane,
         link: &str,
         answer: &str,
         sealed: &str,
     ) -> Result<()> {
         let (turn, offer, doors) = {
             let mut mail = online.mail.lock();
-            let Some(peer) = mail.peers.get_mut(device) else { return Ok(()) };
+            let place = (device.to_owned(), lane);
+            let Some(peer) = mail.peers.get_mut(&place) else { return Ok(()) };
             match std::mem::replace(&mut peer.stage, Stage::Opening) {
                 Stage::Asked { name, offer, doors } if name == link => (peer.turn, offer, doors),
                 other => {
@@ -534,7 +608,7 @@ impl Core {
         };
         let mut tunnel = Tunnel::new(&offer.finish(answer)?, true);
         let addresses = serde_json::from_slice(&tunnel.open(&decode(sealed)?)?)?;
-        self.open_link(online, device, turn, (doors, tunnel, addresses));
+        self.open_link(online, device, lane, turn, (doors, tunnel, addresses));
         Ok(())
     }
 
@@ -542,16 +616,25 @@ impl Core {
         self: &Arc<Self>,
         online: &Arc<Online>,
         device: &str,
+        lane: Lane,
         turn: u64,
         (doors, tunnel, addresses): (Doors, Tunnel, Vec<SocketAddr>),
     ) {
         let (sender, mut events) = mpsc::unbounded_channel();
+        let (asks, wishes) = mpsc::channel(WISHES);
         let user = {
             let mut mail = online.mail.lock();
-            let Some(peer) = mail.peers.get_mut(device).filter(|peer| peer.turn == turn) else {
-                return;
+            let Some(peer) = mail.known(device, lane, turn) else { return };
+            // Просьбы о файлах идут сразу к тому, кто читает диск. Не успевает — просьба пропадёт,
+            // и её повторят.
+            let tell = move |event| match event {
+                LinkEvent::Wish(wish) if lane == Lane::Files => drop(asks.try_send(wish)),
+                event => drop(sender.send(event)),
             };
-            let link = Link::start(doors, tunnel, addresses, move |e| drop(sender.send(e)));
+            let link = Link::start(doors, tunnel, addresses, tell);
+            if lane == Lane::Files {
+                self.serve(online, &peer.user, link.giver(), wishes);
+            }
             peer.stage = Stage::Open(link);
             peer.user.clone()
         };
@@ -563,7 +646,8 @@ impl Core {
                 let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
                     return;
                 };
-                if let Err(error) = core.on_link(&online, &user, &device, turn, event).await {
+                if let Err(error) = core.on_link(&online, (&user, &device), lane, turn, event).await
+                {
                     tracing::warn!("прямое письмо: {error:#}");
                 }
             }
@@ -573,8 +657,8 @@ impl Core {
     async fn on_link(
         self: &Arc<Self>,
         online: &Arc<Online>,
-        user: &str,
-        device: &str,
+        (user, device): (&str, &str),
+        lane: Lane,
         turn: u64,
         event: LinkEvent,
     ) -> Result<()> {
@@ -600,12 +684,11 @@ impl Core {
         let mut got = None;
         {
             let mut mail = online.mail.lock();
-            let Some(peer) = mail.peers.get_mut(device).filter(|peer| peer.turn == turn) else {
-                return Ok(());
-            };
+            let Some(peer) = mail.known(device, lane, turn) else { return Ok(()) };
             match event {
                 LinkEvent::Up => {
                     tracing::info!("прямое соединение установлено");
+                    peer.up = true;
                     peer.lost = 0;
                     peer.pause = FIRST_PAUSE;
                 }
@@ -619,7 +702,7 @@ impl Core {
                     peer.rest();
                     self.touch();
                 }
-                LinkEvent::Message(..) => {}
+                LinkEvent::Message(..) | LinkEvent::Wish(_) => {}
             }
         }
         if let Some(id) = got {
@@ -635,7 +718,10 @@ impl Core {
                 self.emit(Event::Delivered { base: online.base.clone(), chat, id });
             }
         }
-        online.mailbox.notify_one();
+        match lane {
+            Lane::Letters => online.mailbox.notify_one(),
+            Lane::Files => online.lorry.notify_one(),
+        }
         Ok(())
     }
 
@@ -671,7 +757,7 @@ impl Core {
             });
             let mut devices: Vec<_> = wanted
                 .flat_map(|(id, person)| {
-                    let kind = signal_kind(online, id);
+                    let kind = Lane::Letters.kind(online, id);
                     person.devices.keys().map(move |device| (device.clone(), kind))
                 })
                 .filter(|(device, _)| *device != own)
@@ -709,13 +795,13 @@ mod tests {
 
     #[test]
     fn copy_for_own_devices_belongs_to_the_same_chat_but_is_not_waited_for() {
-        let text = || "привет".to_owned();
-        let sent = parcel(Letter::Text { text: text() }, None, "friend");
-        let own = Letter::Own { with: Some("friend".into()), text: text() };
+        let note = || Note { text: "привет".to_owned(), ..Note::default() };
+        let sent = parcel(Letter::Text(note()), None, "friend");
+        let own = Letter::Own { with: Some("friend".into()), note: note() };
         let own = parcel(own, None, "me");
         assert_eq!((sent.chat(), own.chat()), ("dm:friend".into(), "dm:friend".into()));
         assert!(sent.is_waiting() && !own.is_waiting());
-        let own = parcel(Letter::Own { with: None, text: text() }, Some("c1"), "me");
+        let own = parcel(Letter::Own { with: None, note: note() }, Some("c1"), "me");
         assert_eq!(own.chat(), "ch:c1");
     }
 
@@ -724,5 +810,9 @@ mod tests {
         let old = r#"{"id":"6f2a2d0e-58a1-4a63-b0c5-0f8f7a0c9d11","at":5,"channel":null,
             "letter":{"kind":"text","text":"a"},"to":["friend"],"done":[]}"#;
         assert!(serde_json::from_str::<Parcel>(old).unwrap().is_waiting());
+        // И наоборот: обычное письмо выглядит так же, как у версий до 0.6.
+        let own = Letter::Own { with: None, note: Note { text: "a".into(), ..Note::default() } };
+        let own = serde_json::to_value(own).unwrap();
+        assert_eq!(own, json!({ "kind": "own", "with": null, "text": "a" }));
     }
 }

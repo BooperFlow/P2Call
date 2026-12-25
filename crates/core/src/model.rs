@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::history::Message;
 use crate::keys::Guard;
+use crate::shelf::FileCard;
 use crate::store::Trust;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -80,17 +81,66 @@ pub struct Envelope {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Letter {
-    Text {
-        text: String,
-    },
+    Text(Note),
     /// Звонил, но не дозвонился.
     Missed,
     /// Своё сообщение с другого своего устройства.
     Own {
         /// Кому оно написано; пусто — в канал.
         with: Option<String>,
-        text: String,
+        #[serde(flatten)]
+        note: Note,
     },
+}
+
+/// Содержание сообщения. Версии до 0.6 читают в нём только `text`, поэтому там объяснено
+/// словами и всё остальное.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileCard>,
+    /// Через сколько секунд после отправки сообщение исчезнет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u32>,
+    /// Новый срок для всего разговора; ноль — хранить всегда.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<u32>,
+}
+
+/// Где файл сейчас и как он движется.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FileView {
+    pub phase: FilePhase,
+    pub size: u64,
+    pub done: u64,
+    /// Байт в секунду.
+    pub speed: u64,
+    /// Кто-то забирает файл у нас.
+    pub giving: Option<Giving>,
+    /// Лежит в папке, и его можно там показать.
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Giving {
+    pub done: u64,
+    pub speed: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilePhase {
+    /// Файл у собеседника, и его можно получить.
+    #[default]
+    Offered,
+    /// Ждём, пока до него удастся достучаться.
+    Waiting,
+    Loading,
+    Paused,
+    Here,
+    /// У отправителя его больше нет.
+    Lost,
 }
 
 /// Свои устройства в настройках.
@@ -236,6 +286,8 @@ pub struct ChatView {
     pub trust: Trust,
     pub unread: u32,
     pub last: i64,
+    /// Через сколько секунд удаляются сообщения; ноль — никогда.
+    pub timer: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -256,6 +308,7 @@ pub struct ChannelView {
     #[serde(flatten)]
     pub channel: Channel,
     pub unread: u32,
+    pub timer: u32,
     pub people: Vec<Speaker>,
 }
 
@@ -342,6 +395,18 @@ pub enum Event {
         base: String,
         chat: String,
         id: Uuid,
+    },
+    /// Сообщения удалились сами: у них вышел срок.
+    Gone {
+        base: String,
+        chat: String,
+        ids: Vec<Uuid>,
+    },
+    /// Файл движется или изменилось его положение.
+    File {
+        base: String,
+        id: Uuid,
+        file: FileView,
     },
     /// Устройства тех, кто сейчас говорит.
     Speaking(Vec<String>),

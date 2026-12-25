@@ -21,6 +21,7 @@ use crate::keys::Guard;
 use crate::model::*;
 use crate::open::{OPEN, Rendezvous};
 use crate::post::Post;
+use crate::shelf::{Disk, Folders, Shelf};
 use crate::store::{Account, Settings, Store};
 use crate::voice::Voice;
 
@@ -38,12 +39,14 @@ pub struct Options {
     pub nodes: Vec<String>,
     /// Где искать соседей.
     pub near: Scope,
+    /// Как открывать файлы, которыми делятся.
+    pub disk: Arc<dyn Disk>,
 }
 
 impl Options {
     pub fn new(dir: PathBuf, guard: Guard) -> Self {
         let nodes = p2c_net::NODES.map(str::to_owned).to_vec();
-        Self { dir, guard, nodes, near: Scope::Network }
+        Self { dir, guard, nodes, near: Scope::Network, disk: Arc::new(Folders) }
     }
 }
 
@@ -70,6 +73,8 @@ pub struct Core {
     /// Открытый на экране разговор и его база: новое в нём сразу прочитано.
     viewing: Mutex<Option<(String, String)>>,
     dirty: Arc<Notify>,
+    /// Появилось сообщение, которое удалится само.
+    pub(crate) clock: Arc<Notify>,
 }
 
 pub(crate) struct Vault {
@@ -97,6 +102,10 @@ pub(crate) struct Online {
     pub mail: Mutex<crate::mail::Post>,
     /// Пора разобрать очередь писем.
     pub mailbox: Arc<Notify>,
+    /// Фото и файлы, которые сейчас в пути.
+    pub shelf: Mutex<Shelf>,
+    /// Пора разобрать файлы.
+    pub lorry: Arc<Notify>,
     /// STUN- и TURN-серверы владельца базы; пусто — общедоступные.
     pub ice: RwLock<Vec<IceServer>>,
     /// Пора сверить знакомых с сервером.
@@ -130,6 +139,8 @@ impl Online {
             posts: Mutex::default(),
             mail: Mutex::default(),
             mailbox: Arc::default(),
+            shelf: Mutex::default(),
+            lorry: Arc::default(),
             ice: RwLock::default(),
             contacts: Arc::default(),
             servers: Arc::default(),
@@ -199,6 +210,7 @@ impl Core {
             voice: Voice::new(weak.clone()),
             viewing: Mutex::default(),
             dirty: Arc::default(),
+            clock: Arc::default(),
         });
         core.voice.start()?;
         core.unlock();
@@ -213,6 +225,7 @@ impl Core {
                 core.emit(Event::State(Box::new(core.state())));
             }
         });
+        core.keep_time();
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
             let mut woken = HashMap::new();
@@ -385,6 +398,7 @@ impl Core {
             self.keep_servers(&online),
             self.keep_contacts(&online),
             self.keep_mail(&online),
+            self.keep_files(&online),
         ]);
         self.touch();
         Ok(())
@@ -607,6 +621,7 @@ impl Core {
                         trust: person.trust,
                         unread: chat.unread,
                         last: chat.last,
+                        timer: chat.timer,
                     }
                 })
                 .collect();
