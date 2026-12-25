@@ -172,6 +172,8 @@ pub struct Settings {
     pub camera: Option<String>,
     pub quality: StreamQuality,
     pub stream_sound: bool,
+    /// Чем сжимать видео: номер видеокарты, `software` или ничего — решает приложение.
+    pub encoder: String,
     pub notify: bool,
     /// Показывать ли текст сообщения в уведомлении.
     pub notify_text: bool,
@@ -194,6 +196,7 @@ impl Default for Settings {
             camera: None,
             quality: StreamQuality::default(),
             stream_sound: true,
+            encoder: String::new(),
             notify: true,
             notify_text: false,
             ring_sound: true,

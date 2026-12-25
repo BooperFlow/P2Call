@@ -24,6 +24,14 @@ impl StreamQuality {
     }
 }
 
+/// Видеокарта и умеет ли она сжимать видео на ходу.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoCard {
+    pub id: String,
+    pub name: String,
+    pub compresses: bool,
+}
+
 /// Экран, окно или камера, которые можно показать.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoSource {

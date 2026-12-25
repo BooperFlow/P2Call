@@ -257,7 +257,7 @@ export async function startStream() {
 
 export async function settings() {
   const android = app.platform === "android";
-  const [known, sound, start, allowed, rings] = await Promise.all([please("settings"), please("sound"), please("autostart", { on: null }), please("background", { ask: false }), please("ring_screen", { ask: false })]);
+  const [known, sound, start, allowed, rings, cards] = await Promise.all([please("settings"), please("sound"), please("autostart", { on: null }), please("background", { ask: false }), please("ring_screen", { ask: false }), android ? null : please("video_cards")]);
   if (!known || !sound) return;
   const options = known.value;
   const { devices, presets, noise } = sound.value;
@@ -277,6 +277,20 @@ export async function settings() {
     show();
     return h("label.field", h("span.row", h("span.grow", label), shown), input);
   };
+
+  /** Чем сжимать видео. Обычно решает приложение, а здесь можно решить самому. */
+  function encoder(cards, value) {
+    const able = cards.filter((card) => card.compresses);
+    const list = [["", "Решает приложение"], ...able.map((card) => [card.id, `Видеокарта ${card.name}`]), ["software", "Процессор"]];
+    // Видеокарту могли вынуть, а выбор остался.
+    if (!list.some(([id]) => id === value)) value = "";
+    const why = able.length
+      ? "Приложение начинает с видеокарты и переходит на процессор, если она не успевает."
+      : cards.length
+        ? `Видеокарта ${cards[0].name} есть, но её драйвер не умеет сжимать видео, поэтому работает процессор.${app.platform === "linux" && /intel/i.test(cards[0].name) ? " В Debian и Ubuntu это исправляет пакет intel-media-va-driver-non-free." : " Попробуйте обновить драйвер."}`
+        : "Подходящей видеокарты не нашлось, поэтому работает процессор.";
+    return [pick("Чем сжимать видео", list, value, (id) => { options.encoder = id; save(); }), h("p.soft.small", why)];
+  }
 
   // Пресет — это просто набор значений, поэтому узнаём его по ним.
   const same = (one, two) => Object.keys(one).every((name) => (typeof one[name] === "number" ? Math.abs(one[name] - two[name]) < 0.01 : one[name] === two[name]));
@@ -340,6 +354,7 @@ export async function settings() {
       range("Общая громкость", audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 }),
       presetList, h("details", h("summary", "Настроить самому"), h("div.stack", { class: "deep" }, fine)),
       h("div.meter", { "aria-hidden": "true" }, bar), h("div.actions", test)),
+    !android && h("section", h("h3", "Стримы"), encoder(cards?.value ?? [], options.encoder ?? "")),
     h("section", h("h3", "Уведомления"), flag("Сообщать о новых сообщениях", null, options, "notify"), flag("Показывать текст сообщения", "Его увидит каждый, кто смотрит на ваш экран", options, "notify_text"),
       android
         ? rings?.value === false && [h("p.soft", "Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление."), h("div.actions", button("Разрешить звонок на весь экран", () => please("ring_screen", { ask: true })))]

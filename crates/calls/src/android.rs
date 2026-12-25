@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
-use p2c_shared::VideoSources;
+use p2c_shared::{VideoCard, VideoSources};
 use serde_json::json;
 
 use crate::*;
@@ -210,6 +210,17 @@ impl CallEngine {
             .v()
         })
         .await
+    }
+
+    /// Кодировщик в телефоне один, выбирать не из чего.
+    pub fn set_encoder(&self, _encoder: Option<String>) {}
+
+    pub async fn video_cards() -> Result<Vec<VideoCard>> {
+        Ok(Vec::new())
+    }
+
+    pub fn screen_fps(&self) -> Option<f32> {
+        None
     }
 
     /// Телефон сжимает видео своим кодировщиком и о скорости не рассказывает.

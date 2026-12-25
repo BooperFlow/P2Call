@@ -229,6 +229,7 @@ pub enum Ask {
         on: bool,
     },
     VideoSources,
+    VideoCards,
     // Настройки
     /// Громкость голоса человека или его стрима.
     Volume {
@@ -417,6 +418,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Stream { request } => json!(voice.stream(request).await?),
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
         Ask::VideoSources => json!(voice.video_sources().await?),
+        Ask::VideoCards => json!(voice.video_cards().await?),
 
         Ask::Volume { user, stream, value } => json!(core.set_volume(&user, stream, value)?),
         Ask::Window | Ask::Full { .. } | Ask::Pin { .. } | Ask::CloseWindow => {

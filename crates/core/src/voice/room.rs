@@ -3,12 +3,13 @@
 //! Соединение начинает устройство с меньшим номером, второе вступает, только если первое
 //! промолчало. Поэтому двойных соединений не бывает, а потерянное восстанавливается само.
 
-use p2c_calls::{ConnectionState, Tracks, Video};
+use p2c_calls::{ConnectionState, PROCESSOR, Tracks, Video};
 use p2c_crypto::{Binding, CallKey, decode};
 use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::gear::{Gear, Turn};
 use super::*;
 use crate::core::{dm, now};
 use crate::history::{Body, Message};
@@ -51,6 +52,9 @@ pub(super) struct Room {
     muted_before: bool,
     pub camera: Option<String>,
     pub stream: Option<StreamRequest>,
+    /// Чем сжимать видео, если выбрал человек, и что решило приложение, если нет.
+    encoder: String,
+    gear: Gear,
     /// Захват запускается: система ещё может спрашивать разрешение.
     starting: HashMap<Capture, StreamRequest>,
     #[cfg(target_os = "android")]
@@ -213,6 +217,8 @@ pub(super) async fn run(
         muted_before: false,
         camera: None,
         stream: None,
+        encoder: String::new(),
+        gear: Gear::default(),
         starting: HashMap::new(),
         #[cfg(target_os = "android")]
         phone: mirror_to_phone(),
@@ -365,6 +371,10 @@ impl Room {
                 Ok(())
             }
             Order::Tick => self.tick().await,
+            Order::Encoder => {
+                self.choose_encoder().await;
+                Ok(())
+            }
             Order::Reset(online) => {
                 self.incoming.take_if(|incoming| Arc::ptr_eq(&incoming.online, &online));
                 self.forget_away(&online);
@@ -1309,9 +1319,11 @@ impl Room {
         match capture {
             Capture::Camera => {
                 self.camera = Some(request.device);
-                self.update_tracks().await;
+                self.update_tracks(Kind::Voice).await;
             }
             Capture::Screen => {
+                self.gear = Gear::default();
+                self.choose_encoder().await;
                 if let Some(voice) = self.voice.upgrade() {
                     voice.audio.set_system_capture(request.sound.clone());
                 }
@@ -1322,22 +1334,57 @@ impl Room {
         Ok(())
     }
 
-    async fn update_tracks(&self) {
-        for id in self.links.iter().filter(|(_, l)| l.kind == Kind::Voice).map(|(id, _)| *id) {
+    async fn update_tracks(&self, kind: Kind) {
+        for id in self.links.iter().filter(|(_, l)| l.kind == kind).map(|(id, _)| *id) {
             if matches!(self.links[&id].stage, Stage::Offered { .. }) {
                 continue;
             }
-            if let Err(error) = self.calls.set_tracks(id, self.tracks(Kind::Voice)).await {
-                tracing::warn!("камера: {error:#}");
+            if let Err(error) = self.calls.set_tracks(id, self.tracks(kind)).await {
+                tracing::warn!("видео: {error:#}");
             }
         }
+    }
+
+    /// Выполняет выбор человека, а если он его не делал, начинает с видеокарты.
+    async fn choose_encoder(&mut self) {
+        let settings =
+            self.voice.upgrade().and_then(|voice| Some(voice.core.upgrade()?.settings()));
+        let encoder = settings.map(|settings| settings.encoder).unwrap_or_default();
+        let changed = self.encoder != encoder;
+        if changed {
+            self.gear = Gear::default();
+        }
+        if changed || matches!(self.gear, Gear::Card) {
+            self.encoder.clone_from(&encoder);
+            self.calls.set_encoder((!encoder.is_empty()).then_some(encoder));
+        }
+        if changed {
+            self.update_tracks(Kind::Show).await;
+        }
+    }
+
+    /// Успевает ли тот, кто сжимает стрим.
+    async fn watch_encoder(&mut self) {
+        let Some(request) = &self.stream else { return };
+        if !self.encoder.is_empty() || self.up(Kind::Show).is_empty() {
+            return;
+        }
+        let limit = f32::from(screen_input(request).size.fps);
+        let wanted = self.calls.screen_fps().unwrap_or(limit).min(limit);
+        let sending = self.calls.sending();
+        let Some(turn) = self.gear.look(std::time::Instant::now(), sending.as_ref(), wanted) else {
+            return;
+        };
+        tracing::info!("стрим: {sending:?}, а нужно {wanted:.0} к/с, теперь сжимает {turn:?}");
+        self.calls.set_encoder((turn == Turn::Processor).then(|| PROCESSOR.to_owned()));
+        self.update_tracks(Kind::Show).await;
     }
 
     async fn set_camera(&mut self, device: Option<String>) -> Result<()> {
         let Some(device) = device else {
             self.starting.remove(&Capture::Camera);
             if self.camera.take().is_some() {
-                self.update_tracks().await;
+                self.update_tracks(Kind::Voice).await;
                 self.calls.stop_capture(Capture::Camera).await;
                 if let Some(voice) = self.voice.upgrade() {
                     voice.video.forget(FrameSource::Own(Capture::Camera));
@@ -1520,6 +1567,7 @@ impl Room {
             self.incoming = None;
         }
         self.elsewhere.retain(|away| away.heard.elapsed() <= REMEMBER);
+        self.watch_encoder().await;
         let Some(talk) = &self.talk else { return Ok(()) };
         let ringing = matches!(talk.place, Place::Dm { answered: false, .. });
         if ringing && talk.started.elapsed() > RINGING {

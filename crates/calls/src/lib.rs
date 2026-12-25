@@ -121,6 +121,9 @@ pub struct VideoSize {
     pub fps: u8,
 }
 
+/// Выбор кодировщика: сжимать процессором.
+pub const PROCESSOR: &str = "software";
+
 /// Как идёт отправка видео по словам того, кто его сжимает.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sending {

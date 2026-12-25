@@ -21,7 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -35,4 +35,4 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }

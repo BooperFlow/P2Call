@@ -7,17 +7,21 @@
 //!
 //! Прежде чем что-то менять, сверяем устройство параметров по их известным значениям. Не сошлось —
 //! всё остаётся как было: стрим работает, только медленнее.
+//!
+//! Там же, на входе в кодировщик, живёт и второе: один сжатый кадр на всех зрителей, см. [`shared`].
 
 use std::ffi::{c_int, c_void};
-use std::sync::Once;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::OnceLock;
 use std::{ptr, thread};
+
+mod shared;
+
+use shared::LARGE;
+pub(crate) use shared::{announce, counters};
 
 const LAYERS: usize = 4;
 /// Больше потоков OpenH264 не берёт.
 const THREADS: usize = 4;
-/// Мелкой картинке хватает одного ядра, а деление портит сжатие.
-const LARGE: i64 = 1000 * 700;
 
 /// Начало `SEncParamExt`.
 #[repr(C)]
@@ -89,26 +93,35 @@ unsafe extern "C" {
     fn WelsDestroySVCEncoder(encoder: *mut *const Methods);
 }
 
-/// Начало таблицы методов `ISVCEncoder`.
+/// Таблица методов `ISVCEncoder`.
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Methods {
     initialize: *const c_void,
     initialize_ext: Initialize,
     defaults: unsafe extern "C" fn(*mut c_void, *mut Params) -> c_int,
+    uninitialize: unsafe extern "C" fn(*mut c_void) -> c_int,
+    encode: unsafe extern "C" fn(*mut c_void, *const shared::Picture, *mut shared::Output) -> c_int,
+    parameter_sets: *const c_void,
+    force_intra: unsafe extern "C" fn(*mut c_void, bool, c_int) -> c_int,
+    set_option: unsafe extern "C" fn(*mut c_void, c_int, *mut c_void) -> c_int,
+    get_option: *const c_void,
 }
 
-static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+// SAFETY: в таблице только адреса функций, а они не меняются.
+unsafe impl Send for Methods {}
+unsafe impl Sync for Methods {}
 
-/// Включает сжатие на всех ядрах; повторные вызовы ничего не делают.
-pub(crate) fn use_all_cores() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: таблица методов живёт всё время работы программы, а менять её пока некому
-        // помешать: кодировщики появляются только вместе с разговорами, то есть позже.
-        if !unsafe { install(WelsCreateSVCEncoder) } {
-            tracing::warn!("OpenH264 незнакомой версии: сжатие видео пойдёт на одном ядре");
-        }
-    });
+/// Какой таблица была до нас.
+static ORIGINAL: OnceLock<Methods> = OnceLock::new();
+
+/// Включает сжатие на всех ядрах и одно на всех зрителей; повторные вызовы ничего не делают.
+pub(crate) fn improve() {
+    // SAFETY: таблица методов живёт всё время работы программы, а менять её пока некому
+    // помешать: кодировщики появляются только вместе с разговорами, то есть позже.
+    if ORIGINAL.get().is_none() && !unsafe { install(WelsCreateSVCEncoder) } {
+        tracing::warn!("OpenH264 незнакомой версии: сжатие видео пойдёт на одном ядре");
+    }
 }
 
 unsafe fn install(create: Create) -> bool {
@@ -117,17 +130,24 @@ unsafe fn install(create: Create) -> bool {
         if create(&mut encoder) != 0 || encoder.is_null() {
             return false;
         }
-        let methods = *encoder;
+        let table = (*encoder).cast_mut();
+        let methods = table.read();
         let mut params: Params = std::mem::zeroed();
         params.rest.fill(0xA5);
-        let known = ((*methods).defaults)(encoder.cast(), &mut params) == 0 && familiar(&params);
+        let known = (methods.defaults)(encoder.cast(), &mut params) == 0 && familiar(&params);
         WelsDestroySVCEncoder(encoder);
-        if !known {
+        if !known || ORIGINAL.set(methods).is_err() {
             return false;
         }
-        let slot = (&raw const (*methods).initialize_ext).cast_mut();
-        ORIGINAL.store(slot.read() as usize, Relaxed);
-        memory::write(slot, split_and_initialize)
+        let ours = Methods {
+            initialize_ext: split_and_initialize,
+            uninitialize: shared::uninitialize,
+            encode: shared::encode,
+            force_intra: shared::force_intra,
+            set_option: shared::set_option,
+            ..methods
+        };
+        memory::write(table, ours)
     }
 }
 
@@ -150,15 +170,15 @@ fn familiar(params: &Params) -> bool {
 
 /// Встаёт на место `InitializeExt`: делит крупный кадр на куски по числу потоков.
 unsafe extern "C" fn split_and_initialize(encoder: *mut c_void, params: *mut Params) -> c_int {
-    // SAFETY: сюда попадает только адрес, который лежал в таблице методов.
-    let original: Initialize = unsafe { std::mem::transmute(ORIGINAL.load(Relaxed)) };
+    let Some(original) = ORIGINAL.get() else { return 1 };
     let Some(asked) = (unsafe { params.as_mut() }) else {
-        return unsafe { original(encoder, params) };
+        return unsafe { (original.initialize_ext)(encoder, params) };
     };
     let threads = thread::available_parallelism().map_or(1, usize::from).min(THREADS);
     let large = i64::from(asked.width) * i64::from(asked.height) >= LARGE;
     // Режим 1 — заданное число кусков; в других библиотека режет кадр по размеру пакета.
-    if large && threads > 1 && asked.threads == 1 && asked.layer[0].slice_mode == 1 {
+    let ours = large && asked.threads == 1 && asked.layer[0].slice_mode == 1;
+    if ours && threads > 1 {
         asked.threads = threads as u16;
         asked.layer[0].slices = threads as u32;
         // Предварительный разбор кадра идёт в один поток и для движения почти ничего не даёт.
@@ -168,34 +188,40 @@ unsafe extern "C" fn split_and_initialize(encoder: *mut c_void, params: *mut Par
         // Тесно в канале — пусть картинка мутнеет, но кадры не пропадают.
         asked.skip = false;
     }
-    unsafe { original(encoder, params) }
+    let result = unsafe { (original.initialize_ext)(encoder, params) };
+    if result == 0 {
+        // SAFETY: параметры только что принял сам кодировщик.
+        unsafe { shared::seat(encoder, params, ours) };
+    }
+    result
 }
 
 mod memory {
-    use super::Initialize;
+    use super::Methods;
 
     /// Записывает адрес в память, которую система держит только для чтения.
     #[cfg(unix)]
-    pub(super) unsafe fn write(slot: *mut Initialize, value: Initialize) -> bool {
+    pub(super) unsafe fn write(slot: *mut Methods, value: Methods) -> bool {
         unsafe {
             let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
-            // Адрес выровнен, поэтому на границу двух страниц не попадает.
-            let start = (slot as usize & !(page - 1)) as *mut libc::c_void;
-            if libc::mprotect(start, page, libc::PROT_READ | libc::PROT_WRITE) != 0 {
+            let first = slot as usize & !(page - 1);
+            let size = slot as usize + size_of::<Methods>() - first;
+            let start = first as *mut libc::c_void;
+            if libc::mprotect(start, size, libc::PROT_READ | libc::PROT_WRITE) != 0 {
                 return false;
             }
             slot.write(value);
-            libc::mprotect(start, page, libc::PROT_READ);
+            libc::mprotect(start, size, libc::PROT_READ);
         }
         true
     }
 
     #[cfg(windows)]
-    pub(super) unsafe fn write(slot: *mut Initialize, value: Initialize) -> bool {
+    pub(super) unsafe fn write(slot: *mut Methods, value: Methods) -> bool {
         use windows::Win32::System::Memory::{
             PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualProtect,
         };
-        let size = size_of::<Initialize>();
+        let size = size_of::<Methods>();
         let mut before = PAGE_PROTECTION_FLAGS::default();
         unsafe {
             if VirtualProtect(slot.cast(), size, PAGE_READWRITE, &mut before).is_err() {
@@ -214,8 +240,8 @@ mod tests {
 
     #[test]
     fn encoder_is_the_one_we_know() {
-        use_all_cores();
-        assert_ne!(ORIGINAL.load(Relaxed), 0, "параметры OpenH264 устроены иначе");
+        improve();
+        assert!(ORIGINAL.get().is_some(), "параметры OpenH264 устроены иначе");
         // Второй раз настройку встречает уже наша функция: она на месте.
         let mut encoder: *mut *const Methods = ptr::null_mut();
         unsafe {

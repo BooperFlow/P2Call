@@ -57,7 +57,7 @@
   const processing = { input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true, gate_threshold_db: -45, auto_gain: true, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0 };
   let settings = {
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false },
-    camera: null, quality: "P720F30", stream_sound: true, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
+    camera: null, quality: "P720F30", stream_sound: true, encoder: "", notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
   };
   const device = (id, name) => ({ id, name, is_default: true });
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: false, stream: false, viewers: 0, people: [], ...more });
@@ -108,6 +108,7 @@
     own_devices: () => [{ id: "d1", key: "", created: now, seen: now, current: true }, { id: "d2", key: "", created: now, seen: now, current: false }],
     autostart: () => false,
     background: () => false,
+    video_cards: () => window.mock.cards ?? [{ id: "cuda:0", name: "NVIDIA GeForce RTX 3060", compresses: true }, { id: "vaapi:0", name: "Intel", compresses: false }],
     video_sources: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], cameras: [{ id: "cam", name: "Камера" }], problem: null }),
     safety: () => ({ code: "12345 67890 12345 67890 12345 67890", devices: 1, trust: "changed" }),
     call: ({ user }) => change({ call: callWith({ user: base.chats.find((one) => one.id === user), server: null, channel: null, title: "Анна", phase: "calling", since: null }) }),

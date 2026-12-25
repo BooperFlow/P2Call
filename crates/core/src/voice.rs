@@ -4,6 +4,7 @@
 //! так стрим получают только те, кто его смотрит. Всем управляет одна задача, поэтому события
 //! сервера, движка и человека не перемешиваются.
 
+mod gear;
 mod room;
 mod view;
 
@@ -20,7 +21,7 @@ use p2c_calls::{
     VideoFrame, VideoInput, VideoSize,
 };
 use p2c_crypto::{Offer, PublicKey, Received};
-use p2c_shared::{AudioSettings, MicLevel, StreamQuality, VideoSources};
+use p2c_shared::{AudioSettings, MicLevel, StreamQuality, VideoCard, VideoSources};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use serde_json::Value;
@@ -134,6 +135,8 @@ enum Order {
     Places,
     Volumes,
     Tick,
+    /// Сменили, чем сжимать видео.
+    Encoder,
     /// Из этой базы вышли: всё, что с ней связано, окончено.
     Reset(Arc<Online>),
     /// Просьба человека, который ждёт результата.
@@ -373,6 +376,11 @@ impl Voice {
         CallEngine::video_sources().await
     }
 
+    pub async fn video_cards(&self) -> Result<Vec<VideoCard>> {
+        self.calls()?;
+        CallEngine::video_cards().await
+    }
+
     /// Кадр для интерфейса: `camera` и `screen` — свои, `v<номер>` — чужой.
     /// Если новее `after` ничего нет, ждёт недолго: иначе страница спрашивала бы впустую
     /// и опаздывала к каждому кадру.
@@ -407,6 +415,11 @@ impl Voice {
 
     pub(crate) fn look_elsewhere(&self, online: Arc<Online>) {
         self.tell(Order::LookElsewhere(online));
+    }
+
+    pub(crate) fn settings_changed(&self) {
+        self.tell(Order::Volumes);
+        self.tell(Order::Encoder);
     }
 
     pub(crate) fn volumes_changed(&self) {

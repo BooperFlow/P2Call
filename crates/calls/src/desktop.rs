@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_void};
 use std::future::Future;
 use std::pin::Pin;
@@ -13,7 +14,7 @@ use ntgcalls::{
     StreamDevice, StreamMode, StreamStatus, VideoDescription, VideoRotation,
 };
 use ntgcalls_sys as sys;
-use p2c_shared::{VideoSource, VideoSources};
+use p2c_shared::{VideoCard, VideoSource, VideoSources};
 use tokio::sync::{Mutex, mpsc};
 use tokio::time::timeout;
 
@@ -23,6 +24,10 @@ use crate::*;
 
 pub struct CallEngine {
     calls: NTgCalls,
+    /// Чем сжимать видео: номер видеокарты, [`PROCESSOR`] или ничего — тогда решает библиотека.
+    encoder: parking_lot::RwLock<Option<String>>,
+    /// Когда приложение отдавало кадры своего экрана: последнее время кадра и моменты за [`PACE`].
+    pace: parking_lot::Mutex<(i64, VecDeque<Instant>)>,
     /// Что происходит с захватом, пока он запускается. Запускается он по одному.
     capture: Mutex<mpsc::UnboundedReceiver<CaptureStep>>,
     #[cfg(windows)]
@@ -101,6 +106,8 @@ unsafe extern "C" fn log_line(message: sys::ntg_log_message, _: *mut c_void) {
 /// Как сжимается видео, библиотека рассказывает только в записях, раз в пять секунд.
 static REPORTS: parking_lot::Mutex<Vec<(Instant, Sending)>> = parking_lot::Mutex::new(Vec::new());
 const REPORT_LIFE: Duration = Duration::from_secs(6);
+/// За сколько времени считаем скорость своего экрана.
+const PACE: Duration = Duration::from_secs(5);
 
 /// «Sending H264 1920x1080 at 58.2 fps, 6.10 Mbps of 10.00 Mbps allowed, encoder OpenH264»
 fn parse_report(line: &str) -> Option<Sending> {
@@ -145,7 +152,7 @@ impl CallEngine {
 
         // SAFETY: функция живёт всё время программы и не ждёт данных.
         unsafe { sys::ntg_set_log_callback(Some(log_line), std::ptr::null_mut()) };
-        crate::encoder::use_all_cores();
+        crate::encoder::improve();
         let handler = Arc::new(handler);
         let (steps, capture) = mpsc::unbounded_channel();
         let mut calls = NTgCalls::new();
@@ -243,6 +250,8 @@ impl CallEngine {
 
         Ok(Self {
             calls,
+            encoder: Default::default(),
+            pace: Default::default(),
             capture: Mutex::new(capture),
             #[cfg(windows)]
             screen: Mutex::new(None),
@@ -300,17 +309,25 @@ impl CallEngine {
         let media = MediaDescription {
             microphone: Some(external_audio(tracks.stereo)),
             speaker: None,
-            camera: tracks.video.as_ref().map(|video| match video {
-                Video::Frames(size) => external_video(with_room(*size, false)),
-                Video::Screen(input) => captured_video(
-                    Capture::Screen,
-                    &VideoInput { size: with_room(input.size, true), ..input.clone() },
-                ),
+            camera: tracks.video.as_ref().map(|video| VideoDescription {
+                encoder: self.encoder.read().clone(),
+                ..match video {
+                    Video::Frames(size) => external_video(with_room(*size, false)),
+                    Video::Screen(input) => captured_video(
+                        Capture::Screen,
+                        &VideoInput { size: with_room(input.size, true), ..input.clone() },
+                    ),
+                }
             }),
             screen: None,
         };
         Ok(Portable(self.calls.set_stream_sources(link.into(), StreamMode::Capture, &media))
             .await?)
+    }
+
+    /// Чем сжимать видео. Действует на соединения, которым после этого зададут дорожки.
+    pub fn set_encoder(&self, encoder: Option<String>) {
+        *self.encoder.write() = encoder;
     }
 
     pub async fn set_muted(&self, link: LinkId, muted: bool) -> Result<()> {
@@ -352,6 +369,10 @@ impl CallEngine {
             codec: Codec::I420,
             keyframe: false,
         };
+        crate::encoder::announce(frame, time_ms);
+        if frame.source == FrameSource::Own(Capture::Screen) {
+            self.count_frame(time_ms);
+        }
         let send =
             self.calls.send_external_frame(link.into(), StreamDevice::Camera, &frame.data, &info);
         Ok(Portable(send).await?)
@@ -437,6 +458,49 @@ impl CallEngine {
         // Мелкое видео — это камера.
         let stream = fresh.map(|(_, one)| one).filter(|one| one.width.max(one.height) > 640);
         stream.min_by(|a, b| a.fps.total_cmp(&b.fps)).cloned()
+    }
+
+    /// Один кадр уходит нескольким зрителям, а считать его надо один раз.
+    fn count_frame(&self, time_ms: i64) {
+        let mut pace = self.pace.lock();
+        let (last, times) = &mut *pace;
+        if *last != time_ms {
+            *last = time_ms;
+            times.push_back(Instant::now());
+            while times.front().is_some_and(|at| at.elapsed() > PACE) {
+                times.pop_front();
+            }
+        }
+    }
+
+    /// Сколько кадров в секунду отдаёт экран. `None` — его снимает библиотека, с постоянной
+    /// скоростью.
+    pub fn screen_fps(&self) -> Option<f32> {
+        let pace = self.pace.lock();
+        let recent = pace.1.iter().filter(|at| at.elapsed() < PACE).count();
+        SCREEN_FRAMES.then_some(recent as f32 / PACE.as_secs_f32())
+    }
+
+    /// Видеокарты компьютера. Одну и ту же Windows показывает под несколькими именами драйверов:
+    /// берём то, через которое она сжимает видео.
+    pub async fn video_cards() -> Result<Vec<VideoCard>> {
+        let mut cards: Vec<VideoCard> = Vec::new();
+        for found in NTgCalls::get_gpus().await? {
+            let compresses = found.encoders.iter().any(|codec| codec == "H264" || codec == "H265");
+            let card = VideoCard { id: found.id, name: found.name, compresses };
+            match cards.iter_mut().find(|known| known.name == card.name) {
+                _ if found.is_software => {}
+                Some(known) if known.compresses || !card.compresses => {}
+                Some(known) => *known = card,
+                None => cards.push(card),
+            }
+        }
+        Ok(cards)
+    }
+
+    /// Для проверок: сколько крупных и мелких кадров сжал процессор и сколько отдал готовыми.
+    pub fn compressed() -> (u64, u64) {
+        crate::encoder::counters()
     }
 
     #[cfg(windows)]

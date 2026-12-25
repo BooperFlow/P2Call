@@ -626,7 +626,7 @@ impl Core {
     pub fn set_settings(&self, settings: Settings) -> Result<()> {
         self.voice.audio.apply(&settings.audio);
         self.vault()?.store.change(|saved| saved.settings = settings);
-        self.voice.volumes_changed();
+        self.voice.settings_changed();
         Ok(())
     }
 
