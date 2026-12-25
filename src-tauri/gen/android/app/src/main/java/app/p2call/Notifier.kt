@@ -86,13 +86,21 @@ object Notifier {
     // -------------------------------------------------------------- вызывает Rust
 
     @JvmStatic
+    @Synchronized
     fun show(key: String, title: String, text: String, ring: Boolean) {
         if (ring) ringing = key
         val notification = if (ring) incoming(key, title, text) else message(key, title, text)
-        manager().notify(key, NOTIFICATION, notification)
+        // Если в этот миг система обновляла сведения о приложении, Android 14 молча теряет
+        // уведомление, а с ним и звонок. Со второго раза оно проходит.
+        repeat(3) {
+            manager().notify(key, NOTIFICATION, notification)
+            if (manager().activeNotifications.any { it.tag == key }) return
+            warn("система не приняла уведомление")
+        }
     }
 
     @JvmStatic
+    @Synchronized
     fun hide(key: String) {
         manager().cancel(key, NOTIFICATION)
         if (ringing == key) {
