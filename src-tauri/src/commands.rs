@@ -13,7 +13,7 @@ use crate::app::App;
 use crate::update;
 
 #[derive(Deserialize)]
-#[serde(tag = "name", content = "args", rename_all = "snake_case")]
+#[serde(tag = "name", content = "args", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Ask {
     Start,
     State,
@@ -328,4 +328,67 @@ async fn background(_ask: bool) -> Result<Value> {
     }
     #[cfg(not(target_os = "android"))]
     Ok(json!(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Просьбы в том виде, в каком их пишет страница: `please("mute", { on: !call.muted })`.
+    fn asked(source: &str) -> Vec<(String, Vec<String>)> {
+        let mut found = Vec::new();
+        for start in ["please(\"", "ask(\""] {
+            for rest in source.split(start).skip(1) {
+                let (name, rest) = rest.split_once('"').unwrap();
+                let fields = rest.strip_prefix(", { ").map(|rest| {
+                    // Поля верхнего уровня: вложенные объекты и вызовы пропускаем.
+                    let (mut depth, mut fields, mut field) = (0, Vec::new(), String::new());
+                    for letter in rest.chars() {
+                        match letter {
+                            '{' | '(' | '[' => depth += 1,
+                            '}' | ')' | ']' if depth == 0 => break,
+                            '}' | ')' | ']' => depth -= 1,
+                            ',' if depth == 0 => fields.push(std::mem::take(&mut field)),
+                            _ if depth == 0 => field.push(letter),
+                            _ => {}
+                        }
+                    }
+                    fields.push(field);
+                    let names = fields.iter().map(|field| field.split(':').next().unwrap());
+                    names.map(|name| name.trim().to_owned()).collect()
+                });
+                found.push((name.to_owned(), fields.unwrap_or_default()));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_page_asks_only_for_what_exists() {
+        let page = [include_str!("../../ui/app.js"), include_str!("../../ui/dialogs.js")];
+        let asked: Vec<_> = page.iter().flat_map(|source| asked(source)).collect();
+        assert!(asked.len() > 50, "нашлось просьб: {}", asked.len());
+        for (name, fields) in asked {
+            let complaint = |args: Value| {
+                let ask = match args.as_object().is_some_and(|args| args.is_empty()) {
+                    true if fields.is_empty() => json!({ "name": name }),
+                    _ => json!({ "name": name, "args": args }),
+                };
+                serde_json::from_value::<Ask>(ask).err().map(|e| e.to_string()).unwrap_or_default()
+            };
+            for field in &fields {
+                let args = serde_json::Map::from_iter([(field.clone(), json!(null))]);
+                let text = complaint(args.into());
+                assert!(!text.contains("unknown"), "{name}, поле {field}: {text}");
+            }
+            let text = complaint(json!({}));
+            assert!(!text.contains("unknown"), "{name}: {text}");
+            if let Some(field) = text.strip_prefix("missing field `") {
+                let field = field.split('`').next().unwrap();
+                assert!(fields.iter().any(|known| known == field), "{name}: забыто поле {field}");
+            } else {
+                assert!(text.is_empty() || !fields.is_empty(), "{name}: {text}");
+            }
+        }
+    }
 }

@@ -31,13 +31,19 @@ key="$(adb shell run-as "$package" cat key.json)"
 echo "$key" | grep -o '"guard":"[a-z]*"'
 echo "$key" | grep -q '"guard":"system"'
 # Страница нарисовалась: на ней есть поле для кода подключения.
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-adb shell cat /sdcard/ui.xml > android-shots/ui.xml
-grep -q "Подключение к серверу" android-shots/ui.xml
+sees() {
+  for _ in $(seq 20); do
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+    adb shell cat /sdcard/ui.xml > android-shots/ui.xml || true
+    if grep -q "$1" android-shots/ui.xml; then return; fi
+    sleep 2
+  done
+  echo "На экране нет текста «$1»"
+  return 1
+}
+sees "Подключение к серверу"
 # Закрыли и открыли снова: хранилище читается.
 adb shell am force-stop "$package"
 adb shell am start -W -n "$package/app.p2call.MainActivity"
-sleep 12
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-adb shell cat /sdcard/ui.xml | grep -q "Подключение к серверу"
+sees "Подключение к серверу"
 echo "Приложение работает"
