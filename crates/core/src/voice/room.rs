@@ -905,14 +905,21 @@ impl Room {
     #[allow(clippy::too_many_arguments)]
     async fn lets_in(
         &mut self,
-        core: &Core,
-        online: &Online,
+        core: &Arc<Core>,
+        online: &Arc<Online>,
         user: &str,
         device: &str,
         key: &PublicKey,
         name: &str,
         take: bool,
     ) -> bool {
+        if let Some(Talk { place: Place::Channel { server, .. }, .. }) = &self.talk
+            && !core.is_member(online, server, user)
+        {
+            // Возможно, это участник, о котором мы ещё не знаем.
+            let refresh = core.refresh_servers(online);
+            let _ = tokio::time::timeout(Duration::from_secs(3), refresh).await;
+        }
         let Some(talk) = &mut self.talk else { return false };
         if let Place::Channel { server, .. } = &talk.place {
             // Со своим вторым устройством говорить не о чем: одно из них сейчас выйдет.
@@ -921,8 +928,6 @@ impl Room {
             }
             if !core.is_member(online, server, user) {
                 tracing::warn!("в канал стучится посторонний");
-                // Или участник, о котором мы ещё не знаем: он постучится снова.
-                core.servers.notify_one();
                 return false;
             }
             let peer = || Peer::new(user.to_owned(), key.clone());
