@@ -226,6 +226,45 @@ export default {
     await page.until("document.querySelector('.stage').hidden && getComputedStyle(document.querySelector('.talk')).display !== 'none'");
   },
 
+  "камера: перевернуть на телефоне, выбрать на компьютере": async (page, assert) => {
+    const flip = ".tile button[aria-label='Другая камера']";
+    const last = async () => (await page.called("camera")).at(-1).device;
+    const show = async (os, cameras, size) => {
+      await page.open(`?os=${os}`, size);
+      await page.run(`void (window.mock.cameras = ${JSON.stringify(cameras.map((name, index) => ({ id: `c${index}`, name })))})`);
+      await page.run("void mock.change({ call: mock.callWith({ people: [mock.inCall(mock.anna)] }) })");
+      if (size) await page.click(".live-bar button");
+      assert.equal(await page.run(`document.querySelector("${flip}")`), null, "камера ещё выключена");
+      await page.click(".controls button[aria-label='Включить камеру']");
+      await page.until(`!!document.querySelector("${flip}")`);
+      assert.equal(await last(), "c0");
+    };
+    const until = (device) => page.until(`window.mock.calls.filter(([n]) => n === 'camera').at(-1)[1].device === ${JSON.stringify(device)}`);
+
+    await show("android", ["Передняя камера", "Основная камера", "Основная камера 2"], phone);
+    await page.shot("camera-phone");
+    await page.click(flip);
+    await until("c1");
+    await page.click(flip);
+    await until("c0");
+    assert.ok(await page.run(inside));
+
+    await show("linux", ["Встроенная", "USB-камера", "Захват HDMI"]);
+    await page.click(flip);
+    await page.click(".menu button", "Захват HDMI");
+    await until("c2");
+    await page.click(".tile button[aria-label='Выбрать камеру']");
+    await page.shot("camera-menu");
+    await page.click(".menu button", "Выключить камеру");
+    await until(null);
+    await page.until(`!document.querySelector("${flip}")`);
+
+    await show("linux", ["Встроенная"]);
+    await page.click(flip);
+    await page.until("document.body.innerText.includes('Другой камеры нет')");
+    assert.equal(await last(), "c0");
+  },
+
   "свой стрим: выбор экрана, качества и звука": async (page, assert) => {
     await page.open();
     await page.click(".item", "Гостиная");

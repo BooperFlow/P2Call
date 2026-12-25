@@ -122,7 +122,8 @@ enum Order {
         on: bool,
     },
     /// Человек ответил на просьбу системы: захват начался или нет.
-    Captured(Capture, Result<()>),
+    /// Захват запустился или нет; число — которая это была попытка.
+    Captured(Capture, u64, Result<()>),
     Signal {
         online: Arc<Online>,
         user: String,

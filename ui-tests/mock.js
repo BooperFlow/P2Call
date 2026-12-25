@@ -60,7 +60,7 @@
     camera: null, quality: "P720F30", stream_sound: true, encoder: "", notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
   };
   const device = (id, name) => ({ id, name, is_default: true });
-  const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: false, stream: false, viewers: 0, people: [], ...more });
+  const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, viewers: 0, people: [], ...more });
   const inCall = (who, more = {}) => ({ device: `d${who.id[0]}`, person: who, linked: true, failed: false, muted: false, camera: null, live: false, stream: null, watching: false, ...more });
   const change = (more) => { Object.assign(state, more); emit("event", { event: "state", data: structuredClone(state) }); };
   const changeOpen = (more) => change({ bases: state.bases.map((one) => (one.id === "~" ? { ...one, open: { ...one.open, ...more } } : one)) });
@@ -109,7 +109,7 @@
     autostart: () => false,
     background: () => false,
     video_cards: () => window.mock.cards ?? [{ id: "cuda:0", name: "NVIDIA GeForce RTX 3060", compresses: true }, { id: "vaapi:0", name: "Intel", compresses: false }],
-    video_sources: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], cameras: [{ id: "cam", name: "Камера" }], problem: null }),
+    video_sources: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], cameras: window.mock.cameras ?? [{ id: "cam", name: "Камера" }], problem: null }),
     safety: () => ({ code: "12345 67890 12345 67890 12345 67890", devices: 1, trust: "changed" }),
     call: ({ user }) => change({ call: callWith({ user: base.chats.find((one) => one.id === user), server: null, channel: null, title: "Анна", phase: "calling", since: null }) }),
     join: () => change({ call: callWith({ people: [inCall(anna, { live: true }), inCall(boris, { linked: false, muted: true })] }) }),
@@ -119,7 +119,7 @@
     leave: () => change({ call: null }),
     mute: ({ on }) => changeCall({ muted: on }),
     deafen: ({ on }) => changeCall({ deafened: on, muted: on }),
-    camera: ({ device }) => changeCall({ camera: Boolean(device) }),
+    camera: ({ device }) => changeCall({ camera: device }),
     stream: ({ request }) => changeCall({ stream: Boolean(request) }),
     watch: ({ on }) => changeCall({ people: state.call.people.map((one) => (one.device === "da" ? { ...one, watching: on, stream: on ? "v1" : null } : one)) }),
     base_code: () => "p2call1.test",

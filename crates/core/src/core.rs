@@ -633,6 +633,14 @@ impl Core {
         Ok(())
     }
 
+    /// Какую камеру включать в следующий раз.
+    pub(crate) fn remember_camera(&self, device: &str) {
+        let known = self.settings().camera;
+        if let Some(vault) = self.vault.get().filter(|_| known.as_deref() != Some(device)) {
+            vault.store.change(|saved| saved.settings.camera = Some(device.to_owned()));
+        }
+    }
+
     /// Громкость одного человека: его голоса или его стрима.
     pub fn set_volume(&self, user: &str, stream: bool, volume: f32) -> Result<()> {
         // Настройки из другого окна целиком затёрли бы то, что поменяли здесь.

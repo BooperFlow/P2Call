@@ -280,7 +280,8 @@ pub struct CallView {
     pub since: Option<i64>,
     pub muted: bool,
     pub deafened: bool,
-    pub camera: bool,
+    /// Какая своя камера включена.
+    pub camera: Option<String>,
     pub stream: bool,
     pub viewers: usize,
     /// Каким стрим уходит на деле: выбранное качество компьютеру может быть не по силам.

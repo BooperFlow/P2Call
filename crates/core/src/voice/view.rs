@@ -106,7 +106,7 @@ impl Room {
             since: talk.since,
             muted: self.muted,
             deafened: self.deafened,
-            camera: self.camera.is_some(),
+            camera: self.camera.clone(),
             stream: self.stream.is_some(),
             viewers: self
                 .links
@@ -125,7 +125,7 @@ impl Room {
         let state = voice.shown.lock().call.as_ref().map(|call| {
             serde_json::json!({
                 "title": call.title, "muted": call.muted, "since": call.since,
-                "screen": call.stream, "camera": call.camera,
+                "screen": call.stream, "camera": call.camera.is_some(),
                 "waiting": call.phase == Phase::Calling,
             })
             .to_string()

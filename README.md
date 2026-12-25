@@ -65,7 +65,7 @@ Windows может предупредить о неизвестном издат
 
 ### На своём компьютере
 
-Нужны Linux, 4 ГБ памяти и [Docker](https://docs.docker.com/engine/install/). Для Windows и macOS есть [ручная установка](https://supabase.com/docs/guides/self-hosting/docker#manual-installation), шаги 2–5 те же.
+Нужны Linux и [Docker](https://docs.docker.com/engine/install/). Сам сервер занимает около 350 МБ памяти. Для Windows и macOS есть [ручная установка](https://supabase.com/docs/guides/self-hosting/docker#manual-installation), шаги 2–5 те же.
 
 1. Поставьте Supabase [его установщиком](https://supabase.com/docs/guides/self-hosting/docker). Он спросит адреса: вместо `localhost` укажите адрес компьютера в вашей сети, например `http://192.168.1.5:8000`.
 

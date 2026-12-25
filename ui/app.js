@@ -742,16 +742,37 @@ async function toggleCamera(call) {
   if (!found || !known) return;
   const { cameras, problem } = found.value;
   if (!cameras.length) return notice(problem ?? "Камера не найдена", true);
-  const camera = cameras.find((one) => one.id === known.value.camera) ?? cameras[0];
+  app.cameras = cameras;
+  // Телефон каждый раз начинает с передней: внезапно показать комнату никто не хочет.
+  const camera = (app.platform !== "android" && cameras.find((one) => one.id === known.value.camera)) || cameras[0];
   please("camera", { device: camera.id });
 }
+
+/** Другая камера: на телефоне передняя или основная, на компьютере — по списку. */
+async function flipCamera(event, device) {
+  const place = { clientX: event.clientX, clientY: event.clientY, currentTarget: event.currentTarget, preventDefault() {}, stopPropagation() {} };
+  const found = await please("video_sources");
+  if (!found) return;
+  // Камеру могли подключить уже во время разговора.
+  const { cameras } = found.value;
+  app.cameras = cameras;
+  if (cameras.length < 2) return notice("Другой камеры нет");
+  if (app.platform !== "android" && cameras.length > 2) return cameraMenu(place, device);
+  please("camera", { device: (device === cameras[0].id ? cameras[1] : cameras[0]).id });
+}
+
+const cameraMenu = (event, device) => openMenu(event, "Камера", [
+  ...(app.cameras ?? []).map((one) => [one.id === device ? "check" : "camera", one.name, () => please("camera", { device: one.id })]),
+  ["close", "Выключить камеру", () => please("camera", { device: null })],
+]);
 
 /** Что показать: люди, их камеры и стримы. Плитки с видео переживают перерисовку. */
 function renderTiles(call) {
   const { me } = baseOf(call.base);
   const wanted = [];
   const mutedMark = (muted) => muted && icon("micOff");
-  wanted.push({ id: "me", speaker: "me", video: call.camera ? "camera" : null, person: me, tag: [mutedMark(call.muted), "Вы"] });
+  wanted.push({ id: "me", speaker: "me", video: call.camera ? "camera" : null, person: me, tag: [mutedMark(call.muted), "Вы"],
+    ...(call.camera && { flip: (event) => flipCamera(event, call.camera), menu: (event) => cameraMenu(event, call.camera), menuLabel: "Выбрать камеру" }) });
   if (call.stream) {
     const viewers = call.viewers === 0 ? "никто не смотрит" : `зрителей: ${call.viewers}`;
     const { sending } = call;
@@ -811,7 +832,8 @@ function renderTiles(call) {
         canPopOut() && act("popout", "В отдельном окне", () => popOut(want.stream.device, false)),
         act("full", leaveFull ? "Выйти из полного экрана" : "На весь экран", () => fullScreen(!leaveFull, want.id)),
       ],
-      act("more", want.stream ? "Громкость и окно стрима" : want.speaker ? "Громкость и человек" : "Стрим", (event) => want.menu(event)));
+      want.flip && act("flip", "Другая камера", want.flip),
+      act("more", want.menuLabel ?? (want.stream ? "Громкость и окно стрима" : want.speaker ? "Громкость и человек" : "Стрим"), (event) => want.menu(event)));
     element.append(h("div.tag", want.tag.map((part) => (typeof part === "string" ? h("span.cut", part) : part))));
     if (extra) {
       extra.classList.add("corner");

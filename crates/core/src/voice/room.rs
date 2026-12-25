@@ -56,7 +56,8 @@ pub(super) struct Room {
     encoder: String,
     gear: Gear,
     /// Захват запускается: система ещё может спрашивать разрешение.
-    starting: HashMap<Capture, StreamRequest>,
+    starting: HashMap<Capture, (u64, StreamRequest)>,
+    attempts: u64,
     #[cfg(target_os = "android")]
     pub phone: watch::Sender<Option<String>>,
 }
@@ -220,6 +221,7 @@ pub(super) async fn run(
         encoder: String::new(),
         gear: Gear::default(),
         starting: HashMap::new(),
+        attempts: 0,
         #[cfg(target_os = "android")]
         phone: mirror_to_phone(),
     };
@@ -359,7 +361,9 @@ impl Room {
                 Ok(())
             }
             Order::Watch { device, on } => self.watch(&device, on).await,
-            Order::Captured(capture, result) => self.captured(capture, result).await,
+            Order::Captured(capture, attempt, result) => {
+                self.captured(capture, attempt, result).await
+            }
             Order::Signal { online, user, device, key, body } => {
                 self.on_signal(online, user, device, key, body).await
             }
@@ -1295,18 +1299,24 @@ impl Room {
 
     /// Захват начинается в стороне: система может долго ждать ответа человека.
     fn capture(&mut self, capture: Capture, request: StreamRequest, input: VideoInput) {
-        self.starting.insert(capture, request);
+        self.attempts += 1;
+        let attempt = self.attempts;
+        self.starting.insert(capture, (attempt, request));
         let (voice, calls) = (self.voice.clone(), self.calls.clone());
         tokio::spawn(async move {
             let started = calls.start_capture(capture, &input).await;
             if let Some(voice) = voice.upgrade() {
-                voice.tell(Order::Captured(capture, started));
+                voice.tell(Order::Captured(capture, attempt, started));
             }
         });
     }
 
-    async fn captured(&mut self, capture: Capture, result: Result<()>) -> Result<()> {
-        let request = self.starting.remove(&capture);
+    async fn captured(&mut self, capture: Capture, attempt: u64, result: Result<()>) -> Result<()> {
+        if self.starting.get(&capture).is_some_and(|(latest, _)| *latest != attempt) {
+            // Уже запускается следующий захват, этот он остановит сам.
+            return Ok(());
+        }
+        let request = self.starting.remove(&capture).map(|(_, request)| request);
         let Some(request) = request.filter(|_| self.talk.is_some()) else {
             // Пока система спрашивала, человек передумал.
             self.calls.stop_capture(capture).await;
@@ -1316,10 +1326,22 @@ impl Room {
             let what =
                 if capture == Capture::Camera { "Камера" } else { "Показ экрана" };
             self.notice(true, &format!("{what}: {error:#}"));
+            // Прежнюю камеру уже выключили ради новой: возвращаем её.
+            if capture == Capture::Camera
+                && let Some(before) = self.camera.clone()
+            {
+                self.set_camera(None).await?;
+                if before != request.device {
+                    self.set_camera(Some(before)).await?;
+                }
+            }
             return Ok(());
         }
         match capture {
             Capture::Camera => {
+                if let Some(core) = self.voice.upgrade().and_then(|voice| voice.core.upgrade()) {
+                    core.remember_camera(&request.device);
+                }
                 self.camera = Some(request.device);
                 self.update_tracks(Kind::Voice).await;
             }
@@ -1396,6 +1418,9 @@ impl Room {
         };
         if self.talk.is_none() {
             bail!("Камеру можно включить во время разговора");
+        }
+        if self.starting.contains_key(&Capture::Camera) || self.camera.as_ref() == Some(&device) {
+            return Ok(());
         }
         let input = VideoInput { device: device.clone(), size: CAMERA };
         let request = StreamRequest { device, quality: StreamQuality::default(), sound: None };
