@@ -27,6 +27,9 @@
    Если предложат включить RLS, соглашаться не нужно: файл включает его сам.
 4. Должно получиться `Success. No rows returned`. Файл можно запускать повторно, данные он не стирает.
 
+Если P2Call здесь уже работал и файл обновился, хватит этого шага и шага 5: остальные настройки не меняются.
+Правило о пустом проекте тогда не действует: таблицы `p2call` и пользователи `…@p2call.invalid` должны остаться.
+
 ## Шаг 2. Вход
 
 **Authentication → Sign In / Providers**:
@@ -69,7 +72,7 @@
 ```sql
 select 'функции на месте' as check, public.p2call_version() = 1 as ok
 union all
-select 'все таблицы закрыты RLS', count(*) = 9 and bool_and(c.relrowsecurity)
+select 'все таблицы закрыты RLS', count(*) = 10 and bool_and(c.relrowsecurity)
 from pg_class c where c.relnamespace = 'p2call'::regnamespace and c.relkind = 'r'
 union all
 select 'таблицы недоступны приложениям', not bool_or(

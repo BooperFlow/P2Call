@@ -40,6 +40,43 @@ export default {
     assert.deepEqual(await page.called("sign_up"), []);
   },
 
+  "разговор с другого устройства продолжается здесь": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      assert.equal(await page.run("document.querySelector('.live-bar').hidden"), true);
+      await page.run("void mock.change({ elsewhere: { user: 'anna', server: null, channel: null, title: 'Анна' } })");
+      await page.until("!document.querySelector('.live-bar').hidden");
+      assert.match(await page.text(".live-bar"), /Разговор на другом устройстве\s+Анна/);
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "elsewhere-phone" : "elsewhere");
+      await page.click(".live-bar button", "Продолжить здесь");
+      await page.until("!!document.querySelector('.stage:not([hidden]) .tile')", "разговор на экране");
+      assert.deepEqual([await page.called("resume"), await page.called("open_chat")], [[{}], [{ user: "anna" }]]);
+      assert.equal(await page.run("document.querySelector('.live-bar').hidden"), true);
+      await page.run("void mock.change({ call: null, elsewhere: { user: null, server: 's1', channel: 'room', title: 'Гостиная' } })");
+      await page.until("document.querySelector('.live-bar').innerText.includes('Гостиная')");
+      await page.run("void mock.change({ elsewhere: null })");
+      await page.until("document.querySelector('.live-bar').hidden");
+    }
+  },
+
+  "показ экрана: окон много, но выбрать можно любое": async (page, assert) => {
+    for (const size of [[1200, 760], [900, 560]]) {
+      await page.open("?os=windows", size);
+      await page.run("void (window.mock.screens = Array.from({ length: 41 }, (_, i) => ({ id: `w${i}`, name: i ? `Окно ${i} с длинным названием, как любят писать браузеры и редакторы` : 'Весь экран, 1920×1080' })))");
+      await page.run("void mock.change({ call: mock.callWith({ people: [mock.inCall(mock.anna)] }) })");
+      await page.click("button[aria-label='Показать экран']");
+      await page.until("document.querySelectorAll('dialog .choice').length === 41");
+      await page.shot(`many-windows-${size[0]}`);
+      const reachable = "(() => { const b = [...document.querySelectorAll('dialog button')].find((e) => e.textContent === 'Начать стрим'); const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()";
+      assert.ok(await page.run(reachable), "кнопка не видна без прокрутки");
+      await page.click("dialog .choice", "Окно 40");
+      await page.click("dialog button", "Начать стрим");
+      await page.until("window.mock.calls.some(([n]) => n === 'stream')");
+      assert.equal((await page.called("stream"))[0].request.device, "w40");
+    }
+  },
+
   "хранилище закрыто": async (page) => {
     await page.open("?stage=locked");
     await page.until("document.body.innerText.includes('Связка ключей закрыта')");

@@ -180,7 +180,7 @@ export async function startStream() {
   if (!found || !known || !sound) return;
   const options = known.value;
   const { screens } = found.value;
-  if (!screens.length) return notice("Показать экран не получится: система не дала ни одного источника", true);
+  if (!screens.length) return notice(app.platform === "linux" ? "Показ экрана работает только в сеансе Wayland: его выбирают на экране входа в систему" : "Показать экран не получится: система не дала ни одного источника", true);
   const loopback = sound.value.devices.loopbacks.find((device) => device.is_default) ?? sound.value.devices.loopbacks[0];
   let chosen = screens[0].id;
   const choices = h("div.choices", screens.map((screen) => h("button.choice", {

@@ -491,11 +491,24 @@ function renderCall() {
   frame.live.hidden = !call || show;
   tone(call?.phase === "calling" && !app.state.incoming ? "calling" : app.state.incoming && app.platform === "linux" ? "ringing" : null);
   if (!call) {
+    const away = app.state.elsewhere;
+    frame.live.hidden = !away;
+    frame.live.classList.toggle("away", Boolean(away));
+    if (away) {
+      const resume = async () => {
+        if (!(await please("resume"))) return;
+        if (away.user) await please("open_chat", { user: away.user });
+        openChat(away.user ? `dm:${away.user}` : `ch:${away.channel}`);
+      };
+      frame.live.replaceChildren(h("div.grow", h("strong", "Разговор на другом устройстве"), h("span.small.cut", away.title)),
+        h("button.button.main", { type: "button", onclick: resume }, "Продолжить здесь"));
+    }
     stopTiles();
     [big, hidden, app.stageOpen] = [null, false, false];
     frame.stage.classList.remove("full");
     return;
   }
+  frame.live.classList.remove("away");
   const phase = { calling: "Звоним…", connecting: "Соединяем…", connected: "Идёт разговор" }[call.phase];
   if (!show) {
     stopTiles();

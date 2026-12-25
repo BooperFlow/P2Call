@@ -37,8 +37,7 @@ fn forget_host() {
     HOST.lock().take();
 }
 
-/// Id псевдоустройства «весь звук компьютера, кроме самого P2Call» (только Windows).
-#[cfg(windows)]
+/// Id псевдоустройства «весь звук компьютера, кроме самого P2Call».
 pub(crate) const SYSTEM_EXCEPT_SELF: &str = "system-except-self";
 
 pub fn list_devices() -> AudioDevices {
@@ -51,9 +50,9 @@ pub fn list_devices() -> AudioDevices {
         Ok(devices) => {
             for device in devices {
                 if let Some(entry) = describe(&device, default_input.as_deref()) {
-                    if is_monitor(&entry.id) {
-                        result.loopbacks.push(entry);
-                    } else {
+                    // Монитор колонок — это не микрофон. И для стрима он не годится: в нём
+                    // слышны голоса из звонка.
+                    if !is_monitor(&entry.id) {
                         result.inputs.push(entry);
                     }
                 }
@@ -65,19 +64,18 @@ pub fn list_devices() -> AudioDevices {
         result.outputs = devices.filter_map(|d| describe(&d, default_output.as_deref())).collect();
     }
 
-    // Монитор текущего выхода — самый вероятный выбор для стрима.
-    if let Some(output) = &default_output {
-        for monitor in &mut result.loopbacks {
-            monitor.is_default = monitor.id == format!("{output}.monitor");
-        }
-        result.loopbacks.sort_by_key(|m| !m.is_default);
+    // В Linux звук отдельных программ отдаёт только PulseAudio или PipeWire.
+    #[cfg(target_os = "linux")]
+    let separable = host.id() == cpal::HostId::PulseAudio;
+    #[cfg(not(target_os = "linux"))]
+    let separable = cfg!(windows);
+    if separable {
+        result.loopbacks.push(AudioDevice {
+            id: SYSTEM_EXCEPT_SELF.into(),
+            name: "Звук компьютера".into(),
+            is_default: true,
+        });
     }
-    #[cfg(windows)]
-    result.loopbacks.push(AudioDevice {
-        id: SYSTEM_EXCEPT_SELF.into(),
-        name: "Звук компьютера".into(),
-        is_default: true,
-    });
     result
 }
 

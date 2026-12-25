@@ -17,16 +17,22 @@ use p2c_shared::{VideoSource, VideoSources};
 use tokio::sync::{Mutex, mpsc};
 use tokio::time::timeout;
 
+#[cfg(windows)]
+use crate::windows_screen::ScreenCapture;
 use crate::*;
 
 pub struct CallEngine {
     calls: NTgCalls,
     /// Что происходит с захватом, пока он запускается. Запускается он по одному.
     capture: Mutex<mpsc::UnboundedReceiver<CaptureStep>>,
+    #[cfg(windows)]
+    screen: Mutex<Option<ScreenCapture>>,
+    #[cfg(windows)]
+    events: Arc<EventHandler>,
 }
 
 /// Камеру снимает отдельный «звонок»: так она включается один раз, сколько бы человек её ни
-/// смотрело. С экраном так не выйдет: его кадры библиотека приложению не отдаёт, и снимает он
+/// смотрело. С экраном в Linux так не выйдет: его кадры библиотека приложению не отдаёт, и снимает он
 /// себя сам в каждом соединении. Отдельный «звонок» тут нужен, чтобы разрешение спросили сразу
 /// и чтобы заметить, когда показ прервут.
 ///
@@ -193,14 +199,21 @@ impl CallEngine {
             }
         });
 
-        let events = handler;
+        let events = handler.clone();
         calls.on_stream_end(move |chat, _, _| {
             if let Owner::Own(capture) = owner(chat) {
                 events(EngineEvent::CaptureEnded(capture));
             }
         });
 
-        Ok(Self { calls, capture: Mutex::new(capture) })
+        Ok(Self {
+            calls,
+            capture: Mutex::new(capture),
+            #[cfg(windows)]
+            screen: Mutex::new(None),
+            #[cfg(windows)]
+            events: handler,
+        })
     }
 
     /// Готовит соединение: дальше стороны обмениваются сигналами, пока не найдут друг друга.
@@ -311,6 +324,10 @@ impl CallEngine {
     pub async fn start_capture(&self, capture: Capture, input: &VideoInput) -> Result<()> {
         let mut steps = self.capture.lock().await;
         self.stop_capture(capture).await;
+        #[cfg(windows)]
+        if capture == Capture::Screen {
+            return self.film_screen(input).await;
+        }
         while steps.try_recv().is_ok() {}
         let started = self.launch_capture(&mut steps, capture, input).await;
         let _ = Portable(self.calls.stop(capture_id(capture) + PARTNER)).await;
@@ -367,7 +384,27 @@ impl CallEngine {
         timeout(CAPTURE_START, connecting).await.context("Захват не запустился вовремя")?
     }
 
+    #[cfg(windows)]
+    async fn film_screen(&self, input: &VideoInput) -> Result<()> {
+        let (input, frames, ended) = (input.clone(), self.events.clone(), self.events.clone());
+        let start = move || {
+            ScreenCapture::start(
+                input,
+                move |frame| frames(EngineEvent::Video(frame)),
+                move || ended(EngineEvent::CaptureEnded(Capture::Screen)),
+            )
+        };
+        *self.screen.lock().await = Some(tokio::task::spawn_blocking(start).await??);
+        Ok(())
+    }
+
     pub async fn stop_capture(&self, capture: Capture) {
+        #[cfg(windows)]
+        if capture == Capture::Screen {
+            let screen = self.screen.lock().await.take();
+            let _ = tokio::task::spawn_blocking(move || drop(screen)).await;
+            return;
+        }
         let _ = Portable(self.calls.stop(capture_id(capture))).await;
     }
 
@@ -381,42 +418,28 @@ impl CallEngine {
         // не отдаёт ничего. Показу экрана звук не нужен, поэтому его источник знаем сами.
         let mut sources = match listed {
             Ok(devices) => VideoSources {
-                screens: name_screens(convert(devices.screen)),
+                screens: convert(devices.screen),
                 cameras: convert(devices.camera),
                 problem: None,
             },
             Err(error) => {
                 tracing::warn!("список экранов и камер: {error}");
                 VideoSources {
-                    screens: vec![whole_desktop()],
+                    screens: Vec::new(),
                     cameras: Vec::new(),
                     problem: Some(format!("Система не отдала список камер: {error}")),
                 }
             }
         };
+        // Экраны библиотека умеет снимать только через портал Wayland.
         if under_wayland() {
             sources.screens = vec![portal_choice()];
         }
-        Ok(sources)
-    }
-}
-
-/// Библиотека называет безымянные мониторы одинаково — «Screen», и не понять, какой где.
-fn name_screens(mut screens: Vec<VideoSource>) -> Vec<VideoSource> {
-    let only = screens.len() == 1;
-    for (number, screen) in (1..).zip(&mut screens) {
-        if screen.name.is_empty() || screen.name == "Screen" {
-            screen.name =
-                if only { "Весь экран".into() } else { format!("Экран {number}") };
+        #[cfg(windows)]
+        {
+            sources.screens = tokio::task::spawn_blocking(crate::windows_screen::sources).await?;
         }
-    }
-    screens
-}
-
-/// Все мониторы одной картинкой: этот номер WebRTC понимает на любой системе.
-fn whole_desktop() -> VideoSource {
-    VideoSource {
-        id: r#"{"id":-1,"display_id":-1}"#.into(), name: "Весь рабочий стол".into()
+        Ok(sources)
     }
 }
 

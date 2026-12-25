@@ -76,6 +76,15 @@ create table if not exists p2call.blocks (
   primary key (user_id, blocked_id)
 );
 
+-- С кем человек переписывается: чтобы на новом устройстве знакомые были на месте.
+create table if not exists p2call.contacts (
+  user_id uuid not null references p2call.profiles on delete cascade,
+  contact_id uuid not null references p2call.profiles on delete cascade,
+  added_at timestamptz not null default now(),
+  primary key (user_id, contact_id),
+  check (user_id <> contact_id)
+);
+
 create table if not exists p2call.spending (
   user_id uuid not null references p2call.profiles on delete cascade,
   bucket text not null,
@@ -98,6 +107,7 @@ alter table p2call.members enable row level security;
 alter table p2call.channels enable row level security;
 alter table p2call.mailbox enable row level security;
 alter table p2call.blocks enable row level security;
+alter table p2call.contacts enable row level security;
 alter table p2call.spending enable row level security;
 alter table p2call.settings enable row level security;
 revoke all on all tables in schema p2call from public, anon, authenticated;
@@ -335,10 +345,49 @@ begin
   end if;
 end $$;
 
-create or replace function public.delete_account() returns void
-language sql security definer set search_path = '' as $$
-  delete from auth.users where id = p2call.me()
+create or replace function public.my_contacts() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', p.id, 'username', p.username, 'name', p.name,
+    'blocked', exists (
+      select 1 from p2call.blocks b where b.user_id = c.user_id and b.blocked_id = p.id
+    ),
+    'at', (extract(epoch from c.added_at) * 1000)::bigint
+  ) order by c.added_at), '[]'::jsonb)
+  from p2call.contacts c join p2call.profiles p on p.id = c.contact_id
+  where c.user_id = p2call.me()
 $$;
+
+-- Остальные свои устройства узнают о перемене сразу.
+create or replace function public.set_contact(p_user uuid, p_on boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  who uuid := p2call.me();
+begin
+  perform p2call.spend('contacts', 1, 1200, 60);
+  if p_on then
+    if (select count(*) from p2call.contacts c where c.user_id = who) >= 1000 then
+      raise exception 'too_many' using errcode = '54000';
+    end if;
+    -- Человек мог удалить аккаунт, а помнить его незачем.
+    insert into p2call.contacts (user_id, contact_id)
+    select who, p.id from p2call.profiles p where p.id = p_user and p.id <> who
+    on conflict do nothing;
+  else
+    delete from p2call.contacts where user_id = who and contact_id = p_user;
+  end if;
+  if found then
+    perform p2call.tell_user(who, 'contacts', '{}'::jsonb);
+  end if;
+end $$;
+
+create or replace function public.delete_account() returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  -- По одному: двое знакомых, уходя одновременно, удаляли бы общие записи навстречу друг другу.
+  perform pg_advisory_xact_lock(hashtext('p2call.delete_account'));
+  delete from auth.users where id = p2call.me();
+end $$;
 
 -- ------------------------------------------------------------------ почта и сигналы
 
@@ -492,6 +541,8 @@ begin
   insert into p2call.members (server_id, user_id) values (server, who);
   insert into p2call.channels (server_id, name, kind)
   values (server, 'общий', 'text'), (server, 'Голосовой', 'voice');
+  -- Остальные свои устройства ещё не слушают этот сервер и сами о нём не узнают.
+  perform p2call.tell_user(who, 'servers', '{}'::jsonb);
   return server;
 end $$;
 
@@ -510,6 +561,7 @@ begin
     raise exception 'server_full' using errcode = '54000';
   end if;
   insert into p2call.members (server_id, user_id) values (server, who) on conflict do nothing;
+  perform p2call.tell_user(who, 'servers', '{}'::jsonb);
   perform p2call.tell_server(server);
   return server;
 end $$;
@@ -613,7 +665,7 @@ begin
   end loop;
   foreach name in array array[
     'me', 'set_name', 'register_device', 'remove_device', 'my_devices', 'find_user', 'people',
-    'set_blocked', 'delete_account', 'send_messages', 'fetch_mail', 'ack_mail', 'signal',
+    'set_blocked', 'my_contacts', 'set_contact', 'delete_account', 'send_messages', 'fetch_mail', 'ack_mail', 'signal',
     'ice_servers', 'my_servers', 'create_server', 'join_server', 'leave_server', 'delete_server',
     'rename_server', 'renew_invite', 'kick_member', 'create_channel', 'delete_channel'
   ] loop

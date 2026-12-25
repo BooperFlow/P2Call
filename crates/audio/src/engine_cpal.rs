@@ -23,6 +23,10 @@ pub(super) enum Capture {
     ProcessLoopback {
         _handle: crate::process_loopback::ProcessLoopback,
     },
+    #[cfg(target_os = "linux")]
+    AppSound {
+        _handle: crate::app_sound::AppSound,
+    },
 }
 
 /// Об изменениях узнаём только опросом: общего для всех систем уведомления в cpal нет.
@@ -90,6 +94,13 @@ pub(super) fn open_system(
     if id == devices::SYSTEM_EXCEPT_SELF {
         let handle = crate::process_loopback::ProcessLoopback::start(deliver)?;
         return Ok((Some(id.into()), Capture::ProcessLoopback { _handle: handle }));
+    }
+    #[cfg(target_os = "linux")]
+    if id == devices::SYSTEM_EXCEPT_SELF {
+        let commands = commands.clone();
+        let failed = move || drop(commands.send(Command::Failed(Role::System)));
+        let handle = crate::app_sound::AppSound::start(deliver, failed)?;
+        return Ok((Some(id.into()), Capture::AppSound { _handle: handle }));
     }
     let device = devices::find(Some(id), true)
         .filter(|d| devices::id_of(d).as_deref() == Some(id))

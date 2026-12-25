@@ -18,6 +18,25 @@ fn check_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+/// Кто сидит в канале. Человек показан один раз, даже если его устройств там несколько.
+fn speakers(here: &[(&String, String, &Whereabouts)], channel: &str) -> Vec<Speaker> {
+    let mut people: Vec<Speaker> = Vec::new();
+    for (device, user, place) in here {
+        if place.channel.as_deref() != Some(channel) {
+            continue;
+        }
+        match people.iter_mut().find(|known| known.user == *user) {
+            Some(known) => known.live |= place.live,
+            None => people.push(Speaker {
+                device: (*device).clone(),
+                user: user.clone(),
+                live: place.live,
+            }),
+        }
+    }
+    people
+}
+
 impl Core {
     pub(crate) async fn refresh_servers(self: &Arc<Self>, online: &Arc<Online>) {
         let servers: Vec<Server> = match online.client.call("my_servers", json!({})).await {
@@ -85,6 +104,13 @@ impl Core {
         }
     }
 
+    pub(crate) fn channel_name(&self, online: &Online, id: &str) -> Option<String> {
+        self.account(online, |account| {
+            let mut channels = account.servers.iter().flat_map(|server| &server.channels);
+            channels.find(|known| known.id == id).map(|known| known.name.clone())
+        })
+    }
+
     pub(crate) fn server_view(
         &self,
         online: &Online,
@@ -112,15 +138,7 @@ impl Core {
         let channels = server.channels.iter().map(|known| ChannelView {
             channel: known.clone(),
             unread: account.chats.get(&channel(&known.id)).map_or(0, |chat| chat.unread),
-            people: here
-                .iter()
-                .filter(|(_, _, place)| place.channel.as_ref() == Some(&known.id))
-                .map(|(device, user, place)| Speaker {
-                    device: (*device).clone(),
-                    user: user.clone(),
-                    live: place.live,
-                })
-                .collect(),
+            people: speakers(&here, &known.id),
         });
         ServerView {
             id: server.id.clone(),
@@ -188,5 +206,23 @@ impl Core {
 
     pub async fn delete_channel(self: &Arc<Self>, channel: &str) -> Result<()> {
         self.act("delete_channel", json!({ "p_channel": channel })).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_person_sits_in_a_channel_once() {
+        let place = |channel: &str, live| Whereabouts { channel: Some(channel.into()), live };
+        let devices = ["d1", "d2", "d3", "d4"].map(String::from);
+        let places = [place("a", false), place("a", true), place("a", false), place("b", true)];
+        let users = ["anna", "anna", "boris", "vera"].map(String::from);
+        let here: Vec<_> =
+            devices.iter().zip(users).zip(&places).map(|((d, user), p)| (d, user, p)).collect();
+        let people = speakers(&here, "a");
+        let shown: Vec<_> = people.iter().map(|one| (one.user.as_str(), one.live)).collect();
+        assert_eq!(shown, [("anna", true), ("boris", false)]);
     }
 }

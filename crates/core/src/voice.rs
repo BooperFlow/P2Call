@@ -63,6 +63,7 @@ struct Shown {
     incoming: Option<Profile>,
     place: Option<(String, String)>,
     live: bool,
+    elsewhere: Option<Elsewhere>,
 }
 
 /// Куда сейчас уходит своё и чьё приходит.
@@ -99,6 +100,10 @@ enum Order {
         server: String,
         channel: String,
     },
+    /// Продолжить здесь разговор, который идёт на другом своём устройстве.
+    Resume,
+    /// Спросить свои устройства, нет ли там разговора.
+    LookElsewhere,
     Leave,
     Mute(bool),
     Deafen(bool),
@@ -193,6 +198,11 @@ impl Voice {
                         FrameSource::Own(Capture::Camera) => {
                             camera.send_replace(Some(Arc::new(frame.clone())));
                         }
+                        FrameSource::Own(Capture::Screen) if cfg!(windows) => {
+                            // Свой экран на компьютере не показываем: он и так перед глазами.
+                            screen.send_replace(Some(Arc::new(frame)));
+                            return;
+                        }
                         FrameSource::Own(Capture::Screen) => {
                             screen.send_replace(Some(Arc::new(frame.clone())));
                         }
@@ -279,6 +289,12 @@ impl Voice {
         self.ask(Order::Join { server: server.to_owned(), channel: channel.to_owned() }).await
     }
 
+    /// Переносит сюда разговор с другого своего устройства.
+    pub async fn resume(&self) -> Result<()> {
+        request_permission("microphone", "Без доступа к микрофону не поговорить").await?;
+        self.ask(Order::Resume).await
+    }
+
     pub async fn hang_up(&self) {
         let _ = self.ask(Order::Leave).await;
     }
@@ -337,6 +353,10 @@ impl Voice {
         self.tell(Order::Places);
     }
 
+    pub(crate) fn look_elsewhere(&self) {
+        self.tell(Order::LookElsewhere);
+    }
+
     pub(crate) fn volumes_changed(&self) {
         self.tell(Order::Volumes);
     }
@@ -346,9 +366,9 @@ impl Voice {
         self.tell(Order::Reset);
     }
 
-    pub(crate) fn view(&self) -> (Option<CallView>, Option<Profile>) {
+    pub(crate) fn view(&self) -> (Option<CallView>, Option<Profile>, Option<Elsewhere>) {
         let shown = self.shown.lock();
-        (shown.call.clone(), shown.incoming.clone())
+        (shown.call.clone(), shown.incoming.clone(), shown.elsewhere.clone())
     }
 
     /// Что сообщить о себе на этом сервере.

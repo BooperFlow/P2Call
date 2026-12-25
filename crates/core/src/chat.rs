@@ -80,6 +80,14 @@ impl Core {
         Ok(())
     }
 
+    /// Остальные свои устройства и их ключи.
+    pub(crate) fn own_others(&self, online: &Online) -> Vec<(String, PublicKey)> {
+        let own = online.device();
+        let person = self.person(online, &online.user).unwrap_or_default();
+        let others = person.devices.into_iter().filter(|(device, _)| Some(device) != own.as_ref());
+        others.filter_map(|(id, key)| Some((id, PublicKey::parse(&key).ok()?))).collect()
+    }
+
     pub(crate) fn person(&self, online: &Online, user: &str) -> Option<Person> {
         self.account(online, |account| account.people.get(user).cloned())
     }
@@ -130,10 +138,12 @@ impl Core {
         }
         self.learn(&online, &[user.to_owned()], false).await?;
         self.change_account(&online, |account| {
-            account.people.entry(user.to_owned()).or_default().contact = true;
+            account.set_contact(user, true);
             let chat = account.chats.entry(dm(user)).or_default();
             chat.last = chat.last.max(now());
-        })
+        })?;
+        self.contacts.notify_one();
+        Ok(())
     }
 
     /// Убирает человека из списка вместе с перепиской на этом устройстве.
@@ -141,10 +151,37 @@ impl Core {
         let online = self.online()?;
         self.forget_history(&dm(user))?;
         self.change_account(&online, |account| {
-            if let Some(person) = account.people.get_mut(user) {
-                person.contact = false;
+            if account.people.contains_key(user) {
+                account.set_contact(user, false);
             }
-        })
+        })?;
+        self.contacts.notify_one();
+        Ok(())
+    }
+
+    /// Сверяет знакомых с сервером: на новом устройстве они должны быть те же. Переписку сервер
+    /// не хранит, поэтому она остаётся там, где была.
+    pub(crate) async fn sync_contacts(&self, online: &Online) -> Result<()> {
+        let pending = self.change_account(online, |account| {
+            if !std::mem::replace(&mut account.contacts_synced, true) {
+                let known = account.people.iter().filter(|(_, person)| person.contact);
+                let known: Vec<_> = known.map(|(id, _)| (id.clone(), true)).collect();
+                account.contacts_pending.extend(known);
+            }
+            account.contacts_pending.clone()
+        })?;
+        for (user, on) in pending {
+            let arguments = json!({ "p_user": user, "p_on": on });
+            online.client.call::<()>("set_contact", arguments).await?;
+            self.change_account(online, |account| {
+                // Пока сервер отвечал, человек мог и передумать.
+                if account.contacts_pending.get(&user) == Some(&on) {
+                    account.contacts_pending.remove(&user);
+                }
+            })?;
+        }
+        let known: Vec<Contact> = online.client.call("my_contacts", json!({})).await?;
+        self.change_account(online, |account| account.adopt_contacts(known))
     }
 
     pub async fn set_blocked(&self, user: &str, blocked: bool) -> Result<()> {
@@ -434,9 +471,8 @@ impl Core {
             }
         };
         if letter.channel.is_none() && !person.contact {
-            self.change_account(online, |account| {
-                account.people.entry(letter.from.clone()).or_default().contact = true;
-            })?;
+            self.change_account(online, |account| account.set_contact(&letter.from, true))?;
+            self.contacts.notify_one();
         }
         let alert = self.alert(online, &chat, &letter.from, &body);
         let message = Message { id: letter.id, from: letter.from, at: letter.at, body };

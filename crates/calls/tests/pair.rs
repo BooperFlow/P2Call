@@ -213,6 +213,7 @@ async fn sides_with_different_keys_never_connect() {
 }
 
 /// Захват живёт сам по себе, а зритель видит картинку прямо с источника.
+#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
 async fn screen_is_captured_by_the_link_itself() {
     let file = std::env::temp_dir().join(format!("p2call-frames-{}.yuv", std::process::id()));
@@ -241,4 +242,78 @@ async fn screen_is_captured_by_the_link_itself() {
     assert!((9.0..13.0).contains(&lasted), "захват длился {lasted} с");
     a.engine.stop_capture(Capture::Screen).await;
     std::fs::remove_file(file).unwrap();
+}
+
+/// Снимает настоящий экран и настоящее окно, а кадры доходят до зрителя.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn windows_screen_and_window_reach_the_viewer() {
+    let mut notepad = std::process::Command::new("notepad.exe").spawn().unwrap();
+    let mut window = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let found = CallEngine::video_sources().await.unwrap().screens;
+        window = found.into_iter().find(|one| one.name.contains("Notepad"));
+        if window.is_some() {
+            break;
+        }
+    }
+    let window = window.expect("окна Блокнота нет в списке");
+    let screens = CallEngine::video_sources().await.unwrap().screens;
+    println!("источники: {screens:?}");
+    assert!(screens[0].id.starts_with("monitor:"), "первым должен быть экран");
+
+    let ([mut a, mut b], _) = sides(Duration::from_millis(30));
+    let size = VideoSize { width: 640, height: 360, fps: 30 };
+    let own = |event| match event {
+        EngineEvent::Video(frame) if frame.source == FrameSource::Own(Capture::Screen) => {
+            Some(frame)
+        }
+        _ => None,
+    };
+    let input = VideoInput { device: screens[0].id.clone(), size };
+    a.engine.start_capture(Capture::Screen, &input).await.unwrap();
+    let stream = Tracks { stereo: true, video: Some(Video::Frames(size)) };
+    connect(&mut a, &mut b, STREAM, [5, 5], [stream, Tracks::default()]).await;
+    connected(&mut b, STREAM).await;
+    let started = Instant::now();
+    // Экран почти неподвижен, поэтому заодно видно, что последний кадр повторяется.
+    let shown = loop {
+        let frame = wait(&mut a, own).await;
+        let time = started.elapsed().as_millis() as i64;
+        a.engine.send_video(STREAM, &frame, time).await.unwrap();
+        let seen = std::iter::from_fn(|| b.events.try_recv().ok()).find_map(|event| match event {
+            EngineEvent::Video(frame) if frame.source == FrameSource::Remote(STREAM) => Some(frame),
+            _ => None,
+        });
+        if let Some(seen) = seen {
+            break (frame, seen);
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "зритель ничего не увидел");
+    };
+    let (sent, seen) = shown;
+    println!("экран: {}×{} → {}×{}", sent.width, sent.height, seen.width, seen.height);
+    assert!(sent.width <= 640 && sent.height <= 360 && sent.width.max(sent.height) >= 360);
+    let luma = &sent.data[..(sent.width * sent.height) as usize];
+    let (darkest, lightest) = (luma.iter().min().unwrap(), luma.iter().max().unwrap());
+    assert!(lightest - darkest > 20, "картинка одноцветная: {darkest}–{lightest}");
+
+    // Второй показ подряд работает так же, как первый.
+    a.engine.start_capture(Capture::Screen, &input).await.unwrap();
+    wait(&mut a, own).await;
+    a.engine.stop_capture(Capture::Screen).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Пока показывают окно, его закрыли: стрим должен закончиться сам.
+    let input = VideoInput { device: window.id, size };
+    a.engine.start_capture(Capture::Screen, &input).await.unwrap();
+    let frame = wait(&mut a, own).await;
+    println!("окно: {}×{}", frame.width, frame.height);
+    notepad.kill().unwrap();
+    notepad.wait().unwrap();
+    wait(&mut a, |event| matches!(event, EngineEvent::CaptureEnded(Capture::Screen)).then_some(()))
+        .await;
+    a.engine.stop_capture(Capture::Screen).await;
+    let gone = a.engine.start_capture(Capture::Screen, &input).await;
+    println!("закрытое окно: {:#}", gone.unwrap_err());
 }

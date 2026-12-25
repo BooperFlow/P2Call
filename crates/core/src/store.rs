@@ -1,6 +1,6 @@
 //! Всё, что приложение помнит между запусками, кроме самой переписки: один запечатанный файл.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -10,9 +10,10 @@ use p2c_shared::{AudioSettings, StreamQuality};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::core::dm;
 use crate::files;
 use crate::keys::{self, Guard};
-use crate::model::{Profile, Server};
+use crate::model::{Contact, Profile, Server};
 
 const FILE: &str = "vault.bin";
 const LABEL: &str = "vault/1";
@@ -38,6 +39,10 @@ pub struct Account {
     pub people: BTreeMap<String, Person>,
     pub servers: Vec<Server>,
     pub chats: BTreeMap<String, Chat>,
+    /// Знакомые, о которых серверу ещё не сказали: добавлен человек или убран.
+    pub contacts_pending: BTreeMap<String, bool>,
+    /// Сверялись ли знакомые с сервером хоть раз.
+    pub contacts_synced: bool,
 }
 
 /// Человек, чьи ключи мы видели.
@@ -130,6 +135,36 @@ impl Default for Settings {
 }
 
 impl Account {
+    /// Добавляет человека в знакомые или убирает; об этом узнают и другие свои устройства.
+    pub fn set_contact(&mut self, user: &str, on: bool) {
+        let person = self.people.entry(user.to_owned()).or_default();
+        if person.contact != on {
+            person.contact = on;
+            self.contacts_pending.insert(user.to_owned(), on);
+        }
+    }
+
+    /// Приводит знакомых к тому, что помнит сервер. Свои несказанные перемены важнее.
+    pub fn adopt_contacts(&mut self, known: Vec<Contact>) {
+        let listed: BTreeSet<&String> = known.iter().map(|contact| &contact.profile.id).collect();
+        for (id, person) in &mut self.people {
+            if person.contact && !listed.contains(id) && !self.contacts_pending.contains_key(id) {
+                person.contact = false;
+            }
+        }
+        for Contact { profile, blocked, at } in known {
+            let Profile { id, username, name } = profile;
+            let removed = self.contacts_pending.get(&id) == Some(&false);
+            let person = self.people.entry(id.clone()).or_default();
+            (person.username, person.name, person.blocked) = (username, name, blocked);
+            if !removed {
+                person.contact = true;
+                let chat = self.chats.entry(dm(&id)).or_default();
+                chat.last = chat.last.max(at);
+            }
+        }
+    }
+
     /// Ключ этого устройства; при первом входе придумывается.
     pub fn identity(&mut self) -> Result<Identity> {
         if self.private_key.is_empty() {
@@ -207,6 +242,30 @@ mod tests {
         assert_eq!(person.trust, Trust::Verified);
         assert!(person.meet(devices(&[("1", "подменили")])));
         assert_eq!(person.trust, Trust::Changed);
+    }
+
+    #[test]
+    fn contacts_follow_the_server_but_own_changes_win() {
+        let contact = |id: &str| Contact {
+            profile: Profile { id: id.into(), username: id.into(), name: id.to_uppercase() },
+            blocked: false,
+            at: 5,
+        };
+        let mut account = Account::default();
+        for user in ["old", "new", "gone"] {
+            account.set_contact(user, true);
+        }
+        account.contacts_pending.clear();
+        account.set_contact("fresh", true);
+        account.set_contact("gone", false);
+        account.adopt_contacts(vec![contact("old"), contact("gone"), contact("phone")]);
+        let known = account.people.iter().filter(|(_, person)| person.contact);
+        let known: Vec<&str> = known.map(|(id, _)| id.as_str()).collect();
+        assert_eq!(known, ["fresh", "old", "phone"]);
+        assert_eq!(account.people["phone"].name, "PHONE");
+        assert_eq!(account.chats[&dm("phone")].last, 5);
+        // Повторять серверу то, что он сам и рассказал, незачем.
+        assert_eq!(account.contacts_pending.len(), 2);
     }
 
     #[test]

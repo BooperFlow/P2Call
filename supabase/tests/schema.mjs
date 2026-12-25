@@ -126,6 +126,21 @@ await as(b, 'select set_blocked($1,true)', [a]);
 check('блок: письмо', (await send(a, da, null, [{ id: mid, to: db1, body: 'abc' }])) === 0);
 check('блок: сигнал', (await one(a, 'select signal($1,$2,$3)', [da, db1, '{}'])) === false);
 await as(b, 'select set_blocked($1,false)', [a]);
+// знакомые
+const contacts = async (who) => (await one(who, 'select my_contacts()')).map((x) => x.username);
+for (let i = 0; i < 2; i++) await as(a, 'select set_contact($1,true)', [b]);
+await as(a, 'select set_contact($1,true)', [a]);
+await as(a, 'select set_contact($1,true)', ['00000000-0000-4000-8000-000000000000']);
+check('знакомые свои', (await contacts(a)).join() === 'bob' && (await contacts(b)).length === 0);
+const told = `select count(*)::int n from realtime.messages where event='contacts' and topic=$1`;
+check('о знакомом сказано один раз', (await db.query(told, ['user:' + a])).rows[0].n === 1);
+check('другим не сказано', (await db.query(told, ['user:' + b])).rows[0].n === 0);
+await as(a, 'select set_blocked($1,true)', [b]);
+check('знакомый заблокирован', (await one(a, 'select my_contacts()'))[0].blocked === true);
+await as(a, 'select set_blocked($1,false)', [b]);
+await as(a, 'select set_contact($1,false)', [b]);
+check('знакомый убран', (await contacts(a)).length === 0);
+await as(a, 'select set_contact($1,true)', [b]);
 // серверы
 const s = await one(a, `select create_server(' Дом ')`);
 let my = await one(a, 'select my_servers()');
@@ -134,6 +149,8 @@ check(
   my.length === 1 && my[0].name === 'Дом' && my[0].channels.length === 2 && my[0].channels[0].kind === 'text',
 );
 check('чужому не видно', (await one(b, 'select my_servers()')).length === 0);
+const heard = `select count(*)::int n from realtime.messages where event='servers' and topic=$1`;
+check('о сервере знают свои устройства', (await db.query(heard, ['user:' + a])).rows[0].n === 1);
 await fails('кривое приглашение', () => as(b, `select join_server('zzz')`), 'bad_invite');
 const inv = my[0].invite;
 check('вход', (await one(b, 'select join_server($1)', [inv])) === s);
@@ -211,6 +228,7 @@ for (const t of [
   'servers',
   'channels',
   'blocks',
+  'contacts',
   'spending',
   'settings',
 ])
@@ -226,7 +244,7 @@ await fails(
   'permission denied',
 );
 await fails('внутренняя функция spend', () => as(a, `select p2call.spend('x',0,1,1)`), 'permission denied');
-for (const q of ['select me()', 'select my_servers()', `select find_user('bob')`, 'select ice_servers()'])
+for (const q of ['select me()', 'select my_servers()', 'select my_contacts()', `select find_user('bob')`, 'select ice_servers()'])
   await fails('anon ' + q, () => as(null, q, [], 'anon'), 'permission denied');
 check('version anon', (await as(null, 'select p2call_version() v', [], 'anon'))[0].v === 1);
 const open = (

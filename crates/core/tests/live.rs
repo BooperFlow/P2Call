@@ -78,6 +78,15 @@ impl App {
         assert!(got.is_ok(), "{}: сообщение в {chat} не пришло", self.login);
     }
 
+    /// То же приложение того же человека на другом устройстве.
+    async fn second(&self) -> Self {
+        let phone = Self::open(self.dir.join("phone"), &self.login);
+        phone.core.set_server(&code().unwrap()).await.unwrap();
+        phone.core.sign_in(&phone.login, PASSWORD).await.unwrap();
+        phone.until("второе устройство", |state| state.online).await;
+        phone
+    }
+
     async fn close(self) {
         self.core.delete_account().await.unwrap();
         drop(self.core);
@@ -145,10 +154,15 @@ async fn messages_reach_people_online_and_offline() {
 
     // Второе устройство: проверенному собеседнику оно видно сразу.
     a.core.trust(&b_id, true).unwrap();
-    let phone = App::open(b.dir.join("phone"), &b.login);
-    phone.core.set_server(&code().unwrap()).await.unwrap();
-    phone.core.sign_in(&b.login, PASSWORD).await.unwrap();
-    phone.until("второе устройство", |state| state.online).await;
+    let phone = b.second().await;
+    // Знакомые уже там, хотя переписка осталась на первом.
+    let known = |state: &State| state.chats.iter().any(|chat| chat.person.id == a_id);
+    phone.until("знакомый на втором устройстве", known).await;
+    assert!(phone.core.history(&to_a, None).unwrap().messages.is_empty());
+    phone.core.remove_contact(&a_id).unwrap();
+    b.until("знакомый убран", |state| !known(state)).await;
+    b.core.open_chat(&a_id).await.unwrap();
+    phone.until("знакомый вернулся", known).await;
     let safety = a.core.safety(&b_id).await.unwrap();
     assert_eq!((safety.devices, safety.trust), (2, Trust::Changed));
     assert_ne!(safety.code, ours.code);
@@ -289,4 +303,85 @@ async fn server_with_text_and_voice_channels() {
     c.until("сервер удалён", |state| state.servers.is_empty()).await;
 
     tokio::join!(a.close(), b.close(), c.close());
+}
+
+/// Разговор переходит на другое устройство и обратно, а собеседник остаётся на связи.
+#[tokio::test(flavor = "multi_thread")]
+async fn talk_continues_on_another_device() {
+    need_server!();
+    let (a, b) = tokio::join!(App::new("olga"), App::new("pavel"));
+    let (a_id, b_id) = (a.id(), b.id());
+    a.core.add_contact(&b.login).await.unwrap();
+    b.core.add_contact(&a.login).await.unwrap();
+    a.core.voice().call(&b_id).await.unwrap();
+    b.until("звонок", |state| state.incoming.is_some()).await;
+    b.core.voice().accept().await.unwrap();
+    tokio::join!(a.until("разговор", talking), b.until("разговор", talking));
+
+    // Телефон включили посреди разговора: он узнаёт о нём сам.
+    let phone = a.second().await;
+    let away = |state: &State| state.elsewhere.is_some();
+    let state = phone.until("разговор на компьютере", away).await;
+    assert_eq!(state.elsewhere.unwrap().user.as_deref(), Some(b_id.as_str()));
+    let device = |state: State| state.call.unwrap().people[0].device.clone();
+    let first = device(b.core.state());
+    let alone = |state: &State| state.call.is_none();
+    let moved = |state: &State| {
+        let person = state.call.as_ref().and_then(|call| call.people.first());
+        person.is_some_and(|one| one.linked && one.device != first)
+    };
+    let started = Instant::now();
+    phone.core.voice().resume().await.unwrap();
+    let (..) = tokio::join!(
+        phone.until("разговор на телефоне", talking),
+        a.until("компьютер отпустил", alone),
+        b.until("собеседник пересел", moved)
+    );
+    println!("перенесли за {:?}", started.elapsed());
+    let state = b.core.state();
+    assert_eq!(state.call.unwrap().people.len(), 1, "собеседник раздвоился");
+
+    // И обратно: теперь разговор предлагает продолжить компьютер.
+    a.until("разговор на телефоне", away).await;
+    a.core.voice().resume().await.unwrap();
+    let back = |state: &State| talking(state) && !moved(state);
+    tokio::join!(
+        a.until("снова на компьютере", talking),
+        phone.until("телефон отпустил", alone),
+        b.until("собеседник вернулся", back)
+    );
+    a.core.voice().hang_up().await;
+    b.until("конец", alone).await;
+    phone.until("предлагать нечего", |state| state.elsewhere.is_none()).await;
+
+    // В канале сервера человек тоже один.
+    let server = a.core.create_server("Дом").await.unwrap();
+    let state = a.until("сервер", |state| !state.servers.is_empty()).await;
+    b.core.join_server(&state.servers[0].invite).await.unwrap();
+    let mut channels = state.servers[0].channels.iter().map(|view| &view.channel);
+    let voice = channels.find(|channel| channel.kind == ChannelKind::Voice).unwrap().id.clone();
+    phone.until("сервер на телефоне", |state| !state.servers.is_empty()).await;
+    a.core.voice().join(&server, &voice).await.unwrap();
+    b.core.voice().join(&server, &voice).await.unwrap();
+    let pair = |state: &State| talking(state) && state.call.as_ref().unwrap().people.len() == 1;
+    tokio::join!(a.until("двое", pair), b.until("двое", pair));
+    let first = device(b.core.state());
+    let state = phone.until("канал на компьютере", away).await;
+    assert_eq!(state.elsewhere.unwrap().channel.as_deref(), Some(voice.as_str()));
+    phone.core.voice().resume().await.unwrap();
+    let moved =
+        |state: &State| pair(state) && state.call.as_ref().unwrap().people[0].device != first;
+    tokio::join!(
+        phone.until("канал на телефоне", pair),
+        a.until("компьютер вышел", alone),
+        b.until("в канале телефон", moved)
+    );
+    let seated = |state: &State| state.servers[0].channels.iter().any(|c| c.people.len() == 2);
+    b.until("в списке двое", seated).await;
+    assert_eq!(a.id(), a_id);
+    phone.core.voice().hang_up().await;
+    b.core.voice().hang_up().await;
+    phone.core.sign_out().await.unwrap();
+    drop(phone);
+    tokio::join!(a.close(), b.close());
 }

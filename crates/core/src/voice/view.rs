@@ -28,6 +28,8 @@ impl Room {
             (Some(incoming), Ok(online)) => Some(core.profile(&online, &incoming.user)),
             _ => None,
         };
+        self.remind_own();
+        let elsewhere = core.online().ok().and_then(|online| self.away(&core, &online));
         let place = match self.talk.as_ref().map(|talk| &talk.place) {
             Some(Place::Channel { server, channel }) => Some((server.clone(), channel.clone())),
             _ => None,
@@ -35,10 +37,11 @@ impl Room {
         let live = self.stream.is_some();
         let (changed, moved, ring) = {
             let mut shown = voice.shown.lock();
-            let changed = shown.call != call || shown.incoming != incoming;
+            let changed =
+                shown.call != call || shown.incoming != incoming || shown.elsewhere != elsewhere;
             let moved = shown.place != place || shown.live != live;
             let ring = shown.incoming != incoming;
-            *shown = Shown { call, incoming: incoming.clone(), place, live };
+            *shown = Shown { call, incoming: incoming.clone(), place, live, elsewhere };
             (changed, moved, ring)
         };
         if ring {
@@ -63,10 +66,7 @@ impl Room {
                 (Some(profile), None, None, title)
             }
             Place::Channel { server, channel } => {
-                let title = core.account(online, |account| {
-                    let mut channels = account.servers.iter().flat_map(|server| &server.channels);
-                    channels.find(|known| known.id == *channel).map(|known| known.name.clone())
-                });
+                let title = core.channel_name(online, channel);
                 (None, Some(server.clone()), Some(channel.clone()), title.unwrap_or_default())
             }
         };

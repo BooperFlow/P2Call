@@ -24,6 +24,8 @@ pub struct App {
     requested: Mutex<Option<String>>,
     #[cfg(target_os = "android")]
     staying: Mutex<Option<bool>>,
+    #[cfg(windows)]
+    streaming: AtomicBool,
 }
 
 static APP: OnceLock<Arc<App>> = OnceLock::new();
@@ -66,6 +68,8 @@ impl App {
             requested: Mutex::default(),
             #[cfg(target_os = "android")]
             staying: Mutex::default(),
+            #[cfg(windows)]
+            streaming: AtomicBool::new(false),
         });
         let _ = APP.set(app.clone());
         notify::start();
@@ -120,6 +124,20 @@ impl App {
         #[cfg(not(target_os = "android"))]
         if let Ok(handle) = self.handle() {
             crate::tray::set_unread(&handle, _unread);
+        }
+        // На стриме экрана нашему окну не место: в нём собеседники, переписка и сам же стрим,
+        // который повторялся бы внутри себя без конца.
+        #[cfg(windows)]
+        if let Ok(handle) = self.handle() {
+            use tauri::Manager;
+            let live = state.call.as_ref().is_some_and(|call| call.stream);
+            if self.streaming.swap(live, Relaxed) != live {
+                for (_, window) in handle.webview_windows() {
+                    if let Err(error) = window.set_content_protected(live) {
+                        tracing::warn!("окно на стриме: {error}");
+                    }
+                }
+            }
         }
         #[cfg(target_os = "android")]
         {

@@ -39,6 +39,8 @@ pub struct Core {
     /// Открытый на экране разговор: новое в нём сразу прочитано.
     viewing: Mutex<Option<String>>,
     dirty: Arc<Notify>,
+    /// Пора сверить знакомых с сервером.
+    pub(crate) contacts: Arc<Notify>,
 }
 
 pub(crate) struct Vault {
@@ -97,6 +99,7 @@ impl Core {
             voice: Voice::new(weak.clone()),
             viewing: Mutex::default(),
             dirty: Arc::default(),
+            contacts: Arc::default(),
         });
         core.voice.start()?;
         core.unlock();
@@ -109,6 +112,19 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 let Some(core) = weak.upgrade() else { return };
                 core.emit(Event::State(Box::new(core.state())));
+            }
+        });
+        let (weak, contacts) = (Arc::downgrade(&core), core.contacts.clone());
+        tokio::spawn(async move {
+            loop {
+                contacts.notified().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let Some(core) = weak.upgrade() else { return };
+                let Ok(online) = core.online() else { continue };
+                // Неудача не страшна: при следующей связи всё сверится снова.
+                if let Err(error) = core.sync_contacts(&online).await {
+                    tracing::info!("знакомые: {}", p2c_net::explain(&error));
+                }
             }
         });
         Ok(core)
@@ -287,6 +303,7 @@ impl Core {
                 },
                 "signal" if topic.starts_with("user:") => self.on_signal(online, payload).await,
                 "servers" | "changed" => self.refresh_servers(online).await,
+                "contacts" if topic.starts_with("user:") => self.contacts.notify_one(),
                 _ => {}
             },
             News::Presence { topic, people } => {
@@ -306,7 +323,13 @@ impl Core {
     /// Забирает всё, что случилось без нас.
     async fn catch_up(self: &Arc<Self>, online: &Arc<Online>) {
         self.refresh_servers(online).await;
+        self.contacts.notify_one();
         self.fetch_mail(online).await;
+        // Вдруг на другом своём устройстве идёт разговор, который можно продолжить здесь.
+        match self.learn(online, std::slice::from_ref(&online.user), true).await {
+            Ok(()) => self.voice.look_elsewhere(),
+            Err(error) => tracing::info!("свои устройства: {}", p2c_net::explain(&error)),
+        }
         match online.client.call::<Vec<Value>>("ice_servers", json!({})).await {
             Ok(servers) => self.voice.set_servers(servers),
             Err(error) => tracing::info!("STUN-серверы: {}", p2c_net::explain(&error)),
@@ -362,7 +385,7 @@ impl Core {
                 .map(|server| self.server_view(&online, account, server, here.get(&server.id)));
             (account.me.clone().unwrap_or_default(), chats, servers.collect())
         });
-        let (call, incoming) = self.voice.view();
+        let (call, incoming, elsewhere) = self.voice.view();
         State {
             stage: Stage::Main,
             online: *online.connected.lock(),
@@ -371,6 +394,7 @@ impl Core {
             servers,
             call,
             incoming,
+            elsewhere,
             ..base
         }
     }

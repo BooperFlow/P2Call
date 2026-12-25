@@ -9,6 +9,8 @@ mod backend;
 #[cfg(target_os = "android")]
 #[path = "android.rs"]
 mod backend;
+#[cfg(windows)]
+mod windows_screen;
 
 pub use backend::CallEngine;
 #[cfg(target_os = "android")]
@@ -106,9 +108,9 @@ pub enum Video {
     Screen(VideoInput),
 }
 
-/// Приходят ли кадры своего экрана событиями. Android снимает экран сам, и приходят; на
-/// компьютере их отдаёт сразу в соединение библиотека.
-pub const SCREEN_FRAMES: bool = cfg!(target_os = "android");
+/// Приходят ли кадры своего экрана событиями. На Android и Windows экран снимаем мы, и
+/// приходят; в Linux их отдаёт сразу в соединение библиотека.
+pub const SCREEN_FRAMES: bool = cfg!(any(target_os = "android", windows));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoSize {

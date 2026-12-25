@@ -119,6 +119,8 @@ pub enum Ask {
     },
     Accept,
     Decline,
+    /// Продолжить здесь разговор с другого своего устройства.
+    Resume,
     Join {
         server: String,
         channel: String,
@@ -243,6 +245,7 @@ async fn answer(app: &App, ask: Ask) -> Result<Value> {
         Ask::Call { user } => json!(voice.call(&user).await?),
         Ask::Accept => json!(voice.accept().await?),
         Ask::Decline => json!(voice.decline().await?),
+        Ask::Resume => json!(voice.resume().await?),
         Ask::Join { server, channel } => json!(voice.join(&server, &channel).await?),
         Ask::Leave => json!(voice.hang_up().await),
         Ask::Mute { on } => json!(voice.mute(on).await?),

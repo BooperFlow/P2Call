@@ -106,6 +106,7 @@ label.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
 .offline { padding: 7px 14px; background: var(--raised); color: var(--warm); font-size: 13px; }
 .live-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 14px; border-top: 1px solid var(--line); }
 .live-bar button.grow { min-height: 38px; }
+.live-bar.away { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 14px; }
 .live-bar strong { display: block; color: var(--mint); font-size: 14px; }
 
 /* Главная часть */
@@ -191,7 +192,7 @@ dialog section { border-top: 1px solid var(--line); padding-top: 16px; display: 
 
 @media (max-width: 720px) {
   .frame { grid-template-columns: minmax(0, 1fr); }
-  .frame.inside-chat .side, .frame:not(.inside-chat) .main { display: none; }
+  .frame.inside-chat .side, .frame:not(.inside-chat) > .main { display: none; }
   .head { padding-left: 6px; }
   .head .back { display: grid; }
   .tool { width: 44px; height: 44px; }

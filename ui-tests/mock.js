@@ -24,6 +24,7 @@
     }],
     call: null,
     incoming: null,
+    elsewhere: null,
   };
   if (query.has("empty")) Object.assign(state, { chats: [], servers: [] });
 
@@ -79,11 +80,12 @@
     own_devices: () => [{ id: "d1", key: "", created: now, seen: now, current: true }, { id: "d2", key: "", created: now, seen: now, current: false }],
     autostart: () => false,
     background: () => false,
-    video_sources: () => ({ screens: [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], cameras: [{ id: "cam", name: "Камера" }], problem: null }),
+    video_sources: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], cameras: [{ id: "cam", name: "Камера" }], problem: null }),
     safety: () => ({ code: "12345 67890 12345 67890 12345 67890", devices: 1, trust: "changed" }),
     call: ({ user }) => change({ call: callWith({ user: state.chats.find((one) => one.id === user), server: null, channel: null, title: "Анна", phase: "calling", since: null }) }),
     join: () => change({ call: callWith({ people: [inCall(anna, { live: true }), inCall(boris, { linked: false, muted: true })] }) }),
     accept: () => change({ incoming: null, call: callWith({ user: anna, server: null, channel: null, title: "Анна", people: [inCall(anna)] }) }),
+    resume: () => change({ elsewhere: null, call: callWith({ user: anna, server: null, channel: null, title: "Анна", people: [inCall(anna)] }) }),
     decline: () => change({ incoming: null }),
     leave: () => change({ call: null }),
     mute: ({ on }) => changeCall({ muted: on }),

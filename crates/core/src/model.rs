@@ -55,6 +55,15 @@ pub struct DeviceKey {
     pub key: String,
 }
 
+/// Знакомый, каким его помнит сервер.
+#[derive(Deserialize)]
+pub struct Contact {
+    #[serde(flatten)]
+    pub profile: Profile,
+    pub blocked: bool,
+    pub at: i64,
+}
+
 /// Запечатанное письмо: внутри него — [`Letter`].
 #[derive(Deserialize)]
 pub struct Envelope {
@@ -122,6 +131,16 @@ pub struct State {
     pub servers: Vec<ServerView>,
     pub call: Option<CallView>,
     pub incoming: Option<Profile>,
+    /// Разговор, который идёт на другом своём устройстве: его можно продолжить здесь.
+    pub elsewhere: Option<Elsewhere>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Elsewhere {
+    pub user: Option<String>,
+    pub server: Option<String>,
+    pub channel: Option<String>,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
