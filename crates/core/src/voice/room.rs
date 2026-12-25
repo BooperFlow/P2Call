@@ -921,6 +921,8 @@ impl Room {
             }
             if !core.is_member(online, server, user) {
                 tracing::warn!("в канал стучится посторонний");
+                // Или участник, о котором мы ещё не знаем: он постучится снова.
+                core.servers.notify_one();
                 return false;
             }
             let peer = || Peer::new(user.to_owned(), key.clone());

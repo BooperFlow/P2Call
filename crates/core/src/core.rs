@@ -41,6 +41,10 @@ pub struct Core {
     dirty: Arc<Notify>,
     /// Пора сверить знакомых с сервером.
     pub(crate) contacts: Arc<Notify>,
+    /// Список серверов мог устареть.
+    pub(crate) servers: Arc<Notify>,
+    /// Список обновляют по одному: опоздавший ответ не должен затереть свежий.
+    pub(crate) refreshing: tokio::sync::Mutex<()>,
 }
 
 pub(crate) struct Vault {
@@ -100,6 +104,8 @@ impl Core {
             viewing: Mutex::default(),
             dirty: Arc::default(),
             contacts: Arc::default(),
+            servers: Arc::default(),
+            refreshing: tokio::sync::Mutex::default(),
         });
         core.voice.start()?;
         core.unlock();
@@ -112,6 +118,18 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 let Some(core) = weak.upgrade() else { return };
                 core.emit(Event::State(Box::new(core.state())));
+            }
+        });
+        let (weak, servers) = (Arc::downgrade(&core), core.servers.clone());
+        tokio::spawn(async move {
+            loop {
+                servers.notified().await;
+                // Серверов может быть много, а список у них один.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let Some(core) = weak.upgrade() else { return };
+                if let Ok(online) = core.online() {
+                    core.refresh_servers(&online).await;
+                }
             }
         });
         let (weak, contacts) = (Arc::downgrade(&core), core.contacts.clone());
@@ -290,6 +308,8 @@ impl Core {
             News::Ready { topic } => {
                 if let Some(server) = topic.strip_prefix("server:") {
                     self.tell_place(online, server);
+                    // Пока мы подписывались, туда мог кто-то войти, и этой новости мы не слышали.
+                    self.servers.notify_one();
                 }
             }
             News::Lost => {

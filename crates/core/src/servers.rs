@@ -39,6 +39,7 @@ fn speakers(here: &[(&String, String, &Whereabouts)], channel: &str) -> Vec<Spea
 
 impl Core {
     pub(crate) async fn refresh_servers(self: &Arc<Self>, online: &Arc<Online>) {
+        let _turn = self.refreshing.lock().await;
         let servers: Vec<Server> = match online.client.call("my_servers", json!({})).await {
             Ok(servers) => servers,
             Err(error) => {
