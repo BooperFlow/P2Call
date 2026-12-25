@@ -16,7 +16,9 @@ for file in "$files"/*; do
   done
   [ -n "$(find "$out" -type f -size +1M 2>/dev/null | head -1)" ] || { echo "Не распаковался $(basename "$file")"; exit 1; }
 done
-pattern='[a-z0-9]{20}\.supabase\.(co|in)|sb_(publishable|secret)_[A-Za-z0-9_-]{16,}|p2call1\.[A-Za-z0-9_-]{40,}'
+# Код подключения — это JSON, поэтому после приставки всегда идёт eyJ: без этого проверка путает
+# его с соседними строками программы.
+pattern='[a-z0-9]{20}\.supabase\.(co|in)|sb_(publishable|secret)_[A-Za-z0-9_-]{16,}|p2call1\.eyJ[A-Za-z0-9_-]{40,}'
 if grep -rEaol "$pattern" "$work"; then
   echo "В этих файлах есть адрес или ключ сервера"
   exit 1
