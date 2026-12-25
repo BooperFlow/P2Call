@@ -110,12 +110,8 @@ pub fn run() {
             // Кладём трубку сами, иначе собеседники ещё долго ждали бы нас.
             let Some(app) = App::get() else { return };
             tauri::async_runtime::block_on(async {
-                let bye = async {
-                    app.core.voice().hang_up().await;
-                    // Прощание уходит отдельной очередью: даём ей мгновение.
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                };
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), bye).await;
+                let bye = app.core.voice().hang_up();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(4), bye).await;
             });
         }
         _ => {}

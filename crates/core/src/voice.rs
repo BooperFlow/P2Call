@@ -29,6 +29,7 @@ use tokio::time::Instant;
 
 use crate::core::{Core, Online};
 use crate::model::*;
+use crate::post::flush;
 use crate::video::VideoHub;
 
 /// Камера в разговоре: каждому собеседнику она уходит отдельно, поэтому без излишеств.
@@ -309,11 +310,16 @@ impl Voice {
 
     pub async fn hang_up(&self) {
         let _ = self.ask(Order::Leave).await;
+        // Собеседники должны услышать прощание, даже если приложение сейчас закроется.
+        if let Some(core) = self.core.upgrade() {
+            join_all(core.everywhere().iter().map(flush)).await;
+        }
     }
 
     /// Заканчивает разговор, только если он идёт в этой базе.
     pub(crate) async fn quit(&self, online: &Arc<Online>) {
         let _ = self.ask(Order::Reset(online.clone())).await;
+        flush(online).await;
     }
 
     pub async fn mute(&self, muted: bool) -> Result<()> {

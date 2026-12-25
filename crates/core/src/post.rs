@@ -3,15 +3,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use p2c_crypto::encode;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::core::Online;
 
 /// Адреса и описания соединений идут пачками: одним запросом быстрее и дешевле.
 const GATHER: Duration = Duration::from_millis(60);
 const BATCH: usize = 40;
+/// Сколько ждать, пока уйдёт прощание. Без связи ждать дольше незачем.
+const PARTING: Duration = Duration::from_secs(3);
 
 pub(crate) enum Post {
     /// Данные WebRTC-движка для одного соединения.
@@ -20,6 +23,8 @@ pub(crate) enum Post {
         data: Vec<u8>,
     },
     Other(Value),
+    /// Метка в очереди: всё, что было до неё, уже отправлено.
+    Mark(oneshot::Sender<()>),
 }
 
 /// Ставит сигнал в очередь к устройству.
@@ -33,6 +38,19 @@ pub(crate) fn post(online: &Arc<Online>, device: &str, post: Post) {
     let _ = queue.send(post);
 }
 
+/// Ждёт, пока уйдёт всё, что уже в очередях: после выхода отправлять будет не от кого.
+pub(crate) async fn flush(online: &Arc<Online>) {
+    let marks: Vec<_> = {
+        let posts = online.posts.lock();
+        let marks = posts.values().filter_map(|queue| {
+            let (done, wait) = oneshot::channel();
+            queue.send(Post::Mark(done)).ok().map(|()| wait)
+        });
+        marks.collect()
+    };
+    let _ = tokio::time::timeout(PARTING, join_all(marks)).await;
+}
+
 async fn deliver(
     online: std::sync::Weak<Online>,
     device: String,
@@ -42,6 +60,11 @@ async fn deliver(
     while let Some(post) = next.take() {
         let body = match post {
             Post::Other(body) => body,
+            Post::Mark(done) => {
+                let _ = done.send(());
+                next = waiting.recv().await;
+                continue;
+            }
             Post::Signal { link, data } => {
                 tokio::time::sleep(GATHER).await;
                 let mut batch = vec![encode(&data)];

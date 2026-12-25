@@ -434,6 +434,7 @@ const callName = (call) => (call.user ? dm(call.user) : ch(call.base, call.chann
 
 async function showChat() {
   const { chat } = app;
+  const place = chat && split(chat);
   view();
   frame.messages.replaceChildren();
   frame.input.value = drafts.get(chat) ?? "";
@@ -441,7 +442,7 @@ async function showChat() {
   lastShown = null;
   page = { start: 0, busy: true };
   if (!chat) return;
-  const got = await please("history", { ...split(chat), before: null });
+  const got = await please("history", { base: place.base, chat: place.chat, before: null });
   if (!got || app.chat !== chat) return;
   page = { start: got.value.start, busy: false };
   frame.messages.replaceChildren(...drawMessages(got.value.messages));
@@ -454,7 +455,8 @@ async function loadOlder() {
   if (page.busy || page.start === 0) return;
   page.busy = true;
   const { chat } = app;
-  const got = await please("history", { ...split(chat), before: page.start });
+  const place = split(chat);
+  const got = await please("history", { base: place.base, chat: place.chat, before: page.start });
   if (!got || app.chat !== chat) return;
   const height = frame.messages.scrollHeight;
   frame.messages.prepend(...drawMessages(got.value.messages));
@@ -462,7 +464,10 @@ async function loadOlder() {
   page = { start: got.value.start, busy: false };
 }
 
-const view = () => ask("view", app.chat && app.visible && !document.hidden ? split(app.chat) : { base: "", chat: null }).catch(() => {});
+function view() {
+  const seen = app.chat && app.visible && !document.hidden ? split(app.chat) : { base: "", chat: null };
+  ask("view", { base: seen.base, chat: seen.chat }).catch(() => {});
+}
 
 function onMessage({ base, chat: inner, message }) {
   const chat = `${base}/${inner}`;
@@ -540,9 +545,10 @@ function send() {
   if (!text || !chat) return;
   frame.input.value = "";
   fitInput();
+  const place = split(chat);
   // Сообщения уходят по одному, иначе короткое обогнало бы длинное.
   sending = sending.then(async () => {
-    if ((await please("send", { ...split(chat), text })) || !frame) return;
+    if ((await please("send", { base: place.base, chat: place.chat, text })) || !frame) return;
     // Не ушло — текст возвращается, чтобы его не пришлось набирать заново.
     if (app.chat === chat) {
       frame.input.value = [text, frame.input.value].filter(Boolean).join("\n");

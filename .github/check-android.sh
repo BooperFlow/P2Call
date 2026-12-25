@@ -41,9 +41,9 @@ sees() {
   echo "На экране нет текста «$1»"
   return 1
 }
-sees "Подключение к серверу"
+sees "Подключение к базе"
 # Закрыли и открыли снова: хранилище читается.
 adb shell am force-stop "$package"
 adb shell am start -W -n "$package/app.p2call.MainActivity"
-sees "Подключение к серверу"
+sees "Подключение к базе"
 echo "Приложение работает"
