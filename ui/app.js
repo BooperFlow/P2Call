@@ -564,7 +564,11 @@ let big = null;
 let hidden = false;
 
 function stopTiles() {
-  tiles.forEach((tile) => tile.stop());
+  tiles.forEach((tile) => {
+    tile.stop();
+    // Забытая на странице плитка осталась бы там навсегда, рядом с новой такой же.
+    tile.element.remove();
+  });
   tiles.clear();
 }
 

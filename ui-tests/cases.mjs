@@ -200,6 +200,35 @@ export default {
     await page.until("!document.querySelector('.stage').hidden");
   },
 
+  "плитки не размножаются, сколько ни уходи и ни возвращайся": async (page, assert) => {
+    const tags = () => page.run("[...document.querySelectorAll('.tiles > *')].map((tile) => tile.querySelector('.tag').innerText.trim())");
+    await page.open("?os=windows");
+    const talk = "mock.callWith({ user: mock.anna, server: null, channel: null, title: 'Анна', people: [mock.inCall(mock.anna)] })";
+    await page.click(".item", "Анна");
+    for (let round = 0; round < 3; round++) {
+      await page.run(`void mock.change({ call: ${talk} })`);
+      await page.until("!document.querySelector('.stage').hidden");
+      for (let step = 0; step < 3; step++) {
+        await page.click(".item", "Борис");
+        await page.until("document.querySelector('.stage').hidden");
+        await page.click(".item", "Анна");
+        await page.until("!document.querySelector('.stage').hidden");
+        assert.deepEqual(await tags(), ["Вы", "Анна"]);
+      }
+      // Свой стрим и чужой включаются и выключаются.
+      await page.run("void mock.changeCall({ stream: true, people: [mock.inCall(mock.anna, { live: true, watching: true, stream: 'v1' })] })");
+      await page.until("document.querySelectorAll('.tile').length === 4");
+      assert.deepEqual(await tags(), ["Вы", "Ваш стрим", "Анна", "Стрим: Анна"]);
+      await page.click(".item", "Борис");
+      await page.until("document.querySelector('.stage').hidden");
+      await page.click(".item", "Анна");
+      await page.until("!document.querySelector('.stage').hidden && !!document.querySelector('.tile canvas.live')");
+      assert.deepEqual(await tags(), ["Вы", "Ваш стрим", "Анна", "Стрим: Анна"]);
+      await page.run("void mock.change({ call: null })");
+      await page.until("document.querySelector('.stage').hidden");
+    }
+  },
+
   "входящий звонок: ответить и отклонить": async (page, assert) => {
     await page.open();
     await page.run("void window.mock.change({ incoming: { ...mock.anna, base: mock.base } })");
