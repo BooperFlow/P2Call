@@ -1,0 +1,6 @@
+{
+  "name": "p2call-schema-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@electric-sql/pglite": "0.3.16" }
+}

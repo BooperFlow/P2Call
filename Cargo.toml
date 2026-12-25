@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-3.0-only"
+repository = "https://github.com/BooperFlow/P2Call"
+
+[workspace.dependencies]
+p2c-shared = { path = "crates/shared" }
+p2c-audio = { path = "crates/audio" }
+p2c-calls = { path = "crates/calls" }
+p2c-core = { path = "crates/core" }
+p2c-crypto = { path = "crates/crypto" }
+p2c-net = { path = "crates/net" }
+anyhow = "1"
+base64 = "0.22"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Обработка звука в реальном времени без оптимизаций не успевает даже в dev-сборке.
+[profile.dev.package]
+p2c-audio.opt-level = 2
+sonora.opt-level = 3
+nnnoiseless.opt-level = 3
+rustfft.opt-level = 3
+realfft.opt-level = 3
+tract-core.opt-level = 3
+tract-data.opt-level = 3
+tract-linalg.opt-level = 3
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Размер важен везде, кроме обработки голоса: ей нужны все оптимизации.
+[profile.release.package]
+p2c-audio.opt-level = 3
+sonora.opt-level = 3
+nnnoiseless.opt-level = 3
+rustfft.opt-level = 3
+realfft.opt-level = 3
+tract-core.opt-level = 3
+tract-data.opt-level = 3
+tract-linalg.opt-level = 3

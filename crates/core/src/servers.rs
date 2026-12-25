@@ -1,0 +1,191 @@
+//! Серверы: каналы, участники и кто где сидит.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+
+use crate::core::{Core, Online, channel};
+use crate::model::*;
+use crate::store::Account;
+
+fn check_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        bail!("Название — от 1 до 60 символов");
+    }
+    Ok(name)
+}
+
+impl Core {
+    pub(crate) async fn refresh_servers(self: &Arc<Self>, online: &Arc<Online>) {
+        let servers: Vec<Server> = match online.client.call("my_servers", json!({})).await {
+            Ok(servers) => servers,
+            Err(error) => {
+                tracing::info!("серверы: {}", p2c_net::explain(&error));
+                return;
+            }
+        };
+        let old: BTreeSet<String> = {
+            let here = online.here.lock();
+            here.keys().cloned().collect()
+        };
+        let new: BTreeSet<String> = servers.iter().map(|server| server.id.clone()).collect();
+        for gone in old.difference(&new) {
+            online.realtime.leave(format!("server:{gone}"));
+            online.here.lock().remove(gone);
+        }
+        let saved = self.change_account(online, |account| {
+            for member in servers.iter().flat_map(|server| &server.members) {
+                if let Some(person) = account.people.get_mut(&member.id) {
+                    person.name.clone_from(&member.name);
+                }
+            }
+            account.servers = servers;
+        });
+        if let Err(error) = saved {
+            tracing::warn!("серверы: {error:#}");
+        }
+        if let Some(device) = online.device() {
+            for fresh in new.difference(&old) {
+                online.here.lock().insert(fresh.clone(), Here::new());
+                online.realtime.join(format!("server:{fresh}"), Some(device.clone()));
+                self.tell_place(online, fresh);
+            }
+        }
+        self.voice.places_changed();
+    }
+
+    /// Отмечается на сервере: на связи и в каком голосовом канале.
+    pub(crate) fn tell_place(&self, online: &Online, server: &str) {
+        let place = self.voice.whereabouts(server);
+        let state = serde_json::to_value(place).unwrap_or_default();
+        online.realtime.track(format!("server:{server}"), state);
+    }
+
+    pub(crate) fn tell_places(&self) {
+        let Ok(online) = self.online() else { return };
+        let servers: Vec<String> = online.here.lock().keys().cloned().collect();
+        servers.iter().for_each(|server| self.tell_place(&online, server));
+    }
+
+    /// Узнаёт ключи тех, кто сидит в голосовых каналах: с ними, возможно, предстоит говорить.
+    pub(crate) async fn get_acquainted(&self, online: &Online, server: &str, here: &Here) {
+        let unknown = self.account(online, |account| {
+            let known = |device: &String| account.people.values().any(|p| p.devices.contains_key(device));
+            let stranger = here.keys().any(|device| !known(device));
+            let members = account.servers.iter().find(|s| s.id == server).map(|s| &s.members);
+            let members = members.into_iter().flatten().map(|member| member.id.clone());
+            if stranger { members.collect::<Vec<_>>() } else { Vec::new() }
+        });
+        if let Err(error) = self.learn(online, &unknown, false).await {
+            tracing::info!("ключи участников: {}", p2c_net::explain(&error));
+        }
+    }
+
+    pub(crate) fn server_view(
+        &self,
+        online: &Online,
+        account: &Account,
+        server: &Server,
+        here: Option<&Here>,
+    ) -> ServerView {
+        let own = online.device();
+        // Устройство говорит о себе само, а чьё оно, решают известные ключи.
+        let owner = |device: &str| {
+            let known = server.members.iter().find(|member| {
+                account.people.get(&member.id).is_some_and(|p| p.devices.contains_key(device))
+            });
+            let me = Some(device) == own.as_deref();
+            if me { Some(online.user.clone()) } else { known.map(|member| member.id.clone()) }
+        };
+        let here: Vec<_> = here
+            .into_iter()
+            .flatten()
+            .filter_map(|(device, place)| Some((device, owner(device)?, place)))
+            .collect();
+        let mut present: Vec<String> = here.iter().map(|(_, user, _)| user.clone()).collect();
+        present.sort();
+        present.dedup();
+        let channels = server.channels.iter().map(|known| ChannelView {
+            channel: known.clone(),
+            unread: account.chats.get(&channel(&known.id)).map_or(0, |chat| chat.unread),
+            people: here
+                .iter()
+                .filter(|(_, _, place)| place.channel.as_ref() == Some(&known.id))
+                .map(|(device, user, place)| Speaker {
+                    device: (*device).clone(),
+                    user: user.clone(),
+                    live: place.live,
+                })
+                .collect(),
+        });
+        ServerView {
+            id: server.id.clone(),
+            name: server.name.clone(),
+            mine: server.owner == online.user,
+            owner: server.owner.clone(),
+            invite: server.invite.clone(),
+            channels: channels.collect(),
+            members: server.members.clone(),
+            here: present,
+        }
+    }
+
+    // ---------------------------------------------------------------- действия
+
+    /// Зовёт функцию базы и сразу показывает, что изменилось.
+    async fn act<T: serde::de::DeserializeOwned>(
+        self: &Arc<Self>,
+        function: &str,
+        arguments: Value,
+    ) -> Result<T> {
+        let online = self.online()?;
+        let answer = online.client.call(function, arguments).await?;
+        self.refresh_servers(&online).await;
+        Ok(answer)
+    }
+
+    pub async fn create_server(self: &Arc<Self>, name: &str) -> Result<String> {
+        self.act("create_server", json!({ "p_name": check_name(name)? })).await
+    }
+
+    pub async fn join_server(self: &Arc<Self>, invite: &str) -> Result<String> {
+        self.act("join_server", json!({ "p_invite": invite.trim() })).await
+    }
+
+    pub async fn leave_server(self: &Arc<Self>, server: &str) -> Result<()> {
+        self.act("leave_server", json!({ "p_server": server })).await
+    }
+
+    pub async fn delete_server(self: &Arc<Self>, server: &str) -> Result<()> {
+        self.act("delete_server", json!({ "p_server": server })).await
+    }
+
+    pub async fn rename_server(self: &Arc<Self>, server: &str, name: &str) -> Result<()> {
+        self.act("rename_server", json!({ "p_server": server, "p_name": check_name(name)? })).await
+    }
+
+    pub async fn renew_invite(self: &Arc<Self>, server: &str) -> Result<String> {
+        self.act("renew_invite", json!({ "p_server": server })).await
+    }
+
+    pub async fn kick(self: &Arc<Self>, server: &str, user: &str) -> Result<()> {
+        self.act("kick_member", json!({ "p_server": server, "p_user": user })).await
+    }
+
+    pub async fn create_channel(
+        self: &Arc<Self>,
+        server: &str,
+        name: &str,
+        kind: ChannelKind,
+    ) -> Result<String> {
+        let arguments = json!({ "p_server": server, "p_name": check_name(name)?, "p_kind": kind });
+        self.act("create_channel", arguments).await
+    }
+
+    pub async fn delete_channel(self: &Arc<Self>, channel: &str) -> Result<()> {
+        self.act("delete_channel", json!({ "p_channel": channel })).await
+    }
+}

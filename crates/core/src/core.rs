@@ -1,0 +1,414 @@
+//! Состояние приложения и связь с сервером.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use p2c_crypto::Identity;
+use p2c_net::{Client, News, Realtime};
+use parking_lot::{Mutex, RwLock};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
+
+use crate::history::History;
+use crate::keys::Guard;
+use crate::model::*;
+use crate::post::Post;
+use crate::store::{Account, Settings, Store};
+use crate::voice::Voice;
+
+pub struct Options {
+    /// Папка с данными приложения.
+    pub dir: PathBuf,
+    /// Кому доверить ключ хранилища.
+    pub guard: Guard,
+}
+
+type Emit = Box<dyn Fn(Event) + Send + Sync>;
+
+pub struct Core {
+    options: Options,
+    emit: Emit,
+    vault: OnceLock<Vault>,
+    problem: Mutex<Option<String>>,
+    session: RwLock<Option<Arc<Online>>>,
+    pub(crate) voice: Arc<Voice>,
+    /// Открытый на экране разговор: новое в нём сразу прочитано.
+    viewing: Mutex<Option<String>>,
+    dirty: Arc<Notify>,
+}
+
+pub(crate) struct Vault {
+    pub store: Arc<Store>,
+    pub history: Mutex<History>,
+}
+
+/// Всё, что живёт от входа в аккаунт до выхода.
+pub(crate) struct Online {
+    pub client: Arc<Client>,
+    pub realtime: Realtime,
+    pub user: String,
+    /// Под этим именем аккаунт лежит в хранилище.
+    pub account: String,
+    pub identity: Identity,
+    device: RwLock<Option<String>>,
+    connected: Mutex<bool>,
+    /// Когда спрашивали ключи каждого человека.
+    pub met: Mutex<HashMap<String, Instant>>,
+    /// Кто на связи на каждом сервере.
+    pub here: Mutex<BTreeMap<String, Here>>,
+    pub posts: Mutex<HashMap<String, mpsc::UnboundedSender<Post>>>,
+    /// Что сервер прислал, пока шёл разбор прошлого.
+    news: Mutex<Option<mpsc::UnboundedReceiver<News>>>,
+    work: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Online {
+    /// Пусто, пока сервер не узнал это устройство.
+    pub fn device(&self) -> Option<String> {
+        self.device.read().clone()
+    }
+}
+
+impl Drop for Online {
+    fn drop(&mut self) {
+        if let Some(work) = self.work.get_mut().take() {
+            work.abort();
+        }
+    }
+}
+
+pub(crate) fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
+}
+
+impl Core {
+    /// Звать из рантайма tokio.
+    pub fn new(options: Options, emit: Emit) -> Result<Arc<Self>> {
+        let core = Arc::new_cyclic(|weak| Self {
+            options,
+            emit,
+            vault: OnceLock::new(),
+            problem: Mutex::default(),
+            session: RwLock::default(),
+            voice: Voice::new(weak.clone()),
+            viewing: Mutex::default(),
+            dirty: Arc::default(),
+        });
+        core.voice.start()?;
+        core.unlock();
+
+        let (weak, dirty) = (Arc::downgrade(&core), core.dirty.clone());
+        tokio::spawn(async move {
+            loop {
+                dirty.notified().await;
+                // Перемены часто идут пачками, а рисовать их хватит и раз.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let Some(core) = weak.upgrade() else { return };
+                core.emit(Event::State(Box::new(core.state())));
+            }
+        });
+        Ok(core)
+    }
+
+    /// Открывает хранилище и продолжает с того места, где остановились.
+    pub fn unlock(self: &Arc<Self>) {
+        if self.vault.get().is_none() {
+            let opened = Store::open(&self.options.dir, self.options.guard).and_then(|store| {
+                let history = History::new(self.options.dir.join("history"), store.sealer())?;
+                Ok(Vault { store: Arc::new(store), history: Mutex::new(history) })
+            });
+            match opened {
+                Ok(vault) => {
+                    self.voice.audio.apply(&vault.store.read(|saved| saved.settings.audio.clone()));
+                    let _ = self.vault.set(vault);
+                    *self.problem.lock() = None;
+                }
+                Err(error) => *self.problem.lock() = Some(format!("{error:#}")),
+            }
+        }
+        if self.vault.get().is_some()
+            && self.session.read().is_none()
+            && let Err(error) = self.resume()
+        {
+            self.notice(true, p2c_net::explain(&error));
+        }
+        self.touch();
+    }
+
+    pub(crate) fn vault(&self) -> Result<&Vault> {
+        self.vault.get().context("Хранилище ещё не открыто")
+    }
+
+    pub(crate) fn online(&self) -> Result<Arc<Online>> {
+        self.session.read().clone().context("Вы не вошли в аккаунт")
+    }
+
+    pub(crate) fn emit(&self, event: Event) {
+        (self.emit)(event);
+    }
+
+    pub(crate) fn notice(&self, error: bool, text: impl Into<String>) {
+        self.emit(Event::Notice { error, text: text.into() });
+    }
+
+    /// Состояние изменилось: интерфейс узнает об этом чуть позже, вместе с другими переменами.
+    pub(crate) fn touch(&self) {
+        self.dirty.notify_one();
+    }
+
+    pub(crate) fn account<T>(&self, online: &Online, look: impl FnOnce(&Account) -> T) -> T {
+        let empty = Account::default();
+        match self.vault.get() {
+            Some(vault) => {
+                vault.store.read(|saved| look(saved.accounts.get(&online.account).unwrap_or(&empty)))
+            }
+            None => look(&empty),
+        }
+    }
+
+    pub(crate) fn change_account<T>(
+        &self,
+        online: &Online,
+        edit: impl FnOnce(&mut Account) -> T,
+    ) -> Result<T> {
+        let result = self.vault()?.store.change(|saved| {
+            edit(saved.accounts.entry(online.account.clone()).or_default())
+        });
+        self.touch();
+        Ok(result)
+    }
+
+    // ---------------------------------------------------------------- связь
+
+    /// Заводит сеанс: дальше он сам держит связь и разбирает новости.
+    pub(crate) fn go_online(self: &Arc<Self>, client: Arc<Client>, user: String) -> Result<()> {
+        let account = format!("{}/{user}", client.server().host());
+        let (identity, device) = self.vault()?.store.change(|saved| {
+            let account = saved.accounts.entry(account.clone()).or_default();
+            account.identity().map(|identity| (identity, account.device.clone()))
+        })?;
+        let (to_news, news) = mpsc::unbounded_channel();
+        let online = Arc::new(Online {
+            realtime: Realtime::start(client.clone(), to_news),
+            client,
+            user,
+            account,
+            identity,
+            device: RwLock::new(device),
+            connected: Mutex::default(),
+            met: Mutex::default(),
+            here: Mutex::default(),
+            posts: Mutex::default(),
+            news: Mutex::new(Some(news)),
+            work: Mutex::default(),
+        });
+        *self.session.write() = Some(online.clone());
+        let (core, session) = (Arc::downgrade(self), Arc::downgrade(&online));
+        let news = online.news.lock().take().context("сеанс уже запущен")?;
+        let work = tokio::spawn(async move {
+            let mut news = news;
+            {
+                let mut pause = Duration::from_secs(1);
+                loop {
+                    let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
+                        return;
+                    };
+                    match core.introduce(&online).await {
+                        Ok(()) => break,
+                        Err(error) => tracing::info!("устройство: {}", p2c_net::explain(&error)),
+                    }
+                    drop((core, online));
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(Duration::from_secs(30));
+                }
+            }
+            while let Some(news) = news.recv().await {
+                let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
+                    return;
+                };
+                core.on_news(&online, news).await;
+            }
+        });
+        *online.work.lock() = Some(work);
+        self.touch();
+        Ok(())
+    }
+
+    pub(crate) fn go_offline(&self) {
+        self.voice.reset();
+        *self.session.write() = None;
+        *self.viewing.lock() = None;
+        self.touch();
+    }
+
+    /// Сообщает серверу ключ этого устройства.
+    async fn introduce(&self, online: &Online) -> Result<()> {
+        let key = online.identity.public.to_text();
+        let device = match online.client.call("register_device", json!({ "p_key": key })).await {
+            Ok(device) => device,
+            // Перезапусков было слишком много, но устройство сервер уже знает.
+            Err(_) if online.device().is_some() => String::new(),
+            Err(error) => return Err(error),
+        };
+        if !device.is_empty() {
+            // Если устройство отвязывали, номер у него теперь новый.
+            *online.device.write() = Some(device.clone());
+            self.change_account(online, |account| account.device = Some(device))?;
+        }
+        online.realtime.join(format!("user:{}", online.user), None);
+        Ok(())
+    }
+
+    async fn on_news(self: &Arc<Self>, online: &Arc<Online>, news: News) {
+        match news {
+            News::Ready { topic } if topic.starts_with("user:") => {
+                *online.connected.lock() = true;
+                self.touch();
+                self.catch_up(online).await;
+            }
+            News::Ready { topic } => {
+                if let Some(server) = topic.strip_prefix("server:") {
+                    self.tell_place(online, server);
+                }
+            }
+            News::Lost => {
+                *online.connected.lock() = false;
+                self.touch();
+            }
+            News::Event { topic, event, payload } => match event.as_str() {
+                "mail" if topic.starts_with("user:") => match serde_json::from_value(payload) {
+                    Ok(letter) => drop(self.receive(online, vec![letter]).await),
+                    Err(error) => tracing::warn!("непонятное письмо: {error}"),
+                },
+                "signal" if topic.starts_with("user:") => self.on_signal(online, payload).await,
+                "servers" | "changed" => self.refresh_servers(online).await,
+                _ => {}
+            },
+            News::Presence { topic, people } => {
+                let Some(server) = topic.strip_prefix("server:") else { return };
+                let here = people.into_iter().map(|(device, state)| {
+                    (device, serde_json::from_value(state).unwrap_or_default())
+                });
+                let here: Here = here.collect();
+                self.get_acquainted(online, server, &here).await;
+                online.here.lock().insert(server.to_owned(), here);
+                self.voice.places_changed();
+                self.touch();
+            }
+        }
+    }
+
+    /// Забирает всё, что случилось без нас.
+    async fn catch_up(self: &Arc<Self>, online: &Arc<Online>) {
+        self.refresh_servers(online).await;
+        self.fetch_mail(online).await;
+        match online.client.call::<Vec<Value>>("ice_servers", json!({})).await {
+            Ok(servers) => self.voice.set_servers(servers),
+            Err(error) => tracing::info!("STUN-серверы: {}", p2c_net::explain(&error)),
+        }
+    }
+
+    /// Сменилась сеть: восстановить связь сразу.
+    pub fn network_changed(&self) {
+        if let Ok(online) = self.online() {
+            online.realtime.reconnect();
+        }
+    }
+
+    // ---------------------------------------------------------------- что видит интерфейс
+
+    pub fn state(&self) -> State {
+        let Some(vault) = self.vault.get() else {
+            return State { problem: self.problem.lock().clone(), ..State::default() };
+        };
+        let (server, guard) = (vault.store.read(|saved| saved.server.clone()), vault.store.guard);
+        let host = server.and_then(|code| Some(p2c_net::Connection::parse(&code).ok()?.host().to_owned()));
+        let base = State { guard: Some(guard), host, ..State::default() };
+        let Some(online) = self.session.read().clone() else {
+            let stage = if base.host.is_some() { Stage::Login } else { Stage::Connect };
+            return State { stage, ..base };
+        };
+        let here = online.here.lock().clone();
+        let (me, chats, servers) = self.account(&online, |account| {
+            let mut chats: Vec<ChatView> = account
+                .people
+                .iter()
+                .filter(|(_, person)| person.contact)
+                .map(|(id, person)| {
+                    let chat = account.chats.get(&dm(id)).cloned().unwrap_or_default();
+                    ChatView {
+                        person: Profile {
+                            id: id.clone(),
+                            username: person.username.clone(),
+                            name: person.name.clone(),
+                        },
+                        blocked: person.blocked,
+                        trust: person.trust,
+                        unread: chat.unread,
+                        last: chat.last,
+                    }
+                })
+                .collect();
+            chats.sort_by_key(|chat| (std::cmp::Reverse(chat.last), chat.person.name.clone()));
+            let servers = account.servers.iter().map(|server| {
+                self.server_view(&online, account, server, here.get(&server.id))
+            });
+            (account.me.clone().unwrap_or_default(), chats, servers.collect())
+        });
+        let (call, incoming) = self.voice.view();
+        State {
+            stage: Stage::Main,
+            online: *online.connected.lock(),
+            me,
+            chats,
+            servers,
+            call,
+            incoming,
+            ..base
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.vault.get().map(|v| v.store.read(|s| s.settings.clone())).unwrap_or_default()
+    }
+
+    pub fn set_settings(&self, settings: Settings) -> Result<()> {
+        self.voice.audio.apply(&settings.audio);
+        self.vault()?.store.change(|saved| saved.settings = settings);
+        self.voice.volumes_changed();
+        Ok(())
+    }
+
+    /// Какой разговор сейчас перед глазами; `None` — окно свёрнуто или закрыто.
+    pub fn view(&self, chat: Option<String>) -> Result<()> {
+        *self.viewing.lock() = chat.clone();
+        if let (Some(chat), Ok(online)) = (chat, self.online())
+            && self.account(&online, |a| a.chats.get(&chat).is_some_and(|chat| chat.unread > 0))
+        {
+            self.change_account(&online, |a| a.chats.entry(chat).or_default().unread = 0)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_viewing(&self, chat: &str) -> bool {
+        self.viewing.lock().as_deref() == Some(chat)
+    }
+
+    pub fn voice(&self) -> &Arc<Voice> {
+        &self.voice
+    }
+}
+
+/// Имя личного разговора.
+pub(crate) fn dm(user: &str) -> String {
+    format!("dm:{user}")
+}
+
+/// Имя разговора в текстовом канале.
+pub(crate) fn channel(id: &str) -> String {
+    format!("ch:{id}")
+}

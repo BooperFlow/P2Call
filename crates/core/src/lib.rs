@@ -1,0 +1,33 @@
+//! Вся логика P2Call без окна: вход, ключи, переписка, серверы и разговоры.
+//!
+//! Окно, трей и уведомления живут в `src-tauri` и общаются с этим крейтом через [`Core`] и
+//! события [`Event`].
+
+mod account;
+mod chat;
+mod core;
+mod files;
+mod history;
+mod keys;
+mod model;
+mod post;
+mod servers;
+mod store;
+mod video;
+mod voice;
+
+pub use crate::core::{Core, Options};
+pub use history::{Body, Message, Page};
+pub use keys::Guard;
+pub use model::*;
+pub use p2c_audio::list_devices;
+pub use p2c_calls as calls;
+pub use p2c_net::explain;
+pub use p2c_shared as shared;
+pub use store::{Settings, Trust};
+pub use voice::StreamRequest;
+
+/// Код подключения из адреса проекта Supabase и его публичного ключа.
+pub fn connection_code(url: &str, key: &str) -> anyhow::Result<String> {
+    Ok(p2c_net::Connection::new(url, key)?.code())
+}

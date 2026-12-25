@@ -1,0 +1,1221 @@
+//! Задача, которая ведёт разговор: кого звать, кому отвечать, что делать при обрыве.
+//!
+//! Соединение начинает устройство с меньшим номером, второе вступает, только если первое
+//! промолчало. Поэтому двойных соединений не бывает, а потерянное восстанавливается само.
+
+use p2c_calls::{ConnectionState, SCREEN_FRAMES, Tracks, Video};
+use p2c_crypto::{Binding, CallKey, decode};
+use serde::Serialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::*;
+use crate::core::{Online, dm, now};
+use crate::history::{Body, Message};
+use crate::post::Post;
+
+/// Сколько звонить, пока не ответят, и как часто повторять вызов: телефон мог только проснуться.
+const RINGING: Duration = Duration::from_secs(45);
+const REPEAT: Duration = Duration::from_secs(4);
+/// Вызов, о котором давно не слышно, считается отменённым.
+const SILENT: Duration = Duration::from_secs(13);
+const ANSWER: Duration = Duration::from_secs(8);
+const OPENING: Duration = Duration::from_secs(20);
+const LOST: Duration = Duration::from_secs(10);
+/// После стольких секунд тишины личный звонок окончен.
+const GIVE_UP: Duration = Duration::from_secs(45);
+/// На сколько уступаем первенство устройству с меньшим номером.
+const YIELD: Duration = Duration::from_secs(3);
+/// Предложение старше этого — повтор чужой записи.
+const STALE: i64 = 15 * 60 * 1000;
+
+pub(super) struct Room {
+    pub voice: Weak<Voice>,
+    calls: Arc<CallEngine>,
+    pub talk: Option<Talk>,
+    pub incoming: Option<Incoming>,
+    pub links: BTreeMap<LinkId, Link>,
+    next: LinkId,
+    /// Виденные предложения: повторно на них не отвечают.
+    seen: VecDeque<String>,
+    seen_set: HashSet<String>,
+    pub muted: bool,
+    pub deafened: bool,
+    muted_before: bool,
+    pub camera: Option<String>,
+    pub stream: Option<StreamRequest>,
+    /// Захват запускается: система ещё может спрашивать разрешение.
+    starting: HashMap<Capture, StreamRequest>,
+    #[cfg(target_os = "android")]
+    pub phone: watch::Sender<Option<String>>,
+}
+
+pub(super) struct Talk {
+    pub place: Place,
+    pub peers: BTreeMap<String, Peer>,
+    /// Когда начался разговор, для часов на экране.
+    pub since: Option<i64>,
+    started: Instant,
+    /// Когда в последний раз был слышен хоть кто-то.
+    heard: Instant,
+}
+
+pub(super) enum Place {
+    Dm { user: String, call: String, mine: bool, answered: bool },
+    Channel { server: String, channel: String },
+}
+
+pub(super) struct Peer {
+    pub user: String,
+    key: PublicKey,
+    pub fails: u32,
+    retry: Instant,
+    pub live: bool,
+    /// Что о стриме говорит список присутствующих: он отстаёт от прямых сигналов.
+    told_live: bool,
+    /// Хотим ли смотреть стрим.
+    pub watch: bool,
+    watch_retry: Instant,
+}
+
+pub(super) struct Link {
+    /// Имя соединения в сигналах.
+    name: String,
+    pub device: String,
+    pub kind: Kind,
+    pub stage: Stage,
+    since: Instant,
+    pub muted: bool,
+    pub video: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Voice,
+    /// Показываем свой стрим.
+    Show,
+    /// Смотрим чужой.
+    Watch,
+}
+
+pub(super) enum Stage {
+    Offered { offer: Box<Offer>, body: Value, sent: Instant },
+    Opening,
+    Up,
+    Lost(Instant),
+}
+
+pub(super) struct Incoming {
+    pub user: String,
+    device: String,
+    key: PublicKey,
+    link: String,
+    call: String,
+    received: Box<Received>,
+    heard: Instant,
+}
+
+/// Запечатанная часть предложения: к какому разговору оно относится.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    at: i64,
+    room: String,
+    kind: NoteKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NoteKind {
+    Voice,
+    Watch,
+}
+
+/// Почему соединение закрыли.
+mod why {
+    pub const LEAVE: &str = "leave";
+    pub const DECLINE: &str = "decline";
+    pub const BUSY: &str = "busy";
+    pub const ELSEWHERE: &str = "elsewhere";
+    pub const RETRY: &str = "retry";
+    pub const STOP: &str = "stop";
+}
+
+pub(super) async fn run(
+    voice: Weak<Voice>,
+    calls: Arc<CallEngine>,
+    mut orders: mpsc::UnboundedReceiver<Order>,
+) {
+    let mut room = Room {
+        voice,
+        calls,
+        talk: None,
+        incoming: None,
+        links: BTreeMap::new(),
+        next: 1,
+        seen: VecDeque::new(),
+        seen_set: HashSet::new(),
+        muted: false,
+        deafened: false,
+        muted_before: false,
+        camera: None,
+        stream: None,
+        starting: HashMap::new(),
+        #[cfg(target_os = "android")]
+        phone: mirror_to_phone(),
+    };
+    while let Some(order) = orders.recv().await {
+        let (order, done) = match order {
+            Order::Asked(order, done) => (*order, Some(done)),
+            order => (order, None),
+        };
+        let result = room.handle(order).await;
+        room.publish();
+        match done {
+            Some(done) => drop(done.send(result)),
+            None => {
+                if let Err(error) = result {
+                    tracing::warn!("разговор: {error:#}");
+                }
+            }
+        }
+        if room.voice.strong_count() == 0 {
+            return;
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn mirror_to_phone() -> watch::Sender<Option<String>> {
+    let (phone, mut states) = watch::channel(None);
+    tokio::spawn(async move {
+        while states.changed().await.is_ok() {
+            let state = states.borrow_and_update().clone();
+            if let Err(error) = p2c_calls::platform::set_call_state(state).await {
+                tracing::warn!("служба разговора: {error:#}");
+            }
+        }
+    });
+    phone
+}
+
+impl Peer {
+    fn new(user: String, key: PublicKey) -> Self {
+        let now = Instant::now();
+        Self {
+            user,
+            key,
+            fails: 0,
+            retry: now,
+            live: false,
+            told_live: false,
+            watch: false,
+            watch_retry: now,
+        }
+    }
+
+    fn failed(&mut self) {
+        self.retry = Instant::now() + Duration::from_secs(1 << self.fails.min(4));
+        self.fails += 1;
+    }
+}
+
+impl Room {
+    fn context(&self) -> Result<(Arc<Voice>, Arc<Core>, Arc<Online>)> {
+        let voice = self.voice.upgrade().context("приложение закрывается")?;
+        let core = voice.core.upgrade().context("приложение закрывается")?;
+        let online = core.online()?;
+        Ok((voice, core, online))
+    }
+
+    fn notice(&self, error: bool, text: &str) {
+        if let Some(core) = self.voice.upgrade().and_then(|voice| voice.core.upgrade()) {
+            core.notice(error, text);
+        }
+    }
+
+    async fn handle(&mut self, order: Order) -> Result<()> {
+        match order {
+            Order::Asked(..) => Ok(()),
+            Order::Call(user) => self.call(user).await,
+            Order::Accept => self.accept().await,
+            Order::Decline => {
+                if let Some(incoming) = self.incoming.take() {
+                    self.bye(&incoming.device, &incoming.link, why::DECLINE);
+                    self.remember_call(&incoming.user, false, None)?;
+                }
+                Ok(())
+            }
+            Order::Join { server, channel } => self.join(server, channel).await,
+            Order::Leave => {
+                self.leave(None).await;
+                Ok(())
+            }
+            Order::Mute(muted) => {
+                if !muted && self.deafened {
+                    self.deafen(false)?;
+                }
+                self.set_muted(muted).await
+            }
+            Order::Deafen(deafened) => {
+                self.deafen(deafened)?;
+                let muted = if deafened {
+                    self.muted_before = std::mem::replace(&mut self.muted, true);
+                    true
+                } else {
+                    self.muted_before
+                };
+                self.set_muted(muted).await
+            }
+            Order::Camera(device) => self.set_camera(device).await,
+            Order::Stream(Some(request)) => self.start_stream(request),
+            Order::Stream(None) => {
+                self.stop_stream().await;
+                Ok(())
+            }
+            Order::Watch { device, on } => self.watch(&device, on).await,
+            Order::Captured(capture, result) => self.captured(capture, result).await,
+            Order::Signal { user, device, key, body } => {
+                self.on_signal(user, device, key, body).await
+            }
+            Order::Engine(event) => self.on_engine(event).await,
+            Order::Places => self.sync_places().await,
+            Order::Volumes => {
+                let links: Vec<LinkId> = self.links.keys().copied().collect();
+                links.into_iter().for_each(|link| self.set_volume(link));
+                Ok(())
+            }
+            Order::Tick => self.tick().await,
+            Order::Reset => {
+                self.incoming = None;
+                self.leave(None).await;
+                Ok(())
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- начало и конец
+
+    async fn call(&mut self, user: String) -> Result<()> {
+        let (_, core, online) = self.context()?;
+        if self.incoming.as_ref().is_some_and(|incoming| incoming.user == user) {
+            return self.accept().await;
+        }
+        if let Some(Talk { place: Place::Dm { user: current, .. }, .. }) = &self.talk
+            && *current == user
+        {
+            bail!("Вы уже говорите с этим человеком");
+        }
+        let keys = core.trusted(&online, &user)?;
+        if keys.is_empty() {
+            bail!("У этого человека не осталось ни одного устройства");
+        }
+        if self.person_blocked(&core, &online, &user) {
+            bail!("Вы заблокировали этого человека");
+        }
+        self.leave(None).await;
+        let call = Uuid::new_v4().to_string();
+        self.begin(Place::Dm { user, call, mine: true, answered: false }, None);
+        for (device, key) in keys {
+            self.offer(&device, &key, Kind::Voice)?;
+        }
+        Ok(())
+    }
+
+    fn person_blocked(&self, core: &Core, online: &Online, user: &str) -> bool {
+        core.person(online, user).is_some_and(|person| person.blocked)
+    }
+
+    fn begin(&mut self, place: Place, since: Option<i64>) {
+        let now = Instant::now();
+        self.talk = Some(Talk { place, peers: BTreeMap::new(), since, started: now, heard: now });
+    }
+
+    async fn accept(&mut self) -> Result<()> {
+        let incoming = self.incoming.take().context("Звонок уже закончился")?;
+        self.leave(None).await;
+        let Incoming { user, device, key, link, call, received, .. } = incoming;
+        self.begin(Place::Dm { user: user.clone(), call, mine: false, answered: true }, None);
+        self.add_peer(&device, Peer::new(user, key));
+        self.audio(true);
+        self.answer(&device, link, Kind::Voice, *received).await
+    }
+
+    async fn join(&mut self, server: String, channel: String) -> Result<()> {
+        let (_, core, online) = self.context()?;
+        let here = matches!(&self.talk, Some(Talk { place: Place::Channel { channel: known, .. }, .. })
+            if *known == channel);
+        if here {
+            return Ok(());
+        }
+        let exists = core.account(&online, |account| {
+            let known = account.servers.iter().find(|known| known.id == server);
+            known.is_some_and(|known| {
+                known.channels.iter().any(|c| c.id == channel && c.kind == ChannelKind::Voice)
+            })
+        });
+        if !exists {
+            bail!("Этого канала больше нет");
+        }
+        self.leave(None).await;
+        self.begin(Place::Channel { server, channel }, Some(now()));
+        self.audio(true);
+        self.sync_places().await
+    }
+
+    /// Заканчивает разговор. `text` — что сказать человеку, если закончил его не он сам.
+    async fn leave(&mut self, text: Option<&str>) {
+        self.stop_stream().await;
+        let _ = self.set_camera(None).await;
+        for id in self.links.keys().copied().collect::<Vec<_>>() {
+            self.close(id, Some(why::LEAVE)).await;
+        }
+        let Some(talk) = self.talk.take() else { return };
+        self.audio(false);
+        if let Some(voice) = self.voice.upgrade() {
+            voice.video.clear();
+        }
+        if let Place::Dm { user, mine, answered, .. } = talk.place {
+            let seconds = talk.since.map(|since| ((now() - since) / 1000).max(0) as u32);
+            if let Err(error) = self.remember_call(&user, mine, seconds) {
+                tracing::warn!("звонок не записан: {error:#}");
+            }
+            if mine && !answered {
+                self.tell_missed(user);
+            }
+        }
+        if let Some(text) = text {
+            self.notice(false, text);
+        }
+    }
+
+    fn remember_call(&self, user: &str, mine: bool, seconds: Option<u32>) -> Result<()> {
+        let (_, core, online) = self.context()?;
+        let from = if mine { online.user.clone() } else { user.to_owned() };
+        let body = Body::Call { mine, seconds };
+        core.record(&online, &dm(user), Message { id: Uuid::new_v4(), from, at: now(), body }, false)?;
+        Ok(())
+    }
+
+    /// Не дозвонились: человек узнает об этом, когда появится на связи.
+    fn tell_missed(&self, user: String) {
+        let Ok((_, core, online)) = self.context() else { return };
+        tokio::spawn(async move {
+            let sent = core.mail(&online, &dm(&user), Uuid::new_v4(), &Letter::Missed).await;
+            if let Err(error) = sent {
+                tracing::info!("пропущенный звонок: {}", p2c_net::explain(&error));
+            }
+        });
+    }
+
+    fn audio(&self, active: bool) {
+        if let Some(voice) = self.voice.upgrade() {
+            voice.audio.set_in_call(active);
+        }
+    }
+
+    fn add_peer(&mut self, device: &str, peer: Peer) {
+        if let Some(talk) = &mut self.talk {
+            talk.peers.insert(device.to_owned(), peer);
+        }
+    }
+
+    // ---------------------------------------------------------------- соединения
+
+    /// Имя разговора: по нему стороны понимают, что говорят об одном и том же.
+    fn name(&self) -> Option<String> {
+        Some(match &self.talk.as_ref()?.place {
+            Place::Dm { call, .. } => format!("dm:{call}"),
+            Place::Channel { channel, .. } => format!("ch:{channel}"),
+        })
+    }
+
+    fn find(&self, device: &str, kind: Kind) -> Option<LinkId> {
+        let mut links = self.links.iter();
+        links.find(|(_, link)| link.kind == kind && link.device == device).map(|(id, _)| *id)
+    }
+
+    fn named(&self, device: &str, name: &str) -> Option<LinkId> {
+        let mut links = self.links.iter();
+        links.find(|(_, link)| link.name == name && link.device == device).map(|(id, _)| *id)
+    }
+
+    fn add_link(&mut self, name: String, device: &str, kind: Kind, stage: Stage) -> LinkId {
+        let id = self.next;
+        self.next += 1;
+        let device = device.to_owned();
+        let since = Instant::now();
+        self.links.insert(id, Link { name, device, kind, stage, since, muted: false, video: false });
+        id
+    }
+
+    /// Предлагает соединиться.
+    fn offer(&mut self, device: &str, key: &PublicKey, kind: Kind) -> Result<()> {
+        let (_, core, online) = self.context()?;
+        let own = online.device().context("Нет связи с сервером")?;
+        let name = Uuid::new_v4().to_string();
+        let room = self.name().context("разговор уже закончился")?;
+        let kind_note = if kind == Kind::Voice { NoteKind::Voice } else { NoteKind::Watch };
+        let note = serde_json::to_vec(&Note { at: now(), room, kind: kind_note })?;
+        let binding = Binding { id: &name, place: "", from_device: &own, to_device: device };
+        let (offer, sealed) = online.identity.offer(key, binding, &note)?;
+        let body = json!({ "t": "offer", "link": name, "hs": sealed });
+        core.post(device, Post::Other(body.clone()));
+        let stage = Stage::Offered { offer: Box::new(offer), body, sent: Instant::now() };
+        self.add_link(name, device, kind, stage);
+        Ok(())
+    }
+
+    /// Соглашается на предложенное соединение.
+    async fn answer(
+        &mut self,
+        device: &str,
+        name: String,
+        kind: Kind,
+        received: Received,
+    ) -> Result<()> {
+        let (_, core, _) = self.context()?;
+        let (key, sealed) = received.accept()?;
+        let id = self.add_link(name.clone(), device, kind, Stage::Opening);
+        if let Err(error) = self.open(id, &key, false).await {
+            self.fail(id).await;
+            return Err(error);
+        }
+        // Ответ уходит, когда движок уже готов принимать сигналы.
+        core.post(device, Post::Other(json!({ "t": "answer", "link": name, "hs": sealed })));
+        Ok(())
+    }
+
+    fn tracks(&self, kind: Kind) -> Tracks {
+        let video = match kind {
+            Kind::Voice => self.camera.as_ref().map(|_| Video::Frames(CAMERA)),
+            Kind::Show => self.stream.as_ref().map(|request| {
+                let input = screen_input(request);
+                if SCREEN_FRAMES { Video::Frames(input.size) } else { Video::Screen(input) }
+            }),
+            Kind::Watch => None,
+        };
+        Tracks { stereo: kind == Kind::Show, video }
+    }
+
+    async fn open(&self, id: LinkId, key: &CallKey, outgoing: bool) -> Result<()> {
+        let (voice, ..) = self.context()?;
+        let link = self.links.get(&id).context("соединение уже закрыто")?;
+        let servers = voice.servers.read().clone();
+        self.calls.open(id, key, outgoing, &servers, self.tracks(link.kind)).await
+    }
+
+    fn bye(&self, device: &str, link: &str, why: &str) {
+        if let Ok((_, core, _)) = self.context() {
+            core.post(device, Post::Other(json!({ "t": "bye", "link": link, "why": why })));
+        }
+    }
+
+    /// Закрывает соединение; `why` — что сказать другой стороне.
+    async fn close(&mut self, id: LinkId, why: Option<&str>) {
+        let Some(link) = self.links.remove(&id) else { return };
+        if let Some(why) = why {
+            self.bye(&link.device, &link.name, why);
+        }
+        if !matches!(link.stage, Stage::Offered { .. }) {
+            self.calls.close(id).await;
+        }
+        if let Some(voice) = self.voice.upgrade() {
+            voice.audio.mixer().remove(id);
+            voice.video.forget(FrameSource::Remote(id));
+        }
+    }
+
+    /// Соединение не сложилось: закрыть и попробовать ещё раз чуть позже.
+    async fn fail(&mut self, id: LinkId) {
+        let Some(link) = self.links.get(&id) else { return };
+        let (device, kind) = (link.device.clone(), link.kind);
+        self.close(id, Some(why::RETRY)).await;
+        let Some(peer) = self.talk.as_mut().and_then(|talk| talk.peers.get_mut(&device)) else {
+            return;
+        };
+        match kind {
+            Kind::Voice => peer.failed(),
+            Kind::Watch => peer.watch_retry = Instant::now() + Duration::from_secs(3),
+            Kind::Show => {}
+        }
+    }
+
+    fn set_volume(&self, id: LinkId) {
+        let Ok((voice, core, _)) = self.context() else { return };
+        let Some(link) = self.links.get(&id) else { return };
+        let peer = self.talk.as_ref().and_then(|talk| talk.peers.get(&link.device));
+        let Some(peer) = peer else { return };
+        let settings = core.settings();
+        let known = match link.kind {
+            Kind::Voice => settings.volumes.get(&peer.user),
+            _ => settings.stream_volumes.get(&peer.user),
+        };
+        voice.audio.mixer().set_volume(id, known.copied().unwrap_or(1.0));
+    }
+
+    // ---------------------------------------------------------------- сигналы
+
+    async fn on_signal(
+        &mut self,
+        user: String,
+        device: String,
+        key: PublicKey,
+        body: Value,
+    ) -> Result<()> {
+        let text = |name: &str| body[name].as_str().unwrap_or_default();
+        let link = text("link");
+        match text("t") {
+            "offer" => self.on_offer(user, device, key, link.to_owned(), text("hs")).await,
+            "answer" => self.on_answer(&device, link, text("hs")).await,
+            "sig" => {
+                let Some(id) = self.named(&device, link) else { return Ok(()) };
+                for data in body["d"].as_array().into_iter().flatten().take(100) {
+                    let data = decode(data.as_str().unwrap_or_default())?;
+                    if let Err(error) = self.calls.signal(id, &data).await {
+                        tracing::debug!("сигнал не принят: {error:#}");
+                    }
+                }
+                Ok(())
+            }
+            "bye" => self.on_bye(&device, link, text("why")).await,
+            "live" => {
+                if self.named(&device, link).is_some() {
+                    self.on_live(&device, body["on"] == true).await;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn on_offer(
+        &mut self,
+        user: String,
+        device: String,
+        key: PublicKey,
+        name: String,
+        sealed: &str,
+    ) -> Result<()> {
+        if let Some(incoming) = &mut self.incoming
+            && incoming.link == name
+        {
+            incoming.heard = Instant::now();
+        }
+        if Uuid::parse_str(&name).is_err() || !self.seen_set.insert(name.clone()) {
+            return Ok(());
+        }
+        self.seen.push_back(name.clone());
+        if self.seen.len() > 1000
+            && let Some(old) = self.seen.pop_front()
+        {
+            self.seen_set.remove(&old);
+        }
+
+        let (_, core, online) = self.context()?;
+        let own = online.device().context("нет устройства")?;
+        let binding = Binding { id: &name, place: "", from_device: &device, to_device: &own };
+        let (received, note) = online.identity.receive(&key, binding, sealed)?;
+        let note: Note = serde_json::from_slice(&note)?;
+        if (now() - note.at).abs() > STALE {
+            bail!("предложение разговора просрочено или часы сбиты");
+        }
+
+        let ours = self.name().as_ref() == Some(&note.room);
+        if note.kind == NoteKind::Watch {
+            return self.on_viewer(&device, name, ours, received).await;
+        }
+        if ours {
+            return self.on_same_room(&core, &online, user, device, key, name, received).await;
+        }
+        let Some(call) = note.room.strip_prefix("dm:").map(str::to_owned) else {
+            // Мы уже вышли из этого канала, а собеседник ещё не знает.
+            self.bye(&device, &name, why::LEAVE);
+            return Ok(());
+        };
+        if !core.may_ring(&online, &user) {
+            tracing::info!("звонок от незнакомого человека пропущен");
+            return Ok(());
+        }
+        // Позвонили друг другу одновременно: остаётся вызов устройства с меньшим номером.
+        if let Some(Talk { place: Place::Dm { user: known, answered: false, .. }, .. }) = &self.talk
+            && *known == user
+        {
+            if own < device {
+                return Ok(());
+            }
+            for id in self.links.keys().copied().collect::<Vec<_>>() {
+                self.close(id, None).await;
+            }
+            self.begin(Place::Dm { user: user.clone(), call, mine: false, answered: true }, None);
+            self.add_peer(&device, Peer::new(user, key));
+            self.audio(true);
+            return self.answer(&device, name, Kind::Voice, received).await;
+        }
+        if self.talk.is_some() || self.incoming.is_some() {
+            self.bye(&device, &name, why::BUSY);
+            return Ok(());
+        }
+        let heard = Instant::now();
+        let received = Box::new(received);
+        self.incoming = Some(Incoming { user, device, key, link: name, call, received, heard });
+        Ok(())
+    }
+
+    /// Соединиться хочет участник нашего же разговора.
+    #[allow(clippy::too_many_arguments)]
+    async fn on_same_room(
+        &mut self,
+        core: &Core,
+        online: &Online,
+        user: String,
+        device: String,
+        key: PublicKey,
+        name: String,
+        received: Received,
+    ) -> Result<()> {
+        let Some(talk) = &mut self.talk else { return Ok(()) };
+        match &talk.place {
+            // В личном звонке собеседник один, и устройство его известно.
+            Place::Dm { .. } if !talk.peers.contains_key(&device) => return Ok(()),
+            Place::Dm { .. } => {}
+            Place::Channel { server, .. } => {
+                if !core.is_member(online, server, &user) {
+                    tracing::warn!("в канал стучится посторонний");
+                    return Ok(());
+                }
+                talk.peers.entry(device.clone()).or_insert_with(|| Peer::new(user, key));
+            }
+        }
+        if let Some(id) = self.find(&device, Kind::Voice) {
+            let offered = matches!(self.links[&id].stage, Stage::Offered { .. });
+            if offered && online.device().is_some_and(|own| own < device) {
+                // Предложили одновременно: наше главнее, и ответ на него уже в пути.
+                return Ok(());
+            }
+            self.close(id, None).await;
+        }
+        self.answer(&device, name, Kind::Voice, received).await
+    }
+
+    async fn on_viewer(
+        &mut self,
+        device: &str,
+        name: String,
+        ours: bool,
+        received: Received,
+    ) -> Result<()> {
+        let viewers = self.links.values().filter(|link| link.kind == Kind::Show).count();
+        let guest = self.find(device, Kind::Voice).is_none_or(|id| !self.links[&id].up());
+        if !ours || guest || self.stream.is_none() || viewers >= MAX_VIEWERS {
+            self.bye(device, &name, why::STOP);
+            return Ok(());
+        }
+        if let Some(old) = self.find(device, Kind::Show) {
+            self.close(old, None).await;
+        }
+        self.answer(device, name, Kind::Show, received).await
+    }
+
+    async fn on_answer(&mut self, device: &str, name: &str, sealed: &str) -> Result<()> {
+        let Some(id) = self.named(device, name) else { return Ok(()) };
+        let link = self.links.get_mut(&id).context("соединение исчезло")?;
+        if !matches!(link.stage, Stage::Offered { .. }) {
+            return Ok(());
+        }
+        let stage = std::mem::replace(&mut link.stage, Stage::Opening);
+        link.since = Instant::now();
+        let Stage::Offered { offer, .. } = stage else { return Ok(()) };
+        let key = match offer.finish(sealed) {
+            Ok(key) => key,
+            Err(error) => {
+                self.fail(id).await;
+                return Err(error);
+            }
+        };
+        self.answered(device).await;
+        if let Err(error) = self.open(id, &key, true).await {
+            self.fail(id).await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// На личный звонок ответили: остальные устройства собеседника пусть замолчат.
+    async fn answered(&mut self, device: &str) {
+        let user = match &mut self.talk {
+            Some(Talk { place: Place::Dm { user, answered, .. }, .. }) if !*answered => {
+                *answered = true;
+                user.clone()
+            }
+            _ => return,
+        };
+        let others = self.links.iter().filter(|(_, link)| link.device != device);
+        for id in others.map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.close(id, Some(why::ELSEWHERE)).await;
+        }
+        let Ok((_, core, online)) = self.context() else { return };
+        let keys = core.trusted(&online, &user).unwrap_or_default();
+        if let Some(key) = keys.get(device) {
+            self.add_peer(device, Peer::new(user, key.clone()));
+        }
+        if let Some(talk) = &mut self.talk {
+            talk.heard = Instant::now();
+        }
+        self.audio(true);
+    }
+
+    async fn on_bye(&mut self, device: &str, name: &str, reason: &str) -> Result<()> {
+        if self.incoming.as_ref().is_some_and(|i| i.link == name && i.device == device) {
+            self.incoming = None;
+            return Ok(());
+        }
+        let Some(id) = self.named(device, name) else { return Ok(()) };
+        let kind = self.links[&id].kind;
+        self.close(id, None).await;
+        match kind {
+            Kind::Show => return Ok(()),
+            Kind::Watch => {
+                if let Some(peer) = self.talk.as_mut().and_then(|talk| talk.peers.get_mut(device)) {
+                    peer.watch_retry = Instant::now() + Duration::from_secs(1);
+                    if reason != why::RETRY {
+                        peer.watch = false;
+                        peer.live = false;
+                    }
+                }
+                return Ok(());
+            }
+            Kind::Voice => {}
+        }
+        let Some(talk) = &mut self.talk else { return Ok(()) };
+        match &talk.place {
+            Place::Dm { answered: false, .. } => {
+                let text = match reason {
+                    why::DECLINE => "Звонок отклонён",
+                    why::BUSY => "Собеседник занят другим разговором",
+                    // Остальные устройства ещё звонят.
+                    _ if !self.links.is_empty() => return Ok(()),
+                    _ => "Дозвониться не вышло",
+                };
+                if reason == why::DECLINE
+                    && let Place::Dm { answered, .. } = &mut talk.place
+                {
+                    // Человек видел звонок сам: сообщать о пропущенном незачем.
+                    *answered = true;
+                }
+                self.leave(Some(text)).await;
+            }
+            Place::Dm { .. } if reason == why::LEAVE => self.leave(Some("Собеседник вышел")).await,
+            _ => {
+                if let Some(peer) = talk.peers.get_mut(device) {
+                    // Ушёл из канала — список присутствующих скоро это подтвердит.
+                    let pause = if reason == why::LEAVE { 5 } else { 0 };
+                    peer.retry = Instant::now() + Duration::from_secs(pause);
+                    peer.live = false;
+                }
+            }
+        }
+        self.sync_places().await
+    }
+
+    async fn on_live(&mut self, device: &str, on: bool) {
+        let Some(talk) = &mut self.talk else { return };
+        let private = matches!(talk.place, Place::Dm { .. });
+        let Some(peer) = talk.peers.get_mut(device) else { return };
+        peer.live = on;
+        // В личном звонке стрим показывают именно вам.
+        peer.watch = on && (private || peer.watch);
+        peer.watch_retry = Instant::now();
+        if !on && let Some(id) = self.find(device, Kind::Watch) {
+            self.close(id, None).await;
+        }
+        self.start_watching();
+    }
+
+    // ---------------------------------------------------------------- события движка
+
+    async fn on_engine(&mut self, event: EngineEvent) -> Result<()> {
+        match event {
+            EngineEvent::Connection { link, state } => {
+                let Some(known) = self.links.get_mut(&link) else { return Ok(()) };
+                match state {
+                    ConnectionState::Connected => {
+                        known.stage = Stage::Up;
+                        self.on_up(link).await;
+                    }
+                    ConnectionState::Connecting => {
+                        if known.up() {
+                            known.stage = Stage::Lost(Instant::now());
+                        }
+                    }
+                    ConnectionState::Failed | ConnectionState::Closed => self.fail(link).await,
+                }
+            }
+            EngineEvent::Signal { link, data } => {
+                if let (Some(link), Ok((_, core, _))) = (self.links.get(&link), self.context()) {
+                    core.post(&link.device, Post::Signal { link: link.name.clone(), data });
+                }
+            }
+            EngineEvent::RemoteMuted { link, muted } => {
+                if let Some(link) = self.links.get_mut(&link) {
+                    link.muted = muted;
+                }
+            }
+            EngineEvent::RemoteVideo { link, active } => {
+                if let Some(known) = self.links.get_mut(&link) {
+                    known.video = active;
+                }
+                if !active && let Some(voice) = self.voice.upgrade() {
+                    voice.video.forget(FrameSource::Remote(link));
+                }
+            }
+            EngineEvent::CaptureEnded(Capture::Camera) => {
+                if self.camera.is_some() {
+                    self.set_camera(None).await?;
+                    self.notice(true, "Камера отключилась");
+                }
+            }
+            EngineEvent::CaptureEnded(Capture::Screen) => {
+                if self.stream.is_some() {
+                    self.stop_stream().await;
+                    self.notice(false, "Показ экрана остановлен");
+                }
+            }
+            EngineEvent::Control(CallControl::ToggleMute) => {
+                let muted = !self.muted;
+                Box::pin(self.handle(Order::Mute(muted))).await?;
+            }
+            EngineEvent::Control(CallControl::Leave) => self.leave(None).await,
+            EngineEvent::Audio(_) | EngineEvent::Video(_) => {}
+        }
+        Ok(())
+    }
+
+    async fn on_up(&mut self, id: LinkId) {
+        self.set_volume(id);
+        let Some(link) = self.links.get(&id) else { return };
+        if link.kind != Kind::Voice {
+            return;
+        }
+        let (device, name) = (link.device.clone(), link.name.clone());
+        if let Some(talk) = &mut self.talk {
+            talk.since.get_or_insert_with(now);
+            talk.heard = Instant::now();
+            if let Some(peer) = talk.peers.get_mut(&device) {
+                peer.fails = 0;
+            }
+        }
+        if self.muted {
+            let _ = self.calls.set_muted(id, true).await;
+        }
+        if self.stream.is_some()
+            && let Ok((_, core, _)) = self.context()
+        {
+            core.post(&device, Post::Other(json!({ "t": "live", "link": name, "on": true })));
+        }
+    }
+
+    // ---------------------------------------------------------------- микрофон, камера, стрим
+
+    fn deafen(&mut self, deafened: bool) -> Result<()> {
+        self.deafened = deafened;
+        self.voice.upgrade().context("приложение закрывается")?.audio.set_deafened(deafened);
+        Ok(())
+    }
+
+    async fn set_muted(&mut self, muted: bool) -> Result<()> {
+        self.muted = muted;
+        self.voice.upgrade().context("приложение закрывается")?.audio.set_muted(muted);
+        for id in self.up(Kind::Voice) {
+            let _ = self.calls.set_muted(id, muted).await;
+        }
+        Ok(())
+    }
+
+    fn up(&self, kind: Kind) -> Vec<LinkId> {
+        let links = self.links.iter().filter(|(_, link)| link.kind == kind && link.up());
+        links.map(|(id, _)| *id).collect()
+    }
+
+    /// Захват начинается в стороне: система может долго ждать ответа человека.
+    fn capture(&mut self, capture: Capture, request: StreamRequest, input: VideoInput) {
+        self.starting.insert(capture, request);
+        let (voice, calls) = (self.voice.clone(), self.calls.clone());
+        tokio::spawn(async move {
+            let started = calls.start_capture(capture, &input).await;
+            if let Some(voice) = voice.upgrade() {
+                voice.tell(Order::Captured(capture, started));
+            }
+        });
+    }
+
+    async fn captured(&mut self, capture: Capture, result: Result<()>) -> Result<()> {
+        let request = self.starting.remove(&capture);
+        let Some(request) = request.filter(|_| self.talk.is_some()) else {
+            // Пока система спрашивала, человек передумал.
+            self.calls.stop_capture(capture).await;
+            return Ok(());
+        };
+        if let Err(error) = result {
+            let what = if capture == Capture::Camera { "Камера" } else { "Показ экрана" };
+            self.notice(true, &format!("{what}: {error:#}"));
+            return Ok(());
+        }
+        match capture {
+            Capture::Camera => {
+                self.camera = Some(request.device);
+                self.update_tracks().await;
+            }
+            Capture::Screen => {
+                if let Some(voice) = self.voice.upgrade() {
+                    voice.audio.set_system_capture(request.sound.clone());
+                }
+                self.stream = Some(request);
+                self.tell_live(true);
+            }
+        }
+        Ok(())
+    }
+
+    async fn update_tracks(&self) {
+        for id in self.links.iter().filter(|(_, l)| l.kind == Kind::Voice).map(|(id, _)| *id) {
+            if matches!(self.links[&id].stage, Stage::Offered { .. }) {
+                continue;
+            }
+            if let Err(error) = self.calls.set_tracks(id, self.tracks(Kind::Voice)).await {
+                tracing::warn!("камера: {error:#}");
+            }
+        }
+    }
+
+    async fn set_camera(&mut self, device: Option<String>) -> Result<()> {
+        let Some(device) = device else {
+            self.starting.remove(&Capture::Camera);
+            if self.camera.take().is_some() {
+                self.update_tracks().await;
+                self.calls.stop_capture(Capture::Camera).await;
+                if let Some(voice) = self.voice.upgrade() {
+                    voice.video.forget(FrameSource::Own(Capture::Camera));
+                }
+            }
+            return Ok(());
+        };
+        if self.talk.is_none() {
+            bail!("Камеру можно включить во время разговора");
+        }
+        let input = VideoInput { device: device.clone(), size: CAMERA };
+        let request = StreamRequest { device, quality: StreamQuality::default(), sound: None };
+        self.capture(Capture::Camera, request, input);
+        Ok(())
+    }
+
+    fn start_stream(&mut self, request: StreamRequest) -> Result<()> {
+        if self.talk.is_none() {
+            bail!("Стрим можно начать во время разговора");
+        }
+        if self.stream.is_some() || self.starting.contains_key(&Capture::Screen) {
+            bail!("Стрим уже идёт");
+        }
+        let input = screen_input(&request);
+        self.capture(Capture::Screen, request, input);
+        Ok(())
+    }
+
+    async fn stop_stream(&mut self) {
+        self.starting.remove(&Capture::Screen);
+        if self.stream.take().is_none() {
+            return;
+        }
+        self.tell_live(false);
+        let viewers = self.links.iter().filter(|(_, link)| link.kind == Kind::Show);
+        for id in viewers.map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.close(id, Some(why::STOP)).await;
+        }
+        self.calls.stop_capture(Capture::Screen).await;
+        if let Some(voice) = self.voice.upgrade() {
+            voice.audio.set_system_capture(None);
+            voice.video.forget(FrameSource::Own(Capture::Screen));
+        }
+    }
+
+    fn tell_live(&self, on: bool) {
+        let Ok((_, core, _)) = self.context() else { return };
+        for id in self.up(Kind::Voice) {
+            let link = &self.links[&id];
+            let body = json!({ "t": "live", "link": link.name, "on": on });
+            core.post(&link.device, Post::Other(body));
+        }
+    }
+
+    async fn watch(&mut self, device: &str, on: bool) -> Result<()> {
+        let talk = self.talk.as_mut().context("Разговор уже закончился")?;
+        let peer = talk.peers.get_mut(device).context("Этот человек уже вышел")?;
+        peer.watch = on;
+        peer.watch_retry = Instant::now();
+        if !on && let Some(id) = self.find(device, Kind::Watch) {
+            self.close(id, Some(why::STOP)).await;
+        }
+        self.start_watching();
+        Ok(())
+    }
+
+    /// Просит стрим у тех, кого хочется смотреть.
+    fn start_watching(&mut self) {
+        let Some(talk) = &self.talk else { return };
+        let now = Instant::now();
+        let wanted = talk.peers.iter().filter(|(device, peer)| {
+            let line = self.find(device, Kind::Voice).is_some_and(|id| self.links[&id].up());
+            let watching = self.find(device, Kind::Watch).is_some();
+            peer.watch && peer.live && peer.watch_retry <= now && line && !watching
+        });
+        let wanted: Vec<_> = wanted.map(|(d, peer)| (d.clone(), peer.key.clone())).collect();
+        for (device, key) in wanted {
+            if let Err(error) = self.offer(&device, &key, Kind::Watch) {
+                tracing::warn!("стрим: {error:#}");
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- порядок
+
+    /// Сверяет собеседников со списком присутствующих в канале.
+    async fn sync_places(&mut self) -> Result<()> {
+        let Some(Talk { place: Place::Channel { server, channel }, .. }) = &self.talk else {
+            return Ok(());
+        };
+        let (server, channel) = (server.clone(), channel.clone());
+        let (_, core, online) = self.context()?;
+        let own = online.device();
+        // Кому принадлежит устройство, решают известные ключи, а не слова самого устройства.
+        let (exists, owners) = core.account(&online, |account| {
+            let known = account.servers.iter().find(|known| known.id == server);
+            let exists = known.is_some_and(|s| s.channels.iter().any(|c| c.id == channel));
+            let members = known.into_iter().flat_map(|server| &server.members);
+            let owners: HashMap<String, (String, PublicKey)> = members
+                .filter_map(|member| Some((member.id.clone(), account.people.get(&member.id)?)))
+                .filter(|(_, person)| !person.blocked)
+                .flat_map(|(user, person)| {
+                    person.devices.iter().filter_map(move |(device, key)| {
+                        Some((device.clone(), (user.clone(), PublicKey::parse(key).ok()?)))
+                    })
+                })
+                .collect();
+            (exists, owners)
+        });
+        if !exists {
+            self.leave(Some("Этого канала больше нет")).await;
+            return Ok(());
+        }
+        let present: HashMap<String, bool> = {
+            let here = online.here.lock();
+            let here = here.get(&server).into_iter().flatten();
+            here.filter(|(device, place)| {
+                place.channel.as_ref() == Some(&channel) && Some(*device) != own.as_ref()
+            })
+            .map(|(device, place)| (device.clone(), place.live))
+            .collect()
+        };
+        let mut gone = Vec::new();
+        if let Some(talk) = &mut self.talk {
+            for (device, live) in &present {
+                let Some((user, key)) = owners.get(device) else { continue };
+                let peer = talk
+                    .peers
+                    .entry(device.clone())
+                    .or_insert_with(|| Peer::new(user.clone(), key.clone()));
+                if peer.told_live != *live {
+                    (peer.told_live, peer.live) = (*live, *live);
+                }
+            }
+            let expelled = |device: &String| !owners.contains_key(device);
+            let missing = |device: &String| !present.contains_key(device);
+            let linked: HashSet<&String> = self
+                .links
+                .values()
+                .filter(|link| link.kind == Kind::Voice && !matches!(link.stage, Stage::Offered { .. }))
+                .map(|link| &link.device)
+                .collect();
+            let leaving = talk.peers.keys().filter(|device| {
+                // Связь с сервером у человека могла моргнуть, а разговор продолжается.
+                expelled(device) || (missing(device) && !linked.contains(device))
+            });
+            gone = leaving.cloned().collect();
+            gone.iter().for_each(|device| drop(talk.peers.remove(device)));
+        }
+        let extra = self.links.iter().filter(|(_, link)| gone.contains(&link.device));
+        for id in extra.map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.close(id, Some(why::LEAVE)).await;
+        }
+        self.connect_peers()
+    }
+
+    /// Предлагает соединиться тем, с кем пора.
+    fn connect_peers(&mut self) -> Result<()> {
+        let Some(talk) = &self.talk else { return Ok(()) };
+        if matches!(talk.place, Place::Dm { answered: false, .. }) {
+            return Ok(());
+        }
+        let (_, _, online) = self.context()?;
+        let Some(own) = online.device() else { return Ok(()) };
+        let now = Instant::now();
+        let waiting = talk.peers.iter().filter(|(device, peer)| {
+            let turn = if own < **device { Duration::ZERO } else { YIELD };
+            now >= peer.retry + turn && self.find(device, Kind::Voice).is_none()
+        });
+        let waiting: Vec<_> = waiting.map(|(d, peer)| (d.clone(), peer.key.clone())).collect();
+        for (device, key) in waiting {
+            self.offer(&device, &key, Kind::Voice)?;
+        }
+        Ok(())
+    }
+
+    async fn tick(&mut self) -> Result<()> {
+        if self.incoming.as_ref().is_some_and(|incoming| incoming.heard.elapsed() > SILENT) {
+            self.incoming = None;
+        }
+        let Some(talk) = &self.talk else { return Ok(()) };
+        let ringing = matches!(talk.place, Place::Dm { answered: false, .. });
+        if ringing && talk.started.elapsed() > RINGING {
+            self.leave(Some("Никто не ответил")).await;
+            return Ok(());
+        }
+        let private = matches!(talk.place, Place::Dm { .. });
+
+        let mut late = Vec::new();
+        for (id, link) in &mut self.links {
+            match &mut link.stage {
+                Stage::Offered { body, sent, .. } if ringing => {
+                    if sent.elapsed() >= REPEAT {
+                        *sent = Instant::now();
+                        let core = self.voice.upgrade().and_then(|voice| voice.core.upgrade());
+                        if let Some(core) = core {
+                            core.post(&link.device, Post::Other(body.clone()));
+                        }
+                    }
+                }
+                Stage::Offered { sent, .. } if sent.elapsed() > ANSWER => late.push(*id),
+                Stage::Opening if link.since.elapsed() > OPENING => late.push(*id),
+                Stage::Lost(since) if since.elapsed() > LOST => late.push(*id),
+                _ => {}
+            }
+        }
+        for id in late {
+            self.fail(id).await;
+        }
+        let heard = !self.up(Kind::Voice).is_empty();
+        if let Some(talk) = &mut self.talk {
+            if heard || ringing {
+                talk.heard = Instant::now();
+            } else if private && talk.heard.elapsed() > GIVE_UP {
+                self.leave(Some("Связь потеряна")).await;
+                return Ok(());
+            }
+        }
+        self.start_watching();
+        self.connect_peers()
+    }
+}
+
+fn screen_input(request: &StreamRequest) -> VideoInput {
+    let (width, height, fps) = request.quality.dimensions();
+    VideoInput { device: request.device.clone(), size: VideoSize { width, height, fps } }
+}

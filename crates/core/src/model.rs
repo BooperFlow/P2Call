@@ -1,0 +1,241 @@
+//! То, что видит интерфейс, и то, что присылает сервер.
+
+use std::collections::BTreeMap;
+
+use p2c_shared::{MicLevel, UpdateState};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::history::Message;
+use crate::keys::Guard;
+use crate::store::Trust;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub username: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Server {
+    pub id: String,
+    pub name: String,
+    pub owner: String,
+    pub invite: String,
+    pub channels: Vec<Channel>,
+    pub members: Vec<Profile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub kind: ChannelKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    Text,
+    Voice,
+}
+
+/// Человек и ключи его устройств в ответе сервера.
+#[derive(Deserialize)]
+pub struct Card {
+    #[serde(flatten)]
+    pub profile: Profile,
+    pub devices: Vec<DeviceKey>,
+}
+
+#[derive(Deserialize)]
+pub struct DeviceKey {
+    pub id: String,
+    pub key: String,
+}
+
+/// Запечатанное письмо: внутри него — [`Letter`].
+#[derive(Deserialize)]
+pub struct Envelope {
+    pub mail: String,
+    pub id: Uuid,
+    pub to: String,
+    pub from: String,
+    pub device: String,
+    pub channel: Option<String>,
+    pub body: String,
+    pub at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Letter {
+    Text { text: String },
+    /// Звонил, но не дозвонился.
+    Missed,
+}
+
+/// Свои устройства в настройках.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnDevice {
+    pub id: String,
+    pub key: String,
+    pub created: i64,
+    pub seen: i64,
+    #[serde(default)]
+    pub current: bool,
+}
+
+/// Что показать при сверке ключей.
+#[derive(Debug, Clone, Serialize)]
+pub struct Safety {
+    pub code: String,
+    pub devices: usize,
+    pub trust: Trust,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Хранилище не открылось: связка ключей закрыта или файл повреждён.
+    #[default]
+    Locked,
+    /// Нужен код подключения.
+    Connect,
+    Login,
+    Main,
+}
+
+/// Всё, что рисует интерфейс. Приходит целиком при каждой перемене.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct State {
+    pub stage: Stage,
+    pub problem: Option<String>,
+    pub host: Option<String>,
+    pub guard: Option<Guard>,
+    pub online: bool,
+    pub me: Profile,
+    pub chats: Vec<ChatView>,
+    pub servers: Vec<ServerView>,
+    pub call: Option<CallView>,
+    pub incoming: Option<Profile>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatView {
+    #[serde(flatten)]
+    pub person: Profile,
+    pub blocked: bool,
+    pub trust: Trust,
+    pub unread: u32,
+    pub last: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerView {
+    pub id: String,
+    pub name: String,
+    pub mine: bool,
+    pub owner: String,
+    pub invite: String,
+    pub channels: Vec<ChannelView>,
+    pub members: Vec<Profile>,
+    /// Кто сейчас на связи.
+    pub here: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelView {
+    #[serde(flatten)]
+    pub channel: Channel,
+    pub unread: u32,
+    pub people: Vec<Speaker>,
+}
+
+/// Кто сидит в голосовом канале.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Speaker {
+    pub device: String,
+    pub user: String,
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CallView {
+    /// Собеседник; пусто — это канал сервера.
+    pub user: Option<Profile>,
+    pub server: Option<String>,
+    pub channel: Option<String>,
+    pub title: String,
+    pub phase: Phase,
+    /// Когда начался разговор, в миллисекундах.
+    pub since: Option<i64>,
+    pub muted: bool,
+    pub deafened: bool,
+    pub camera: bool,
+    pub stream: bool,
+    pub viewers: usize,
+    pub people: Vec<CallPerson>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Ждём, пока ответят.
+    Calling,
+    #[default]
+    Connecting,
+    Connected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CallPerson {
+    pub device: String,
+    pub person: Profile,
+    pub linked: bool,
+    /// Напрямую соединиться не выходит.
+    pub failed: bool,
+    pub muted: bool,
+    /// Ключ кадров камеры для команды `video_frame`.
+    pub camera: Option<String>,
+    pub live: bool,
+    /// Ключ кадров стрима, если его смотрят.
+    pub stream: Option<String>,
+    pub watching: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    State(Box<State>),
+    Message { chat: String, message: Message },
+    /// Устройства тех, кто сейчас говорит.
+    Speaking(Vec<String>),
+    Level(MicLevel),
+    Notice { error: bool, text: String },
+    DevicesChanged,
+    Update(UpdateState),
+    /// Стоит показать уведомление.
+    Alert(Alert),
+    /// Начался или закончился входящий вызов.
+    Ringing(Option<Profile>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Alert {
+    pub chat: String,
+    pub title: String,
+    pub text: String,
+}
+
+/// Кто где сидит: устройство → что оно сообщило.
+pub type Here = BTreeMap<String, Whereabouts>;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Whereabouts {
+    /// Голосовой канал.
+    pub channel: Option<String>,
+    pub live: bool,
+}

@@ -1,0 +1,517 @@
+use std::borrow::Cow;
+use std::ffi::{CStr, c_char, c_void};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use ntgcalls::{
+    AudioDescription, Codec, Format, FrameData, MediaDescription, MediaSource, NTgCalls, RTCServer,
+    StreamDevice, StreamMode, StreamStatus, VideoDescription, VideoRotation,
+};
+use ntgcalls_sys as sys;
+use p2c_shared::{VideoSource, VideoSources};
+use tokio::sync::{Mutex, mpsc};
+use tokio::time::timeout;
+
+use crate::*;
+
+pub struct CallEngine {
+    calls: NTgCalls,
+    /// Что происходит с захватом, пока он запускается. Запускается он по одному.
+    capture: Mutex<mpsc::UnboundedReceiver<CaptureStep>>,
+}
+
+/// Камеру снимает отдельный «звонок»: так она включается один раз, сколько бы человек её ни
+/// смотрело. С экраном так не выйдет: его кадры библиотека приложению не отдаёт, и снимает он
+/// себя сам в каждом соединении. Отдельный «звонок» тут нужен, чтобы разрешение спросили сразу
+/// и чтобы заметить, когда показ прервут.
+///
+/// Источник библиотека включает, только когда звонок соединился, поэтому захват на мгновение
+/// соединяется с напарником внутри этой же программы. Потом напарник не нужен: источник
+/// продолжает работать, а сжимать видео впустую уже не для кого.
+///
+/// Номера этих звонков не пересекаются с [`LinkId`].
+const CAPTURE: i64 = 1 << 40;
+const PARTNER: i64 = 2;
+const CAPTURE_START: Duration = Duration::from_secs(10);
+
+enum CaptureStep {
+    Signal(i64, Vec<u8>),
+    Connected(i64),
+}
+
+fn capture_id(capture: Capture) -> i64 {
+    CAPTURE + matches!(capture, Capture::Screen) as i64
+}
+
+/// Кому принадлежит событие библиотеки.
+enum Owner {
+    Link(LinkId),
+    Own(Capture),
+    Partner,
+}
+
+fn owner(chat: i64) -> Owner {
+    match chat - CAPTURE {
+        0 => Owner::Own(Capture::Camera),
+        1 => Owner::Own(Capture::Screen),
+        2 | 3 => Owner::Partner,
+        _ => Owner::Link(chat as LinkId),
+    }
+}
+
+/// Записи библиотеки уходят в `log`: по ним видно, почему не устанавливается связь.
+unsafe extern "C" fn log_line(message: sys::ntg_log_message, _: *mut c_void) {
+    let text = |text: *const c_char| match text.is_null() {
+        true => Cow::Borrowed(""),
+        // SAFETY: библиотека передаёт строки C, которые живут до конца вызова.
+        false => unsafe { CStr::from_ptr(text) }.to_string_lossy(),
+    };
+    let level = match message.level {
+        sys::NTG_LOG_ERROR => log::Level::Error,
+        sys::NTG_LOG_WARNING => log::Level::Warn,
+        sys::NTG_LOG_INFO => log::Level::Info,
+        _ => log::Level::Debug,
+    };
+    log::log!(target: "ntgcalls", level, "{}:{} {}", text(message.file), message.line, text(message.message));
+}
+
+// SAFETY: каждый метод `NTgCalls` принимает `&self`, копирует указатель на экземпляр и
+// выполняет вызов C в `spawn_blocking`; сам экземпляр защищён мьютексами библиотеки.
+// Обработчики, единственное изменяемое поле, задаются в `new` до передачи между потоками.
+unsafe impl Sync for CallEngine {}
+
+/// Будущее метода `NTgCalls`: держит `&NTgCalls`, и потому без обёртки не `Send`.
+struct Portable<F>(F);
+
+// SAFETY: по той же причине, что и `Sync` для `CallEngine`.
+unsafe impl<F> Send for Portable<F> {}
+
+impl<F: Future> Future for Portable<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: структурное закрепление единственного поля, из-под которого ничего не двигают.
+        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+    }
+}
+
+impl CallEngine {
+    pub fn new(handler: EventHandler) -> Result<Self> {
+        // Главный цикл GLib уже крутит GTK; второй дал бы гонку за контекст.
+        #[cfg(target_os = "linux")]
+        NTgCalls::enable_glib_loop(false)?;
+
+        // SAFETY: функция живёт всё время программы и не ждёт данных.
+        unsafe { sys::ntg_set_log_callback(Some(log_line), std::ptr::null_mut()) };
+        let handler = Arc::new(handler);
+        let (steps, capture) = mpsc::unbounded_channel();
+        let mut calls = NTgCalls::new();
+
+        let (events, step) = (handler.clone(), steps.clone());
+        calls.on_connection_change(move |chat, info| {
+            use ntgcalls::ConnectionState::*;
+            let Owner::Link(link) = owner(chat) else {
+                if info.state == Connected {
+                    let _ = step.send(CaptureStep::Connected(chat));
+                }
+                return;
+            };
+            let state = match info.state {
+                Connecting => ConnectionState::Connecting,
+                Connected => ConnectionState::Connected,
+                Failed | Timeout => ConnectionState::Failed,
+                Closed => ConnectionState::Closed,
+            };
+            events(EngineEvent::Connection { link, state });
+        });
+
+        let events = handler.clone();
+        calls.on_signaling_data(move |chat, data| {
+            if let Owner::Link(link) = owner(chat) {
+                events(EngineEvent::Signal { link, data });
+            } else {
+                let _ = steps.send(CaptureStep::Signal(chat, data));
+            }
+        });
+
+        let events = handler.clone();
+        calls.on_remote_source_change(move |chat, source| {
+            let Owner::Link(link) = owner(chat) else { return };
+            let active = source.state == StreamStatus::Active;
+            events(match source.device {
+                StreamDevice::Microphone => EngineEvent::RemoteMuted { link, muted: !active },
+                StreamDevice::Camera | StreamDevice::Screen => {
+                    EngineEvent::RemoteVideo { link, active }
+                }
+                StreamDevice::Speaker => return,
+            });
+        });
+
+        let events = handler.clone();
+        calls.on_frames(move |chat, mode, device, frames| {
+            let owner = owner(chat);
+            match (owner, device) {
+                (Owner::Link(link), StreamDevice::Microphone | StreamDevice::Speaker) => {
+                    if mode == StreamMode::Playback {
+                        let sound = frames
+                            .into_iter()
+                            .filter(|f| f.frame_data.codec == Codec::Pcm)
+                            .map(|f| (link, bytes_to_pcm(&f.data)))
+                            .collect();
+                        events(EngineEvent::Audio(sound));
+                    }
+                }
+                (_, StreamDevice::Microphone | StreamDevice::Speaker) => {}
+                (owner, StreamDevice::Camera | StreamDevice::Screen) => {
+                    let source = match owner {
+                        Owner::Link(link) if mode == StreamMode::Playback => {
+                            FrameSource::Remote(link)
+                        }
+                        Owner::Own(capture) if mode == StreamMode::Capture => {
+                            FrameSource::Own(capture)
+                        }
+                        _ => return,
+                    };
+                    for frame in frames {
+                        if frame.frame_data.codec != Codec::I420 {
+                            continue;
+                        }
+                        events(EngineEvent::Video(VideoFrame {
+                            source,
+                            width: frame.frame_data.width.into(),
+                            height: frame.frame_data.height.into(),
+                            rotation: degrees(frame.frame_data.rotation),
+                            data: frame.data,
+                        }));
+                    }
+                }
+            }
+        });
+
+        let events = handler;
+        calls.on_stream_end(move |chat, _, _| {
+            if let Owner::Own(capture) = owner(chat) {
+                events(EngineEvent::CaptureEnded(capture));
+            }
+        });
+
+        Ok(Self { calls, capture: Mutex::new(capture) })
+    }
+
+    /// Готовит соединение: дальше стороны обмениваются сигналами, пока не найдут друг друга.
+    pub async fn open(
+        &self,
+        link: LinkId,
+        key: &[u8],
+        outgoing: bool,
+        servers: &[IceServer],
+        tracks: Tracks,
+    ) -> Result<()> {
+        let chat = i64::from(link);
+        let servers: Vec<_> = (1..).zip(servers).map(|(id, server)| rtc_server(id, server)).collect();
+        Portable(self.calls.create_p2p_call(chat)).await?;
+        let opened = async {
+            Portable(self.calls.skip_exchange(chat, key, outgoing)).await?;
+            self.set_tracks(link, tracks).await?;
+            let native = VideoSize { width: 0, height: 0, fps: 60 };
+            let media = MediaDescription {
+                microphone: Some(external_audio(true)),
+                speaker: None,
+                // Нулевой размер — кадры приходят в исходном разрешении.
+                camera: Some(external_video(native)),
+                screen: Some(external_video(native)),
+            };
+            Portable(self.calls.set_stream_sources(chat, StreamMode::Playback, &media)).await?;
+            let versions = [PROTOCOL.to_owned()];
+            Portable(self.calls.connect_p2p(chat, &servers, &versions, true, None)).await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if opened.is_err() {
+            self.close(link).await;
+        }
+        opened
+    }
+
+    pub async fn signal(&self, link: LinkId, data: &[u8]) -> Result<()> {
+        Ok(Portable(self.calls.send_signaling_data(link.into(), data)).await?)
+    }
+
+    pub async fn close(&self, link: LinkId) {
+        // Соединения могло уже и не быть.
+        let _ = Portable(self.calls.stop(link.into())).await;
+    }
+
+    pub async fn set_tracks(&self, link: LinkId, tracks: Tracks) -> Result<()> {
+        let media = MediaDescription {
+            microphone: Some(external_audio(tracks.stereo)),
+            speaker: None,
+            camera: tracks.video.as_ref().map(|video| match video {
+                Video::Frames(size) => external_video(*size),
+                Video::Screen(input) => captured_video(Capture::Screen, input),
+            }),
+            screen: None,
+        };
+        Ok(Portable(self.calls.set_stream_sources(link.into(), StreamMode::Capture, &media)).await?)
+    }
+
+    pub async fn set_muted(&self, link: LinkId, muted: bool) -> Result<()> {
+        if muted {
+            Portable(self.calls.mute(link.into())).await?;
+        } else {
+            Portable(self.calls.unmute(link.into())).await?;
+        }
+        Ok(())
+    }
+
+    /// Отправляет 10 мс звука. Вызовы должны идти строго один за другим.
+    pub async fn send_audio(&self, link: LinkId, samples: &[i16]) -> Result<()> {
+        let info = FrameData {
+            absolute_capture_timestamp_ms: 0,
+            rotation: VideoRotation::VideoRotation0,
+            width: 0,
+            height: 0,
+            codec: Codec::Pcm,
+            keyframe: false,
+        };
+        let data = pcm_to_bytes(samples);
+        let send = self.calls.send_external_frame(link.into(), StreamDevice::Microphone, &data, &info);
+        Ok(Portable(send).await?)
+    }
+
+    pub async fn send_video(&self, link: LinkId, frame: &VideoFrame, time_ms: i64) -> Result<()> {
+        let info = FrameData {
+            absolute_capture_timestamp_ms: time_ms,
+            rotation: match frame.rotation {
+                90 => VideoRotation::VideoRotation90,
+                180 => VideoRotation::VideoRotation180,
+                270 => VideoRotation::VideoRotation270,
+                _ => VideoRotation::VideoRotation0,
+            },
+            width: frame.width as u16,
+            height: frame.height as u16,
+            codec: Codec::I420,
+            keyframe: false,
+        };
+        let send = self.calls.send_external_frame(link.into(), StreamDevice::Camera, &frame.data, &info);
+        Ok(Portable(send).await?)
+    }
+
+    /// Начинает снимать. Кадры камеры приходят событиями [`FrameSource::Own`], а экран после этого
+    /// можно показывать через [`Video::Screen`] с тем же `device`.
+    pub async fn start_capture(&self, capture: Capture, input: &VideoInput) -> Result<()> {
+        let mut steps = self.capture.lock().await;
+        self.stop_capture(capture).await;
+        while steps.try_recv().is_ok() {}
+        let started = self.launch_capture(&mut steps, capture, input).await;
+        let _ = Portable(self.calls.stop(capture_id(capture) + PARTNER)).await;
+        if started.is_err() {
+            self.stop_capture(capture).await;
+        }
+        started
+    }
+
+    async fn launch_capture(
+        &self,
+        steps: &mut mpsc::UnboundedReceiver<CaptureStep>,
+        capture: Capture,
+        input: &VideoInput,
+    ) -> Result<()> {
+        let chat = capture_id(capture);
+        let partner = chat + PARTNER;
+        // Экран здесь только сторожат, поэтому хватает крохотной и редкой картинки.
+        let guard = VideoSize { width: 320, height: 180, fps: 5 };
+        let video = match capture {
+            Capture::Camera => captured_video(capture, input),
+            Capture::Screen => captured_video(capture, &VideoInput { size: guard, ..input.clone() }),
+        };
+        let (camera, screen) = match capture {
+            Capture::Camera => (Some(video), None),
+            Capture::Screen => (None, Some(video)),
+        };
+        let media = MediaDescription { microphone: None, speaker: None, camera, screen };
+        // Ключ нужен только протоколу: наружу этот разговор не выходит и секретов в нём нет.
+        for (chat, outgoing) in [(partner, false), (chat, true)] {
+            Portable(self.calls.create_p2p_call(chat)).await?;
+            Portable(self.calls.skip_exchange(chat, &[1; 256], outgoing)).await?;
+        }
+        Portable(self.calls.set_stream_sources(chat, StreamMode::Capture, &media)).await?;
+        for chat in [partner, chat] {
+            let versions = [PROTOCOL.to_owned()];
+            Portable(self.calls.connect_p2p(chat, &[], &versions, true, None)).await?;
+        }
+        let connecting = async {
+            loop {
+                match steps.recv().await.context("движок остановлен")? {
+                    CaptureStep::Connected(who) if who == chat => return anyhow::Ok(()),
+                    CaptureStep::Signal(from, data) if from == chat || from == partner => {
+                        let to = if from == chat { partner } else { chat };
+                        // Последние сигналы могут опоздать, и это не беда.
+                        let _ = Portable(self.calls.send_signaling_data(to, &data)).await;
+                    }
+                    _ => {}
+                }
+            }
+        };
+        timeout(CAPTURE_START, connecting).await.context("Захват не запустился вовремя")?
+    }
+
+    pub async fn stop_capture(&self, capture: Capture) {
+        let _ = Portable(self.calls.stop(capture_id(capture))).await;
+    }
+
+    /// Экраны, окна и камеры. Опрос устройств медленный, поэтому уходит из рабочих потоков.
+    pub async fn video_sources() -> Result<VideoSources> {
+        let listed = tokio::task::spawn_blocking(NTgCalls::get_media_devices).await?;
+        let convert = |list: Vec<ntgcalls::DeviceInfo>| {
+            list.into_iter().map(|d| VideoSource { id: d.metadata, name: d.name }).collect()
+        };
+        // Библиотека опрашивает звук, экраны и камеры разом: не ответил звуковой сервер —
+        // не отдаёт ничего. Показу экрана звук не нужен, поэтому его источник знаем сами.
+        let mut sources = match listed {
+            Ok(devices) => VideoSources {
+                screens: name_screens(convert(devices.screen)),
+                cameras: convert(devices.camera),
+                problem: None,
+            },
+            Err(error) => {
+                tracing::warn!("список экранов и камер: {error}");
+                VideoSources {
+                    screens: vec![whole_desktop()],
+                    cameras: Vec::new(),
+                    problem: Some(format!("Система не отдала список камер: {error}")),
+                }
+            }
+        };
+        if under_wayland() {
+            sources.screens = vec![portal_choice()];
+        }
+        Ok(sources)
+    }
+}
+
+/// Библиотека называет безымянные мониторы одинаково — «Screen», и не понять, какой где.
+fn name_screens(mut screens: Vec<VideoSource>) -> Vec<VideoSource> {
+    let only = screens.len() == 1;
+    for (number, screen) in (1..).zip(&mut screens) {
+        if screen.name.is_empty() || screen.name == "Screen" {
+            screen.name =
+                if only { "Весь экран".into() } else { format!("Экран {number}") };
+        }
+    }
+    screens
+}
+
+/// Все мониторы одной картинкой: этот номер WebRTC понимает на любой системе.
+fn whole_desktop() -> VideoSource {
+    VideoSource {
+        id: r#"{"id":-1,"display_id":-1}"#.into(), name: "Весь рабочий стол".into()
+    }
+}
+
+/// В Wayland программа не видит ни экранов, ни окон: выбор показывает сама система.
+///
+/// Номер каждый раз новый, потому что по нему WebRTC помнит прошлый выбор: со старым номером
+/// система молча показала бы то же окно, что и раньше.
+fn portal_choice() -> VideoSource {
+    static NEXT: AtomicU32 = AtomicU32::new(1_000_000);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    VideoSource {
+        id: format!(r#"{{"id":{id},"display_id":0}}"#),
+        name: "Экран или окно — система спросит, что показать".into(),
+    }
+}
+
+/// Тот же признак, по которому WebRTC выбирает способ захвата.
+fn under_wayland() -> bool {
+    let set = |name| std::env::var(name).unwrap_or_default();
+    cfg!(target_os = "linux")
+        && set("XDG_SESSION_TYPE").starts_with("wayland")
+        && !set("WAYLAND_DISPLAY").is_empty()
+}
+
+fn rtc_server(id: u64, server: &IceServer) -> RTCServer {
+    let turn = server.login.is_some();
+    let (username, password) = server.login.clone().unzip();
+    RTCServer {
+        id,
+        ipv4: server.ipv4.clone(),
+        ipv6: server.ipv6.clone(),
+        port: server.port,
+        username,
+        password,
+        turn,
+        stun: !turn,
+        tcp: server.tcp,
+        peer_tag: None,
+    }
+}
+
+fn external_audio(stereo: bool) -> AudioDescription {
+    AudioDescription {
+        media_source: MediaSource::External,
+        sample_rate: SAMPLE_RATE,
+        channel_count: if stereo { 2 } else { 1 },
+        input: String::new(),
+        keep_open: true,
+        bitrate: Some(if stereo { STREAM_BITRATE } else { VOICE_BITRATE }),
+        // Без явного формата библиотека считает внешний звук уже сжатым в Opus.
+        format: Some(Format::Pcm),
+        max_delay_ms: None,
+    }
+}
+
+/// Видео прямо с устройства.
+fn captured_video(capture: Capture, input: &VideoInput) -> VideoDescription {
+    let source = match capture {
+        Capture::Camera => MediaSource::Device,
+        Capture::Screen => MediaSource::Desktop,
+    };
+    let video = VideoDescription {
+        media_source: source,
+        input: input.device.clone(),
+        format: None,
+        ..external_video(input.size)
+    };
+    // Для проверок: кадры из файла вместо настоящего экрана.
+    match input.device.strip_prefix("file:") {
+        Some(file) if cfg!(debug_assertions) => VideoDescription {
+            media_source: MediaSource::File,
+            input: file.to_owned(),
+            format: Some(Format::I420),
+            ..video
+        },
+        _ => video,
+    }
+}
+
+fn external_video(size: VideoSize) -> VideoDescription {
+    VideoDescription {
+        media_source: MediaSource::External,
+        width: size.width,
+        height: size.height,
+        fps: size.fps,
+        input: String::new(),
+        keep_open: true,
+        // Без явного формата библиотека считала бы кадры уже сжатыми.
+        format: Some(Format::I420),
+        decoder: None,
+        encoder: None,
+        hdr: None,
+        adaptive_fps: Some(true),
+    }
+}
+
+fn degrees(rotation: VideoRotation) -> u32 {
+    match rotation {
+        VideoRotation::VideoRotation0 => 0,
+        VideoRotation::VideoRotation90 => 90,
+        VideoRotation::VideoRotation180 => 180,
+        VideoRotation::VideoRotation270 => 270,
+    }
+}

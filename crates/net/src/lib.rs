@@ -1,0 +1,26 @@
+//! Небольшой клиент Supabase: ровно то, что нужно P2Call, и ничего больше.
+
+mod client;
+mod code;
+mod realtime;
+
+use std::sync::{Arc, LazyLock};
+
+pub use client::{ApiError, Client, Session, explain};
+pub use code::Connection;
+pub use realtime::{News, Presence, Realtime};
+
+/// Доверяем только публичным удостоверяющим центрам, а не всему, что установлено в системе:
+/// подменить сервер через добавленный в неё сертификат не выйдет.
+static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // Содержимое и так зашифровано от устройства к устройству, а aws-lc заметно тяжелее.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("набор шифров задан здесь же")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Arc::new(config)
+});

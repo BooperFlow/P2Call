@@ -1,0 +1,230 @@
+//! Всё, что приложение помнит между запусками, кроме самой переписки: один запечатанный файл.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use p2c_crypto::{Identity, PublicKey, Sealer};
+use p2c_net::Session;
+use p2c_shared::{AudioSettings, StreamQuality};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+use crate::files;
+use crate::keys::{self, Guard};
+use crate::model::{Profile, Server};
+
+const FILE: &str = "vault.bin";
+const LABEL: &str = "vault/1";
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    /// Код подключения к серверу.
+    pub server: Option<String>,
+    pub session: Option<Session>,
+    /// Свои ключи и знакомые у каждого аккаунта отдельные.
+    pub accounts: BTreeMap<String, Account>,
+    pub settings: Settings,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    pub me: Option<Profile>,
+    private_key: String,
+    public_key: String,
+    pub device: Option<String>,
+    pub people: BTreeMap<String, Person>,
+    pub servers: Vec<Server>,
+    pub chats: BTreeMap<String, Chat>,
+}
+
+/// Человек, чьи ключи мы видели.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Person {
+    pub username: String,
+    pub name: String,
+    /// Есть ли с ним личная переписка.
+    pub contact: bool,
+    pub blocked: bool,
+    /// Устройства и их ключи: запоминаются с первого раза, перемены видны.
+    pub devices: BTreeMap<String, String>,
+    pub trust: Trust,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    /// Код безопасности не сверяли.
+    #[default]
+    Unchecked,
+    Verified,
+    /// Сверяли, но с тех пор появилось новое устройство.
+    Changed,
+}
+
+impl Person {
+    pub fn keys(&self) -> Vec<PublicKey> {
+        self.devices.values().filter_map(|key| PublicKey::parse(key).ok()).collect()
+    }
+
+    /// Запоминает устройства, о которых сказал сервер. `true` — у знакомого появилось новое.
+    pub fn meet(&mut self, devices: BTreeMap<String, String>) -> bool {
+        let known = !self.devices.is_empty();
+        let fresh = devices.iter().any(|(id, key)| self.devices.get(id) != Some(key));
+        self.devices = devices;
+        if known && fresh && self.trust == Trust::Verified {
+            self.trust = Trust::Changed;
+        }
+        known && fresh
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chat {
+    /// Имя файла с перепиской: случайное, чтобы по папке нельзя было понять, с кем вы говорите.
+    pub file: String,
+    pub unread: u32,
+    pub last: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub audio: AudioSettings,
+    pub camera: Option<String>,
+    pub quality: StreamQuality,
+    pub stream_sound: bool,
+    pub notify: bool,
+    /// Показывать ли текст сообщения в уведомлении.
+    pub notify_text: bool,
+    pub tray: bool,
+    pub start_hidden: bool,
+    pub auto_update: bool,
+    /// Android: оставаться на связи, когда приложение закрыто.
+    pub background: bool,
+    pub volumes: BTreeMap<String, f32>,
+    pub stream_volumes: BTreeMap<String, f32>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            audio: AudioSettings::default(),
+            camera: None,
+            quality: StreamQuality::default(),
+            stream_sound: true,
+            notify: true,
+            notify_text: false,
+            tray: true,
+            start_hidden: true,
+            auto_update: true,
+            background: true,
+            volumes: BTreeMap::new(),
+            stream_volumes: BTreeMap::new(),
+        }
+    }
+}
+
+impl Account {
+    /// Ключ этого устройства; при первом входе придумывается.
+    pub fn identity(&mut self) -> Result<Identity> {
+        if self.private_key.is_empty() {
+            let identity = Identity::generate()?;
+            self.private_key = identity.private_text().to_string();
+            self.public_key = identity.public.to_text();
+        }
+        Identity::restore(&self.private_key, &self.public_key)
+    }
+}
+
+pub struct Store {
+    path: PathBuf,
+    sealer: Sealer,
+    pub guard: Guard,
+    saved: Mutex<Saved>,
+}
+
+impl Store {
+    pub fn open(dir: &Path, guard: Guard) -> Result<Self> {
+        files::folder(dir)?;
+        let (sealer, guard) = keys::unlock(dir, guard)?;
+        let path = dir.join(FILE);
+        let saved = match files::read(&path)? {
+            Some(sealed) => {
+                let data = sealer.open(LABEL, &sealed).context("Хранилище не открывается")?;
+                serde_json::from_slice(&data).context("Хранилище повреждено")?
+            }
+            None => Saved::default(),
+        };
+        Ok(Self { path, sealer, guard, saved: Mutex::new(saved) })
+    }
+
+    pub fn sealer(&self) -> Sealer {
+        self.sealer.clone()
+    }
+
+    pub fn read<T>(&self, look: impl FnOnce(&Saved) -> T) -> T {
+        look(&self.saved.lock())
+    }
+
+    /// Меняет и сразу сохраняет. Если записать не вышло, изменение остаётся в памяти.
+    pub fn change<T>(&self, edit: impl FnOnce(&mut Saved) -> T) -> T {
+        let mut saved = self.saved.lock();
+        let result = edit(&mut saved);
+        let write = || -> Result<()> {
+            let data = zeroize::Zeroizing::new(serde_json::to_vec(&*saved)?);
+            files::write(&self.path, &self.sealer.seal(LABEL, &data)?)
+        };
+        if let Err(error) = write() {
+            tracing::error!("хранилище: {error:#}");
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn devices(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+        list.iter().map(|(id, key)| ((*id).into(), (*key).into())).collect()
+    }
+
+    #[test]
+    fn new_device_of_a_verified_person_is_noticed() {
+        let mut person = Person::default();
+        assert!(!person.meet(devices(&[("1", "a")])), "первое знакомство — не перемена");
+        assert!(!person.meet(devices(&[("1", "a")])));
+        assert!(person.meet(devices(&[("1", "a"), ("2", "b")])));
+        assert_eq!(person.trust, Trust::Unchecked);
+
+        person.trust = Trust::Verified;
+        assert!(!person.meet(devices(&[("1", "a")])), "устройство ушло — бояться нечего");
+        assert_eq!(person.trust, Trust::Verified);
+        assert!(person.meet(devices(&[("1", "подменили")])));
+        assert_eq!(person.trust, Trust::Changed);
+    }
+
+    #[test]
+    fn vault_keeps_the_identity_and_hides_everything() {
+        let dir = files::tests::folder();
+        let store = Store::open(&dir, Guard::File).unwrap();
+        let first = store.change(|saved| {
+            saved.server = Some("p2call1.secret".into());
+            saved.accounts.entry("me".into()).or_default().identity().unwrap().public
+        });
+        drop(store);
+
+        let store = Store::open(&dir, Guard::File).unwrap();
+        assert_eq!(store.read(|saved| saved.server.clone()).unwrap(), "p2call1.secret");
+        let again = store.change(|s| s.accounts.get_mut("me").unwrap().identity().unwrap().public);
+        assert_eq!(first, again);
+        let raw = std::fs::read(dir.join(FILE)).unwrap();
+        assert!(!raw.windows(6).any(|part| part == b"secret"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

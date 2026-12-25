@@ -1,0 +1,380 @@
+//! Потоки устройств и их горячая замена.
+//!
+//! Устройствами владеет один управляющий поток: он открывает их, переоткрывает при сбое,
+//! следит за сменой устройства по умолчанию. Звонок при этом ничего не замечает.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use parking_lot::Mutex;
+use p2c_shared::{AudioDevices, AudioSettings, MicLevel, VoiceProcessing};
+
+use crate::{FRAME, Mixer, VoiceChain, list_devices, to_i16};
+
+#[cfg(target_os = "android")]
+#[path = "engine_android.rs"]
+mod platform;
+#[cfg(not(target_os = "android"))]
+#[path = "engine_cpal.rs"]
+mod platform;
+
+use platform::Capture;
+
+type OnSamples = Box<dyn Fn(&[i16]) + Send + Sync>;
+
+/// Куда движок отдаёт звук и новости. Вызывается из рабочих потоков.
+pub struct AudioCallbacks {
+    /// Обработанный микрофон: моно, 48 кГц, 10 мс.
+    pub voice: OnSamples,
+    /// Системный звук для стрима: стерео, 48 кГц, 10 мс.
+    pub system: OnSamples,
+    pub level: Box<dyn Fn(MicLevel) + Send + Sync>,
+    pub devices_changed: Box<dyn Fn() + Send + Sync>,
+    pub error: Box<dyn Fn(String) + Send + Sync>,
+}
+
+enum Command {
+    Refresh,
+    Failed(Role),
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Input,
+    Output,
+    System,
+}
+
+#[derive(Default, Clone)]
+struct Wanted {
+    in_call: bool,
+    mic_test: bool,
+    input: Option<String>,
+    output: Option<String>,
+    system: Option<String>,
+}
+
+struct Shared {
+    callbacks: AudioCallbacks,
+    mixer: Mutex<Mixer>,
+    /// Недавно сыгранный звук — опора для эхоподавителя.
+    playback: Mutex<VecDeque<[f32; FRAME]>>,
+    processing: Mutex<VoiceProcessing>,
+    processing_version: AtomicU64,
+    wanted: Mutex<Wanted>,
+    master: AtomicU32,
+    in_call: AtomicBool,
+    mic_test: AtomicBool,
+    muted: AtomicBool,
+    deafened: AtomicBool,
+    push_to_talk: AtomicBool,
+    talking: AtomicBool,
+}
+
+impl Shared {
+    /// Сводит очередные 10 мс: стерео, 48 кГц.
+    fn render(&self) -> [f32; FRAME * 2] {
+        let mut stereo = [0.0; FRAME * 2];
+        let master = f32::from_bits(self.master.load(Relaxed));
+        // При заглушении сведение всё равно идёт: очереди не должны копиться.
+        self.mixer.lock().render(&mut stereo, master);
+        if self.deafened.load(Relaxed) && !self.mic_test.load(Relaxed) {
+            stereo.fill(0.0);
+        }
+        let mono = std::array::from_fn(|i| (stereo[i * 2] + stereo[i * 2 + 1]) / 2.0);
+        let mut playback = self.playback.lock();
+        // Микрофон мог не открыться — не копим вечно.
+        if playback.len() >= 50 {
+            playback.pop_front();
+        }
+        playback.push_back(mono);
+        stereo
+    }
+}
+
+/// Источник в микшере, через который пользователь слышит себя в проверке микрофона.
+const SELF_SOURCE: u32 = 0;
+
+pub struct AudioEngine {
+    shared: Arc<Shared>,
+    commands: mpsc::Sender<Command>,
+}
+
+impl AudioEngine {
+    pub fn new(settings: &AudioSettings, callbacks: AudioCallbacks) -> Self {
+        let shared = Arc::new(Shared {
+            callbacks,
+            mixer: Mutex::default(),
+            playback: Mutex::default(),
+            processing: Mutex::new(settings.processing.clone()),
+            processing_version: AtomicU64::new(0),
+            wanted: Mutex::new(Wanted {
+                input: settings.input.clone(),
+                output: settings.output.clone(),
+                ..Default::default()
+            }),
+            master: AtomicU32::new(settings.output_volume.to_bits()),
+            in_call: AtomicBool::new(false),
+            mic_test: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
+            deafened: AtomicBool::new(false),
+            push_to_talk: AtomicBool::new(settings.push_to_talk),
+            talking: AtomicBool::new(false),
+        });
+        let (commands, inbox) = mpsc::channel();
+        platform::watch_devices(&commands);
+        let (worker_shared, worker_commands) = (shared.clone(), commands.clone());
+        thread::Builder::new()
+            .name("audio-control".into())
+            .spawn(move || control_loop(worker_shared, worker_commands, inbox))
+            .expect("не удалось создать поток аудио");
+        Self { shared, commands }
+    }
+
+    /// Применяет настройки на лету; звонок не прерывается.
+    pub fn apply(&self, settings: &AudioSettings) {
+        *self.shared.processing.lock() = settings.processing.clone();
+        self.shared.processing_version.fetch_add(1, Relaxed);
+        self.shared.master.store(settings.output_volume.to_bits(), Relaxed);
+        self.shared.push_to_talk.store(settings.push_to_talk, Relaxed);
+        self.update(|w| {
+            w.input = settings.input.clone();
+            w.output = settings.output.clone();
+        });
+    }
+
+    pub fn set_in_call(&self, active: bool) {
+        self.shared.in_call.store(active, Relaxed);
+        if !active {
+            self.shared.mixer.lock().clear();
+        }
+        self.update(|w| {
+            w.in_call = active;
+            if !active {
+                w.system = None;
+            }
+        });
+    }
+
+    /// Проверка микрофона: пользователь слышит себя уже после обработки.
+    pub fn set_mic_test(&self, active: bool) {
+        self.shared.mic_test.store(active, Relaxed);
+        if !active {
+            self.shared.mixer.lock().remove(SELF_SOURCE);
+        }
+        self.update(|w| w.mic_test = active);
+    }
+
+    /// Захват системного звука для стрима; `None` — остановить.
+    pub fn set_system_capture(&self, device: Option<String>) {
+        self.update(|w| w.system = device);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Relaxed);
+    }
+
+    pub fn set_deafened(&self, deafened: bool) {
+        self.shared.deafened.store(deafened, Relaxed);
+    }
+
+    /// Нажата ли сейчас кнопка рации.
+    pub fn set_talking(&self, talking: bool) {
+        self.shared.talking.store(talking, Relaxed);
+    }
+
+    pub fn mixer(&self) -> parking_lot::MutexGuard<'_, Mixer> {
+        self.shared.mixer.lock()
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Wanted)) {
+        change(&mut self.shared.wanted.lock());
+        let _ = self.commands.send(Command::Refresh);
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Quit);
+    }
+}
+
+/// Открытое устройство вместе с тем, что его открыло.
+struct Active {
+    /// Что просил пользователь.
+    requested: Option<String>,
+    /// Что открыли на деле.
+    actual: Option<String>,
+    _capture: Capture,
+}
+
+fn control_loop(
+    shared: Arc<Shared>,
+    commands: mpsc::Sender<Command>,
+    inbox: mpsc::Receiver<Command>,
+) {
+    let mut input: Option<Active> = None;
+    let mut output: Option<Active> = None;
+    let mut system: Option<Active> = None;
+    let mut known: Option<AudioDevices> = None;
+    let mut last_error: Option<(String, Instant)> = None;
+    let mut natural = false;
+    let mut idle = false;
+
+    loop {
+        match inbox.recv_timeout(if idle { platform::IDLE_POLL } else { Duration::from_secs(2) }) {
+            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Command::Failed(Role::Input)) => input = None,
+            Ok(Command::Failed(Role::Output)) => output = None,
+            Ok(Command::Failed(Role::System)) => system = None,
+            Ok(Command::Refresh) | Err(RecvTimeoutError::Timeout) => {}
+        }
+
+        let devices = list_devices();
+        if known.as_ref().is_some_and(|k| *k != devices) {
+            (shared.callbacks.devices_changed)();
+        }
+
+        let wanted = shared.wanted.lock().clone();
+        let playing = wanted.in_call || wanted.mic_test;
+        idle = !playing && wanted.system.is_none();
+        let now_natural = platform::natural_microphone(&shared.processing.lock());
+        if now_natural != natural {
+            natural = now_natural;
+            input = None;
+        }
+        let default_of = |list: &[p2c_shared::AudioDevice]| {
+            list.iter().find(|d| d.is_default).map(|d| d.id.clone())
+        };
+        let mut errors = Vec::new();
+        refresh(&mut output, playing, &wanted.output, default_of(&devices.outputs), || {
+            platform::open_output(&shared, &commands, wanted.output.as_deref())
+        })
+        .unwrap_or_else(|e| errors.push(format!("Не открыть вывод звука: {e:#}")));
+        refresh(&mut input, playing, &wanted.input, default_of(&devices.inputs), || {
+            platform::open_microphone(&shared, &commands, wanted.input.as_deref())
+        })
+        .unwrap_or_else(|e| errors.push(format!("Не открыть микрофон: {e:#}")));
+        refresh(
+            &mut system,
+            wanted.system.is_some(),
+            &wanted.system,
+            wanted.system.clone(),
+            || {
+                let id = wanted.system.as_deref().unwrap_or_default();
+                platform::open_system(&shared, &commands, id)
+            },
+        )
+        .unwrap_or_else(|e| errors.push(format!("Не захватить звук для стрима: {e:#}")));
+        known = Some(devices);
+
+        // Попытки повторяются каждые две секунды, но одну и ту же беду показываем редко.
+        if let Some(text) = errors.into_iter().next() {
+            let repeated = last_error
+                .as_ref()
+                .is_some_and(|(t, at)| *t == text && at.elapsed() < Duration::from_secs(30));
+            if !repeated {
+                tracing::warn!("{text}");
+                (shared.callbacks.error)(text.clone());
+                last_error = Some((text, Instant::now()));
+            }
+        }
+    }
+}
+
+/// Приводит одно устройство к желаемому состоянию.
+fn refresh(
+    slot: &mut Option<Active>,
+    running: bool,
+    requested: &Option<String>,
+    default: Option<String>,
+    open: impl FnOnce() -> Result<(Option<String>, Capture)>,
+) -> Result<()> {
+    if !running {
+        *slot = None;
+        return Ok(());
+    }
+    if let Some(active) = slot {
+        let same_request = active.requested == *requested;
+        // «По умолчанию» следует за системой, а явный выбор возвращается, когда
+        // выдернутое устройство подключили обратно.
+        let up_to_date = match requested {
+            None => active.actual == default,
+            Some(id) => active.actual.as_ref() == Some(id) || active.actual == default,
+        };
+        if same_request && up_to_date {
+            return Ok(());
+        }
+    }
+    // Сначала закрываем старое: некоторые драйверы не дают открыть два потока сразу.
+    *slot = None;
+    let (actual, capture) = open()?;
+    *slot = Some(Active { requested: requested.clone(), actual, _capture: capture });
+    Ok(())
+}
+
+struct MicrophoneState {
+    shared: Arc<Shared>,
+    chain: VoiceChain,
+    version: u64,
+    released_at: Option<Instant>,
+}
+
+impl MicrophoneState {
+    fn new(shared: Arc<Shared>) -> Self {
+        let version = shared.processing_version.load(Relaxed);
+        let chain = VoiceChain::new(shared.processing.lock().clone());
+        shared.playback.lock().clear();
+        Self { shared, chain, version, released_at: None }
+    }
+
+    fn process(&mut self, frame: &[f32; FRAME]) {
+        let shared = self.shared.clone();
+        let version = shared.processing_version.load(Relaxed);
+        if version != self.version {
+            self.version = version;
+            self.chain.configure(shared.processing.lock().clone());
+        }
+        let mic_test = shared.mic_test.load(Relaxed);
+        let played = std::mem::take(&mut *shared.playback.lock());
+        if !mic_test {
+            // В проверке микрофона в колонках звучит сам пользователь — его глушить нельзя.
+            played.iter().for_each(|f| self.chain.feed_playback(f));
+        }
+
+        let transmit = !shared.muted.load(Relaxed) && self.push_to_talk_open();
+        let in_call = shared.in_call.load(Relaxed);
+        let heard = mic_test || (transmit && in_call);
+        let mut frame = *frame;
+        let mut level =
+            if heard { self.chain.process(&mut frame) } else { self.chain.idle(&mut frame) };
+        level.open &= transmit;
+        (shared.callbacks.level)(level);
+
+        if mic_test {
+            let stereo: Vec<i16> = frame.iter().flat_map(|s| [to_i16(*s); 2]).collect();
+            shared.mixer.lock().push(SELF_SOURCE, &stereo);
+        }
+        if transmit && in_call {
+            (shared.callbacks.voice)(&frame.map(to_i16));
+        }
+    }
+
+    /// Рация держится открытой ещё 200 мс, чтобы не обрезать последнее слово.
+    fn push_to_talk_open(&mut self) -> bool {
+        if !self.shared.push_to_talk.load(Relaxed) {
+            return true;
+        }
+        if self.shared.talking.load(Relaxed) {
+            self.released_at = Some(Instant::now());
+            return true;
+        }
+        self.released_at.is_some_and(|t| t.elapsed() < Duration::from_millis(200))
+    }
+}

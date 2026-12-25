@@ -1,0 +1,19 @@
+/target
+/src-tauri/gen/schemas
+/src-tauri/gen/android/.gradle
+/src-tauri/gen/android/**/build
+/src-tauri/gen/android/local.properties
+/src-tauri/gen/android/key.properties
+/src-tauri/gen/android/**/jniLibs
+
+# Ничего личного: ключи, коды подключения и данные входа сюда не попадают никогда.
+.env
+.env.*
+*.jks
+*.keystore
+*.key
+*.password
+*.p2call
+connection*.txt
+supabase/.temp
+supabase/.branches

@@ -1,0 +1,495 @@
+//! Знакомые, их ключи и переписка.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use p2c_crypto::{Binding, PublicKey, safety_code};
+use serde_json::{Value, json};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use crate::core::{Core, Online, channel, dm, now};
+use crate::history::{Body, Message, Page};
+use crate::model::*;
+use crate::store::{Account, Chat, Person, Trust};
+
+/// Сколько верить тому, что сервер сказал о ключах: новое устройство должно получать письма.
+const FRESH: Duration = Duration::from_secs(20);
+const PAGE: usize = 60;
+/// Сколько конвертов отправлять одним запросом.
+const PARCEL: usize = 100;
+
+/// Кому адресован разговор.
+enum Place {
+    Person(String),
+    Channel { server: String, id: String },
+}
+
+impl Core {
+    fn place(&self, online: &Online, chat: &str) -> Result<Place> {
+        if let Some(user) = chat.strip_prefix("dm:") {
+            return Ok(Place::Person(user.to_owned()));
+        }
+        let id = chat.strip_prefix("ch:").context("неизвестный разговор")?;
+        let server = self.account(online, |account| {
+            let known = account.servers.iter().find(|s| {
+                s.channels.iter().any(|c| c.id == id && c.kind == ChannelKind::Text)
+            });
+            known.map(|server| server.id.clone())
+        });
+        let server = server.context("Этого канала больше нет")?;
+        Ok(Place::Channel { server, id: id.to_owned() })
+    }
+
+    // ---------------------------------------------------------------- знакомства
+
+    /// Спрашивает у сервера имена и ключи. `force` — даже если спрашивали только что.
+    pub(crate) async fn learn(&self, online: &Online, users: &[String], force: bool) -> Result<()> {
+        let stale: Vec<&String> = {
+            let met = online.met.lock();
+            let fresh = |user: &String| met.get(user).is_some_and(|at| at.elapsed() < FRESH);
+            users.iter().filter(|user| force || !fresh(user)).collect()
+        };
+        for part in stale.chunks(200) {
+            let cards: Vec<Card> =
+                online.client.call("people", json!({ "p_users": part })).await?;
+            let mut changed = Vec::new();
+            self.change_account(online, |account| {
+                for card in cards {
+                    let devices: BTreeMap<_, _> = card
+                        .devices
+                        .into_iter()
+                        .filter(|device| PublicKey::parse(&device.key).is_ok())
+                        .map(|device| (device.id, device.key))
+                        .collect();
+                    let Profile { id, username, name } = card.profile;
+                    online.met.lock().insert(id.clone(), Instant::now());
+                    let person = account.people.entry(id.clone()).or_default();
+                    (person.username, person.name) = (username, name);
+                    if person.meet(devices) && person.contact {
+                        changed.push(id);
+                    }
+                }
+            })?;
+            for user in changed {
+                let id = Uuid::new_v4();
+                let note = Message { id, from: user.clone(), at: now(), body: Body::NewDevice };
+                self.record(online, &dm(&user), note, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn person(&self, online: &Online, user: &str) -> Option<Person> {
+        self.account(online, |account| account.people.get(user).cloned())
+    }
+
+    pub(crate) fn profile(&self, online: &Online, user: &str) -> Profile {
+        self.account(online, |account| {
+            if let Some(me) = account.me.as_ref().filter(|me| me.id == user) {
+                return me.clone();
+            }
+            let person = account.people.get(user).cloned().unwrap_or_default();
+            Profile { id: user.to_owned(), username: person.username, name: person.name }
+        })
+    }
+
+    /// Ключ устройства. Незнакомое — ещё не повод для тревоги: сначала переспросим сервер.
+    pub(crate) async fn key(&self, online: &Online, user: &str, device: &str) -> Option<PublicKey> {
+        for force in [false, true] {
+            let known = self.person(online, user);
+            if let Some(key) = known.as_ref().and_then(|person| person.devices.get(device)) {
+                return PublicKey::parse(key).ok();
+            }
+            if !force && let Err(error) = self.learn(online, &[user.to_owned()], true).await {
+                tracing::info!("ключи: {}", p2c_net::explain(&error));
+                return None;
+            }
+        }
+        None
+    }
+
+    pub async fn add_contact(&self, login: &str) -> Result<String> {
+        let online = self.online()?;
+        let login = login.trim().trim_start_matches('@').to_lowercase();
+        let found: Option<Profile> =
+            online.client.call("find_user", json!({ "p_login": login })).await?;
+        let found = found.context("Такого логина нет")?;
+        if found.id == online.user {
+            bail!("Это вы");
+        }
+        self.open_chat(&found.id).await?;
+        Ok(found.id)
+    }
+
+    /// Заводит личную переписку с человеком, например, с сервера.
+    pub async fn open_chat(&self, user: &str) -> Result<()> {
+        let online = self.online()?;
+        if user == online.user {
+            bail!("Это вы");
+        }
+        self.learn(&online, &[user.to_owned()], false).await?;
+        self.change_account(&online, |account| {
+            account.people.entry(user.to_owned()).or_default().contact = true;
+            let chat = account.chats.entry(dm(user)).or_default();
+            chat.last = chat.last.max(now());
+        })
+    }
+
+    /// Убирает человека из списка вместе с перепиской на этом устройстве.
+    pub fn remove_contact(&self, user: &str) -> Result<()> {
+        let online = self.online()?;
+        self.forget_history(&dm(user))?;
+        self.change_account(&online, |account| {
+            if let Some(person) = account.people.get_mut(user) {
+                person.contact = false;
+            }
+        })
+    }
+
+    pub async fn set_blocked(&self, user: &str, blocked: bool) -> Result<()> {
+        let online = self.online()?;
+        let arguments = json!({ "p_user": user, "p_blocked": blocked });
+        online.client.call::<()>("set_blocked", arguments).await?;
+        self.change_account(&online, |account| {
+            account.people.entry(user.to_owned()).or_default().blocked = blocked;
+        })
+    }
+
+    /// Код безопасности: если он одинаковый у обоих, ключи никто не подменил.
+    pub async fn safety(&self, user: &str) -> Result<Safety> {
+        let online = self.online()?;
+        let people = [user.to_owned(), online.user.clone()];
+        self.learn(&online, &people, true).await?;
+        let (person, mut own) = self.account(&online, |account| {
+            let own = account.people.get(&online.user).map(Person::keys).unwrap_or_default();
+            (account.people.get(user).cloned().unwrap_or_default(), own)
+        });
+        // Свой ключ берём у себя: сервер мог бы о нём и соврать.
+        if !own.contains(&online.identity.public) {
+            own.push(online.identity.public.clone());
+        }
+        let code = safety_code((&online.user, &own), (user, &person.keys()));
+        Ok(Safety { code, devices: person.devices.len(), trust: person.trust })
+    }
+
+    /// `verified` — код сверили; иначе — просто согласились на новые ключи.
+    pub fn trust(&self, user: &str, verified: bool) -> Result<()> {
+        let online = self.online()?;
+        self.change_account(&online, |account| {
+            let person = account.people.entry(user.to_owned()).or_default();
+            person.trust = if verified { Trust::Verified } else { Trust::Unchecked };
+        })
+    }
+
+    /// Ключи, которым можно писать и звонить. После сверки новому устройству молча не доверяем.
+    pub(crate) fn trusted(&self, online: &Online, user: &str) -> Result<BTreeMap<String, PublicKey>> {
+        let person = self.person(online, user).unwrap_or_default();
+        if person.trust == Trust::Changed {
+            bail!(
+                "У собеседника новое устройство, а код безопасности вы сверяли до этого. \
+                 Сверьте его заново или подтвердите новый ключ"
+            );
+        }
+        let keys = person.devices.iter();
+        Ok(keys.filter_map(|(id, key)| Some((id.clone(), PublicKey::parse(key).ok()?))).collect())
+    }
+
+    // ---------------------------------------------------------------- переписка
+
+    fn chat_file(&self, online: &Online, chat: &str) -> Result<String> {
+        let known = |account: &Account| account.chats.get(chat).map(|chat| chat.file.clone());
+        if let Some(file) = self.account(online, known).filter(|file| !file.is_empty()) {
+            return Ok(file);
+        }
+        self.change_account(online, |account| {
+            let chat = account.chats.entry(chat.to_owned()).or_default();
+            if chat.file.is_empty() {
+                chat.file = Uuid::new_v4().simple().to_string();
+            }
+            chat.file.clone()
+        })
+    }
+
+    /// Сохраняет сообщение и показывает его. `false` — такое уже было.
+    pub(crate) fn record(
+        &self,
+        online: &Online,
+        chat: &str,
+        message: Message,
+        unread: bool,
+    ) -> Result<bool> {
+        let file = self.chat_file(online, chat)?;
+        if !self.vault()?.history.lock().add(&file, &message)? {
+            return Ok(false);
+        }
+        let unread = unread && !self.is_viewing(chat);
+        self.change_account(online, |account| {
+            let known: &mut Chat = account.chats.entry(chat.to_owned()).or_default();
+            known.last = known.last.max(message.at);
+            known.unread += u32::from(unread);
+        })?;
+        self.emit(Event::Message { chat: chat.to_owned(), message });
+        Ok(true)
+    }
+
+    pub fn history(&self, chat: &str, before: Option<usize>) -> Result<Page> {
+        let online = self.online()?;
+        let file = self.chat_file(&online, chat)?;
+        self.vault()?.history.lock().page(&file, before, PAGE)
+    }
+
+    /// Стирает переписку на этом устройстве; у собеседника она остаётся.
+    pub fn forget_history(&self, chat: &str) -> Result<()> {
+        let online = self.online()?;
+        let removed = self.change_account(&online, |account| account.chats.remove(chat))?;
+        match removed {
+            Some(chat) => self.vault()?.history.lock().forget(&chat.file),
+            None => Ok(()),
+        }
+    }
+
+    pub async fn send(&self, chat: &str, text: &str) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(());
+        }
+        if text.len() > 8000 {
+            bail!("Сообщение слишком длинное: разделите его на части");
+        }
+        let online = self.online()?;
+        let id = Uuid::new_v4();
+        self.mail(&online, chat, id, &Letter::Text { text: text.to_owned() }).await?;
+        let body = Body::Text { text: text.to_owned() };
+        self.record(&online, chat, Message { id, from: online.user.clone(), at: now(), body }, false)?;
+        Ok(())
+    }
+
+    /// Запечатывает письмо отдельно для каждого устройства и отдаёт серверу.
+    pub(crate) async fn mail(
+        &self,
+        online: &Online,
+        chat: &str,
+        id: Uuid,
+        letter: &Letter,
+    ) -> Result<()> {
+        let from = online.device().context("Нет связи с сервером")?;
+        let place = self.place(online, chat)?;
+        let (people, channel) = match &place {
+            Place::Person(user) => (vec![user.clone()], None),
+            Place::Channel { server, id } => {
+                let members = self.account(online, |account| {
+                    let server = account.servers.iter().find(|known| known.id == *server);
+                    let members = server.into_iter().flat_map(|server| &server.members);
+                    members.map(|member| member.id.clone()).collect::<Vec<_>>()
+                });
+                (members, Some(id.clone()))
+            }
+        };
+        let people: Vec<String> = people.into_iter().filter(|user| *user != online.user).collect();
+        self.learn(online, &people, false).await?;
+
+        let (text, number) = (serde_json::to_vec(letter)?, id.to_string());
+        let mut items = Vec::new();
+        for user in &people {
+            let keys = match self.trusted(online, user) {
+                Ok(keys) => keys,
+                Err(error) if channel.is_none() => return Err(error),
+                // В канале из-за одного человека остальные ждать не должны.
+                Err(_) => {
+                    let name = self.profile(online, user).name;
+                    self.notice(true, format!("{name} не получит сообщение: сверьте новый ключ"));
+                    continue;
+                }
+            };
+            for (device, key) in keys {
+                let binding = Binding {
+                    id: &number,
+                    place: channel.as_deref().unwrap_or_default(),
+                    from_device: &from,
+                    to_device: &device,
+                };
+                let body = online.identity.seal(&key, binding, &text)?;
+                items.push(json!({ "id": id, "to": device, "body": body }));
+            }
+        }
+        if items.is_empty() && channel.is_none() {
+            bail!("У этого человека не осталось ни одного устройства");
+        }
+        let mut sent = 0;
+        for part in items.chunks(PARCEL) {
+            let arguments = json!({ "p_from": from, "p_channel": channel, "p_items": part });
+            sent += online.client.call::<u32>("send_messages", arguments).await?;
+        }
+        if sent == 0 && channel.is_none() {
+            bail!("Сообщение не доставлено: этот человек не принимает от вас сообщения");
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn fetch_mail(self: &Arc<Self>, online: &Arc<Online>) {
+        let Some(device) = online.device() else { return };
+        loop {
+            let arguments = json!({ "p_device": device });
+            match online.client.call::<Vec<Envelope>>("fetch_mail", arguments).await {
+                Ok(letters) if letters.is_empty() => return,
+                Ok(letters) => {
+                    if !self.receive(online, letters).await {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    tracing::info!("почта: {}", p2c_net::explain(&error));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Читает письма и отпускает их с сервера. `false` — отпустить не вышло.
+    pub(crate) async fn receive(self: &Arc<Self>, online: &Online, letters: Vec<Envelope>) -> bool {
+        let Some(device) = online.device() else { return false };
+        let mut done = Vec::new();
+        for letter in letters.into_iter().filter(|letter| letter.to == device) {
+            let mail = letter.mail.clone();
+            match self.read(online, &device, letter).await {
+                Ok(()) => done.push(mail),
+                // Письмо останется на сервере, и его ещё раз заберут при следующей связи.
+                Err(error) => tracing::warn!("письмо: {error:#}"),
+            }
+        }
+        if done.is_empty() {
+            return false;
+        }
+        let arguments = json!({ "p_device": device, "p_mail": done });
+        match online.client.call::<()>("ack_mail", arguments).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::info!("почта: {}", p2c_net::explain(&error));
+                false
+            }
+        }
+    }
+
+    async fn read(self: &Arc<Self>, online: &Online, device: &str, letter: Envelope) -> Result<()> {
+        if letter.from == online.user {
+            return Ok(());
+        }
+        let chat = match &letter.channel {
+            None => dm(&letter.from),
+            Some(id) => {
+                let known = || {
+                    self.account(online, |account| {
+                        let server = account.servers.iter().find(|server| {
+                            server.channels.iter().any(|channel| channel.id == *id)
+                        });
+                        server.is_some_and(|s| s.members.iter().any(|m| m.id == letter.from))
+                    })
+                };
+                // Канал или участник могли появиться только что.
+                if !known()
+                    && let Ok(session) = self.online()
+                {
+                    self.refresh_servers(&session).await;
+                }
+                if !known() {
+                    tracing::info!("письмо в чужой канал отброшено");
+                    return Ok(());
+                }
+                channel(id)
+            }
+        };
+        let key = self.key(online, &letter.from, &letter.device).await;
+        let person = self.person(online, &letter.from).unwrap_or_default();
+        if person.blocked {
+            return Ok(());
+        }
+        let number = letter.id.to_string();
+        let binding = Binding {
+            id: &number,
+            place: letter.channel.as_deref().unwrap_or_default(),
+            from_device: &letter.device,
+            to_device: device,
+        };
+        let opened = key.context("отправитель неизвестен").and_then(|key| {
+            let text = online.identity.open(&key, binding, &letter.body)?;
+            Ok(serde_json::from_slice::<Letter>(&text)?)
+        });
+        let body = match opened {
+            Ok(Letter::Text { text }) => Body::Text { text },
+            Ok(Letter::Missed) => Body::Call { mine: false, seconds: None },
+            Err(error) => {
+                tracing::warn!("письмо не расшифровать: {error:#}");
+                Body::Unreadable
+            }
+        };
+        if letter.channel.is_none() && !person.contact {
+            self.change_account(online, |account| {
+                account.people.entry(letter.from.clone()).or_default().contact = true;
+            })?;
+        }
+        let alert = self.alert(online, &chat, &letter.from, &body);
+        let message = Message { id: letter.id, from: letter.from, at: letter.at, body };
+        if self.record(online, &chat, message, true)? && !self.is_viewing(&chat) {
+            self.emit(Event::Alert(alert));
+        }
+        Ok(())
+    }
+
+    fn alert(&self, online: &Online, chat: &str, from: &str, body: &Body) -> Alert {
+        let name = self.profile(online, from).name;
+        let title = match chat.strip_prefix("ch:") {
+            None => name,
+            Some(id) => self.account(online, |account| {
+                let channels = account.servers.iter().flat_map(|server| &server.channels);
+                let title = channels.filter(|c| c.id == id).map(|c| c.name.clone()).next();
+                format!("{name} — #{}", title.unwrap_or_default())
+            }),
+        };
+        let text = match body {
+            Body::Text { text } if self.settings().notify_text => text.chars().take(200).collect(),
+            Body::Call { .. } => "Пропущенный звонок".to_owned(),
+            _ => "Новое сообщение".to_owned(),
+        };
+        Alert { chat: chat.to_owned(), title, text }
+    }
+
+    // ---------------------------------------------------------------- сигналы
+
+    /// Сигнал звонка. Отправителя подставил сервер, а подлинность проверит само рукопожатие.
+    pub(crate) async fn on_signal(&self, online: &Online, mut signal: Value) {
+        let text = |name: &str| signal[name].as_str().unwrap_or_default().to_owned();
+        let (to, user, device) = (text("to"), text("from"), text("device"));
+        if Some(&to) != online.device().as_ref() || Some(&device) == online.device().as_ref() {
+            return;
+        }
+        let Some(key) = self.key(online, &user, &device).await else {
+            tracing::info!("сигнал от незнакомого устройства отброшен");
+            return;
+        };
+        if !self.person(online, &user).is_some_and(|person| person.blocked) {
+            self.voice.signal(user, device, key, signal["body"].take());
+        }
+    }
+
+    /// Можно ли этому человеку звонить нам: только знакомым и соседям по серверу.
+    pub(crate) fn may_ring(&self, online: &Online, user: &str) -> bool {
+        self.account(online, |account| {
+            let person = account.people.get(user);
+            let neighbour = || {
+                let mut members = account.servers.iter().flat_map(|server| &server.members);
+                members.any(|member| member.id == user)
+            };
+            person.is_some_and(|p| !p.blocked && p.trust != Trust::Changed && (p.contact || neighbour()))
+        })
+    }
+
+    pub(crate) fn is_member(&self, online: &Online, server: &str, user: &str) -> bool {
+        self.account(online, |account| {
+            let server = account.servers.iter().find(|known| known.id == server);
+            server.is_some_and(|server| server.members.iter().any(|member| member.id == user))
+        })
+    }
+}

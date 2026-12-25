@@ -1,0 +1,242 @@
+//! Две стороны прямого разговора. Сервер не нужен, а кодеки, шифрование и сеть настоящие.
+#![cfg(not(target_os = "android"))]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Duration;
+
+use p2c_calls::*;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, interval, timeout};
+
+const VOICE: LinkId = 1;
+const STREAM: LinkId = 2;
+const TONE: f32 = 440.0;
+const GREY: u8 = 180;
+const SIZE: VideoSize = VideoSize { width: 320, height: 180, fps: 30 };
+
+type Events = mpsc::UnboundedReceiver<EngineEvent>;
+
+struct Side {
+    engine: Arc<CallEngine>,
+    events: Events,
+}
+
+/// Два движка, чьи сигналы доходят друг до друга с задержкой, как через настоящий сервер.
+fn sides(delay: Duration) -> ([Side; 2], Arc<AtomicUsize>) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let make = || {
+        let (events, received) = mpsc::unbounded_channel();
+        let (signal, signals) = mpsc::unbounded_channel();
+        let engine = CallEngine::new(Box::new(move |event| match event {
+            EngineEvent::Signal { link, data } => drop(signal.send((link, data))),
+            other => drop(events.send(other)),
+        }));
+        (Side { engine: Arc::new(engine.unwrap()), events: received }, signals)
+    };
+    let ((a, from_a), (b, from_b)) = (make(), make());
+    for (target, mut signals) in [(b.engine.clone(), from_a), (a.engine.clone(), from_b)] {
+        let count = count.clone();
+        tokio::spawn(async move {
+            while let Some((link, data)) = signals.recv().await {
+                count.fetch_add(1, Relaxed);
+                tokio::time::sleep(delay).await;
+                let _ = target.signal(link, &data).await;
+            }
+        });
+    }
+    ([a, b], count)
+}
+
+async fn wait<T>(side: &mut Side, mut check: impl FnMut(EngineEvent) -> Option<T>) -> T {
+    let search = async {
+        loop {
+            if let Some(found) = check(side.events.recv().await.expect("движок остановлен")) {
+                return found;
+            }
+        }
+    };
+    timeout(Duration::from_secs(20), search).await.expect("не дождались")
+}
+
+async fn connect(a: &mut Side, b: &mut Side, link: LinkId, keys: [u8; 2], tracks: [Tracks; 2]) {
+    let [ours, theirs] = tracks;
+    b.engine.open(link, &[keys[1]; 256], false, &[], theirs).await.unwrap();
+    a.engine.open(link, &[keys[0]; 256], true, &[], ours).await.unwrap();
+}
+
+async fn connected(side: &mut Side, wanted: LinkId) {
+    wait(side, |event| {
+        let EngineEvent::Connection { link, state } = event else { return None };
+        (link == wanted && state == ConnectionState::Connected).then_some(())
+    })
+    .await;
+}
+
+fn hum(engine: Arc<CallEngine>, link: LinkId, channels: usize) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = interval(Duration::from_millis(10));
+        for start in (0..).step_by(480) {
+            tick.tick().await;
+            let sound = (start..start + 480).flat_map(|i| {
+                let phase = i as f32 * TONE / 48_000.0;
+                let sample = ((phase.fract() * std::f32::consts::TAU).sin() * 12_000.0) as i16;
+                std::iter::repeat_n(sample, channels)
+            });
+            let _ = engine.send_audio(link, &sound.collect::<Vec<_>>()).await;
+        }
+    })
+}
+
+/// Доля энергии звука, которая приходится на частоту тона: 1 — чистый тон, 0 — его нет.
+fn purity(samples: &[f32]) -> f32 {
+    let (mut re, mut im, mut energy) = (0.0, 0.0, 0.0);
+    for (i, sample) in samples.iter().enumerate() {
+        let (sin, cos) = ((i as f32 * TONE / 48_000.0).fract() * std::f32::consts::TAU).sin_cos();
+        re += sample * cos;
+        im += sample * sin;
+        energy += sample * sample;
+    }
+    2.0 * (re * re + im * im) / (samples.len() as f32 * energy.max(1.0))
+}
+
+async fn hears(side: &mut Side, wanted: LinkId) {
+    let mut heard = Vec::new();
+    wait(side, |event| {
+        let EngineEvent::Audio(people) = event else { return None };
+        for (_, stereo) in people.iter().filter(|(link, _)| *link == wanted) {
+            assert_eq!(stereo.len(), 960, "ждём 10 мс стерео");
+            heard.extend(stereo.chunks(2).map(|pair| f32::from(pair[0])));
+        }
+        // Начало искажено подстройкой буферов, поэтому слушаем последние 200 мс.
+        let last = &heard[heard.len().saturating_sub(9_600)..];
+        let loud = last.iter().fold(0.0f32, |m, s| m.max(s.abs())) > 6_000.0;
+        (last.len() == 9_600 && loud && purity(last) > 0.95).then_some(())
+    })
+    .await;
+}
+
+fn show(engine: Arc<CallEngine>, link: LinkId) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let (width, height) = (SIZE.width as u32, SIZE.height as u32);
+        let mut data = vec![GREY; (width * height) as usize];
+        data.resize(data.len() * 3 / 2, 128);
+        let source = FrameSource::Own(Capture::Screen);
+        let frame = VideoFrame { source, width, height, rotation: 0, data };
+        let start = Instant::now();
+        let mut tick = interval(Duration::from_millis(33));
+        loop {
+            tick.tick().await;
+            let _ = engine.send_video(link, &frame, start.elapsed().as_millis() as i64).await;
+        }
+    })
+}
+
+async fn sees(side: &mut Side, wanted: LinkId) {
+    let frame = wait(side, |event| match event {
+        EngineEvent::Video(frame) if frame.source == FrameSource::Remote(wanted) => Some(frame),
+        _ => None,
+    })
+    .await;
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    assert_eq!(frame.data.len(), width * height * 3 / 2, "{width}×{height}");
+    let middle = frame.data[width * height / 2 + width / 2];
+    assert!(middle.abs_diff(GREY) < 12, "яркость {middle} вместо {GREY}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_and_stream_run_side_by_side() {
+    let ([mut a, mut b], signals) = sides(Duration::from_millis(80));
+    let voice = Tracks::default();
+    connect(&mut a, &mut b, VOICE, [7, 7], [voice.clone(), voice.clone()]).await;
+    let started = Instant::now();
+    connected(&mut a, VOICE).await;
+    connected(&mut b, VOICE).await;
+    println!("голос соединился за {:?}, сигналов: {signals:?}", started.elapsed());
+    let talk = [hum(a.engine.clone(), VOICE, 1), hum(b.engine.clone(), VOICE, 1)];
+    hears(&mut a, VOICE).await;
+    hears(&mut b, VOICE).await;
+
+    // Стрим идёт рядом отдельным соединением: картинка и стереозвук только в одну сторону.
+    let stream = Tracks { stereo: true, video: Some(Video::Frames(SIZE)) };
+    connect(&mut a, &mut b, STREAM, [9, 9], [stream, Tracks::default()]).await;
+    connected(&mut b, STREAM).await;
+    let play = [hum(a.engine.clone(), STREAM, 2), show(a.engine.clone(), STREAM)];
+    sees(&mut b, STREAM).await;
+    hears(&mut b, STREAM).await;
+
+    // Стрим закрыли — разговор продолжается.
+    play.iter().for_each(|task| task.abort());
+    a.engine.close(STREAM).await;
+    b.engine.close(STREAM).await;
+    while b.events.try_recv().is_ok() {}
+    hears(&mut b, VOICE).await;
+
+    // Камера включается посреди разговора и выключается обратно.
+    b.engine.set_tracks(VOICE, Tracks { stereo: false, video: Some(Video::Frames(SIZE)) }).await.unwrap();
+    let camera = show(b.engine.clone(), VOICE);
+    sees(&mut a, VOICE).await;
+    camera.abort();
+    b.engine.set_tracks(VOICE, voice).await.unwrap();
+    wait(&mut a, |event| {
+        matches!(event, EngineEvent::RemoteVideo { link: VOICE, active: false }).then_some(())
+    })
+    .await;
+
+    // Выключенный микрофон виден собеседнику без помощи сервера.
+    b.engine.set_muted(VOICE, true).await.unwrap();
+    wait(&mut a, |event| {
+        matches!(event, EngineEvent::RemoteMuted { link: VOICE, muted: true }).then_some(())
+    })
+    .await;
+    b.engine.set_muted(VOICE, false).await.unwrap();
+    wait(&mut a, |event| {
+        matches!(event, EngineEvent::RemoteMuted { link: VOICE, muted: false }).then_some(())
+    })
+    .await;
+    talk.iter().for_each(|task| task.abort());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sides_with_different_keys_never_connect() {
+    let ([mut a, mut b], _) = sides(Duration::from_millis(10));
+    let voice = Tracks::default();
+    connect(&mut a, &mut b, VOICE, [1, 2], [voice.clone(), voice.clone()]).await;
+    let met = timeout(Duration::from_secs(8), async {
+        tokio::select! { () = connected(&mut a, VOICE) => {}, () = connected(&mut b, VOICE) => {} }
+    });
+    assert!(met.await.is_err(), "соединились с разными ключами");
+}
+
+/// Захват живёт сам по себе, а зритель видит картинку прямо с источника.
+#[tokio::test(flavor = "multi_thread")]
+async fn screen_is_captured_by_the_link_itself() {
+    let file = std::env::temp_dir().join(format!("p2call-frames-{}.yuv", std::process::id()));
+    let picture = |size: VideoSize, seconds: usize| {
+        let mut picture = vec![GREY; size.width as usize * size.height as usize];
+        picture.resize(picture.len() * 3 / 2, 128);
+        picture.repeat(size.fps as usize * seconds)
+    };
+    // Сторожевой захват читает пять кадров в секунду, и файла ему хватит секунд на десять.
+    std::fs::write(&file, picture(VideoSize { fps: 5, ..SIZE }, 10)).unwrap();
+    let input = VideoInput { device: format!("file:{}", file.display()), size: SIZE };
+
+    let ([mut a, mut b], _) = sides(Duration::from_millis(30));
+    let started = Instant::now();
+    a.engine.start_capture(Capture::Screen, &input).await.unwrap();
+    let launched = started.elapsed();
+    assert!(launched < Duration::from_secs(3), "{launched:?}");
+
+    let stream = Tracks { stereo: true, video: Some(Video::Screen(input)) };
+    connect(&mut a, &mut b, STREAM, [5, 5], [stream, Tracks::default()]).await;
+    sees(&mut b, STREAM).await;
+    // Файл кончился через положенные десять секунд: значит, захват работал и без напарника.
+    wait(&mut a, |event| {
+        matches!(event, EngineEvent::CaptureEnded(Capture::Screen)).then_some(())
+    })
+    .await;
+    let lasted = started.elapsed().as_secs_f32();
+    assert!((9.0..13.0).contains(&lasted), "захват длился {lasted} с");
+    a.engine.stop_capture(Capture::Screen).await;
+    std::fs::remove_file(file).unwrap();
+}

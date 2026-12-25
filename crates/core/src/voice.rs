@@ -1,0 +1,440 @@
+//! Разговоры: личные звонки, голосовые каналы и стримы.
+//!
+//! Каждый с каждым соединён напрямую. Голос с камерой и стрим идут отдельными соединениями:
+//! так стрим получают только те, кто его смотрит. Всем управляет одна задача, поэтому события
+//! сервера, движка и человека не перемешиваются.
+
+mod room;
+mod view;
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use futures_util::future::join_all;
+use p2c_audio::{AudioCallbacks, AudioEngine};
+use p2c_calls::{
+    CallControl, CallEngine, Capture, EngineEvent, FrameSource, IceServer, LinkId, VideoFrame,
+    VideoInput, VideoSize,
+};
+use p2c_crypto::{Offer, PublicKey, Received};
+use p2c_shared::{AudioSettings, MicLevel, StreamQuality, VideoSources};
+use parking_lot::{Mutex, RwLock};
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use crate::core::Core;
+use crate::model::*;
+use crate::video::VideoHub;
+
+/// Камера в разговоре: каждому собеседнику она уходит отдельно, поэтому без излишеств.
+const CAMERA: VideoSize = VideoSize { width: 640, height: 360, fps: 30 };
+/// Серверы, через которые устройство узнаёт свой внешний адрес, если владелец не задал свои.
+const STUN: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
+/// Больше стримить с одного компьютера тяжело: каждому зрителю видео сжимается отдельно.
+const MAX_VIEWERS: usize = 10;
+
+pub struct Voice {
+    core: Weak<Core>,
+    calls: OnceLock<Arc<CallEngine>>,
+    pub audio: AudioEngine,
+    pub video: VideoHub,
+    orders: mpsc::UnboundedSender<Order>,
+    inbox: Mutex<Option<Inbox>>,
+    /// Последнее, что известно о разговоре: для интерфейса.
+    shown: Mutex<Shown>,
+    targets: RwLock<Targets>,
+    level: Mutex<MicLevel>,
+    servers: RwLock<Vec<IceServer>>,
+}
+
+struct Inbox {
+    orders: mpsc::UnboundedReceiver<Order>,
+    sound: mpsc::Receiver<(Track, Vec<i16>)>,
+}
+
+#[derive(Default)]
+struct Shown {
+    call: Option<CallView>,
+    incoming: Option<Profile>,
+    place: Option<(String, String)>,
+    live: bool,
+}
+
+/// Куда сейчас уходит своё и чьё приходит.
+#[derive(Default)]
+struct Targets {
+    voice: Vec<LinkId>,
+    stream: Vec<LinkId>,
+    /// Соединения, где слышен голос человека.
+    speakers: HashMap<LinkId, String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Track {
+    Voice,
+    System,
+}
+
+/// Что показать на стриме.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreamRequest {
+    pub device: String,
+    pub quality: StreamQuality,
+    /// Отдавать ли звук компьютера и с какого устройства.
+    pub sound: Option<String>,
+}
+
+type Done = oneshot::Sender<Result<()>>;
+
+enum Order {
+    Call(String),
+    Accept,
+    Decline,
+    Join { server: String, channel: String },
+    Leave,
+    Mute(bool),
+    Deafen(bool),
+    Camera(Option<String>),
+    Stream(Option<StreamRequest>),
+    Watch { device: String, on: bool },
+    /// Человек ответил на просьбу системы: захват начался или нет.
+    Captured(Capture, Result<()>),
+    Signal { user: String, device: String, key: PublicKey, body: Value },
+    Engine(EngineEvent),
+    /// Кто-то вошёл, вышел или исчез с сервера.
+    Places,
+    Volumes,
+    Tick,
+    Reset,
+    /// Просьба человека, который ждёт результата.
+    Asked(Box<Order>, Done),
+}
+
+impl Voice {
+    pub fn new(core: Weak<Core>) -> Arc<Self> {
+        let (orders, inbox) = mpsc::unbounded_channel();
+        let (to_send, sound) = mpsc::channel(64);
+        Arc::new_cyclic(|weak: &Weak<Self>| {
+            let microphone = to_send.clone();
+            let (level, notices, devices) = (weak.clone(), core.clone(), core.clone());
+            let audio = AudioEngine::new(
+                &AudioSettings::default(),
+                AudioCallbacks {
+                    voice: Box::new(move |samples| {
+                        let _ = microphone.try_send((Track::Voice, samples.to_vec()));
+                    }),
+                    system: Box::new(move |samples| {
+                        let _ = to_send.try_send((Track::System, samples.to_vec()));
+                    }),
+                    level: Box::new(move |now| {
+                        if let Some(voice) = level.upgrade() {
+                            *voice.level.lock() = now;
+                        }
+                    }),
+                    devices_changed: Box::new(move || {
+                        if let Some(core) = devices.upgrade() {
+                            core.emit(Event::DevicesChanged);
+                        }
+                    }),
+                    error: Box::new(move |text| {
+                        if let Some(core) = notices.upgrade() {
+                            core.notice(true, text);
+                        }
+                    }),
+                },
+            );
+            Self {
+                core,
+                calls: OnceLock::new(),
+                audio,
+                video: VideoHub::default(),
+                orders,
+                inbox: Mutex::new(Some(Inbox { orders: inbox, sound })),
+                shown: Mutex::default(),
+                targets: RwLock::default(),
+                level: Mutex::default(),
+                servers: RwLock::default(),
+            }
+        })
+    }
+
+    /// Поднимает движок соединений и задачи, которые им управляют.
+    pub fn start(self: &Arc<Self>) -> Result<()> {
+        let inbox = self.inbox.lock().take().context("голосовой контроллер уже запущен")?;
+        let (camera, camera_frames) = watch::channel(None);
+        let (screen, screen_frames) = watch::channel(None);
+        let voice = Arc::downgrade(self);
+        let calls = CallEngine::new(Box::new(move |event| {
+            let Some(voice) = voice.upgrade() else { return };
+            match event {
+                // Звук и видео идут напрямую: очередь добавила бы задержку.
+                EngineEvent::Audio(frames) => {
+                    let mut mixer = voice.audio.mixer();
+                    frames.iter().for_each(|(link, samples)| mixer.push(*link, samples));
+                }
+                EngineEvent::Video(frame) => {
+                    match frame.source {
+                        FrameSource::Own(Capture::Camera) => {
+                            camera.send_replace(Some(Arc::new(frame.clone())));
+                        }
+                        FrameSource::Own(Capture::Screen) => {
+                            screen.send_replace(Some(Arc::new(frame.clone())));
+                        }
+                        FrameSource::Remote(_) => {}
+                    }
+                    voice.video.store(frame);
+                }
+                other => drop(voice.orders.send(Order::Engine(other))),
+            }
+        }))?;
+        let calls = Arc::new(calls);
+        self.calls.set(calls.clone()).ok().context("движок уже создан")?;
+
+        tokio::spawn(send_sound(Arc::downgrade(self), calls.clone(), inbox.sound));
+        tokio::spawn(send_frames(Arc::downgrade(self), calls.clone(), camera_frames, Capture::Camera));
+        tokio::spawn(send_frames(Arc::downgrade(self), calls.clone(), screen_frames, Capture::Screen));
+        tokio::spawn(room::run(Arc::downgrade(self), calls, inbox.orders));
+        tokio::spawn(view::watch_levels(Arc::downgrade(self)));
+
+        let (orders, alive) = (self.orders.clone(), Arc::downgrade(self));
+        tokio::spawn(async move {
+            while alive.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let _ = orders.send(Order::Tick);
+            }
+        });
+        let voice = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let servers = resolve(STUN.iter().map(|host| (*host).to_owned()).collect()).await;
+            if let Some(voice) = voice.upgrade()
+                && voice.servers.read().is_empty()
+            {
+                *voice.servers.write() = servers;
+            }
+        });
+        Ok(())
+    }
+
+    fn calls(&self) -> Result<&Arc<CallEngine>> {
+        self.calls.get().context("Звонки ещё не готовы")
+    }
+
+    fn tell(&self, order: Order) {
+        let _ = self.orders.send(order);
+    }
+
+    async fn ask(&self, order: Order) -> Result<()> {
+        let (done, wait) = oneshot::channel();
+        self.tell(Order::Asked(Box::new(order), done));
+        wait.await.context("приложение закрывается")?
+    }
+
+    // ---------------------------------------------------------------- просьбы человека
+
+    pub async fn call(&self, user: &str) -> Result<()> {
+        request_permission("microphone", "Без доступа к микрофону не позвонить").await?;
+        // Свежие ключи: у собеседника могло появиться новое устройство.
+        let core = self.core.upgrade().context("приложение закрывается")?;
+        core.learn(&*core.online()?, &[user.to_owned()], true).await?;
+        self.ask(Order::Call(user.to_owned())).await
+    }
+
+    pub async fn accept(&self) -> Result<()> {
+        request_permission("microphone", "Без доступа к микрофону не ответить").await?;
+        self.ask(Order::Accept).await
+    }
+
+    pub async fn decline(&self) -> Result<()> {
+        self.ask(Order::Decline).await
+    }
+
+    pub async fn join(&self, server: &str, channel: &str) -> Result<()> {
+        request_permission("microphone", "Без доступа к микрофону в канал не войти").await?;
+        self.ask(Order::Join { server: server.to_owned(), channel: channel.to_owned() }).await
+    }
+
+    pub async fn hang_up(&self) {
+        let _ = self.ask(Order::Leave).await;
+    }
+
+    pub async fn mute(&self, muted: bool) -> Result<()> {
+        self.ask(Order::Mute(muted)).await
+    }
+
+    pub async fn deafen(&self, deafened: bool) -> Result<()> {
+        self.ask(Order::Deafen(deafened)).await
+    }
+
+    pub async fn camera(&self, device: Option<String>) -> Result<()> {
+        if device.is_some() {
+            request_permission("camera", "Нет доступа к камере").await?;
+        }
+        self.ask(Order::Camera(device)).await
+    }
+
+    pub async fn stream(&self, request: Option<StreamRequest>) -> Result<()> {
+        if request.is_some() {
+            request_permission("screen", "Без разрешения показать экран нельзя").await?;
+        }
+        self.ask(Order::Stream(request)).await
+    }
+
+    pub async fn watch(&self, device: &str, on: bool) -> Result<()> {
+        self.ask(Order::Watch { device: device.to_owned(), on }).await
+    }
+
+    pub async fn video_sources(&self) -> Result<VideoSources> {
+        self.calls()?;
+        CallEngine::video_sources().await
+    }
+
+    /// Кадр для интерфейса: `camera` и `screen` — свои, `v<номер>` — чужой.
+    pub fn frame(&self, key: &str, after: u32, max_width: u32) -> Vec<u8> {
+        let source = match key {
+            "camera" => FrameSource::Own(Capture::Camera),
+            "screen" => FrameSource::Own(Capture::Screen),
+            _ => match key.strip_prefix('v').and_then(|link| link.parse().ok()) {
+                Some(link) => FrameSource::Remote(link),
+                None => return Vec::new(),
+            },
+        };
+        self.video.packet(source, after, max_width)
+    }
+
+    // ---------------------------------------------------------------- новости от приложения
+
+    pub(crate) fn signal(&self, user: String, device: String, key: PublicKey, body: Value) {
+        self.tell(Order::Signal { user, device, key, body });
+    }
+
+    pub(crate) fn places_changed(&self) {
+        self.tell(Order::Places);
+    }
+
+    pub(crate) fn volumes_changed(&self) {
+        self.tell(Order::Volumes);
+    }
+
+    /// Вышли из аккаунта: разговор окончен.
+    pub(crate) fn reset(&self) {
+        self.tell(Order::Reset);
+    }
+
+    pub(crate) fn view(&self) -> (Option<CallView>, Option<Profile>) {
+        let shown = self.shown.lock();
+        (shown.call.clone(), shown.incoming.clone())
+    }
+
+    /// Что сообщить о себе на этом сервере.
+    pub(crate) fn whereabouts(&self, server: &str) -> Whereabouts {
+        let shown = self.shown.lock();
+        match &shown.place {
+            Some((known, channel)) if known == server => {
+                Whereabouts { channel: Some(channel.clone()), live: shown.live }
+            }
+            _ => Whereabouts::default(),
+        }
+    }
+
+    /// Свои STUN- и TURN-серверы владельца; пустой список оставляет общедоступные.
+    pub(crate) fn set_servers(self: &Arc<Self>, list: Vec<Value>) {
+        if list.is_empty() {
+            return;
+        }
+        let voice = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut servers = Vec::new();
+            for entry in list {
+                let text = |name: &str| entry[name].as_str().map(str::to_owned);
+                let Some(host) = text("host") else { continue };
+                let login = text("username").zip(text("password"));
+                let tcp = entry["tcp"].as_bool().unwrap_or(false);
+                let found = resolve(vec![host]).await.into_iter();
+                servers.extend(found.map(|server| IceServer { login: login.clone(), tcp, ..server }));
+            }
+            if let Some(voice) = voice.upgrade()
+                && !servers.is_empty()
+            {
+                *voice.servers.write() = servers;
+            }
+        });
+    }
+}
+
+/// Библиотеке нужны адреса, а не имена.
+async fn resolve(hosts: Vec<String>) -> Vec<IceServer> {
+    let find = hosts.into_iter().map(|host| async move {
+        let found = tokio::time::timeout(Duration::from_secs(10), tokio::net::lookup_host(&host));
+        let found: Vec<_> = match found.await {
+            Ok(Ok(found)) => found.collect(),
+            _ => {
+                tracing::info!("STUN-сервер не найден");
+                return None;
+            }
+        };
+        let address = |v4: bool| {
+            let mut fitting = found.iter().map(|address| address.ip()).filter(|ip| ip.is_ipv4() == v4);
+            fitting.next().map(|ip: IpAddr| ip.to_string()).unwrap_or_default()
+        };
+        Some(IceServer {
+            ipv4: address(true),
+            ipv6: address(false),
+            port: found.first()?.port(),
+            login: None,
+            tcp: false,
+        })
+    });
+    join_all(find).await.into_iter().flatten().collect()
+}
+
+/// Кадры звука идут строго по порядку, поэтому отправляет их одна задача.
+async fn send_sound(
+    voice: Weak<Voice>,
+    calls: Arc<CallEngine>,
+    mut sound: mpsc::Receiver<(Track, Vec<i16>)>,
+) {
+    while let Some((track, samples)) = sound.recv().await {
+        let Some(voice) = voice.upgrade() else { return };
+        let links = {
+            let targets = voice.targets.read();
+            if track == Track::Voice { targets.voice.clone() } else { targets.stream.clone() }
+        };
+        drop(voice);
+        // Соединение могло закрыться прямо сейчас — его кадр просто теряется.
+        join_all(links.iter().map(|link| calls.send_audio(*link, &samples))).await;
+    }
+}
+
+/// Раздаёт свои кадры всем, кому они нужны. Не успевает — пропускает, а не копит.
+async fn send_frames(
+    voice: Weak<Voice>,
+    calls: Arc<CallEngine>,
+    mut frames: watch::Receiver<Option<Arc<VideoFrame>>>,
+    capture: Capture,
+) {
+    let start = Instant::now();
+    while frames.changed().await.is_ok() {
+        let Some(frame) = frames.borrow_and_update().clone() else { continue };
+        let Some(voice) = voice.upgrade() else { return };
+        let links = {
+            let targets = voice.targets.read();
+            if capture == Capture::Camera { targets.voice.clone() } else { targets.stream.clone() }
+        };
+        drop(voice);
+        let time = start.elapsed().as_millis() as i64;
+        join_all(links.iter().map(|link| calls.send_video(*link, &frame, time))).await;
+    }
+}
+
+pub(crate) async fn request_permission(_kind: &'static str, _refusal: &str) -> Result<()> {
+    #[cfg(target_os = "android")]
+    if !p2c_calls::platform::request_permission(_kind).await? {
+        bail!("{_refusal}");
+    }
+    Ok(())
+}
