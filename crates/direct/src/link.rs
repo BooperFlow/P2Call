@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use crate::Doors;
+use crate::bulk::{Fetch, FileId, PIECE, Portion, Request, Wish};
 
 /// Сколько искать дорогу друг к другу.
 const KNOCKING: Duration = Duration::from_secs(12);
@@ -37,6 +38,12 @@ const GOT: u8 = 3;
 const BYE: u8 = 4;
 /// Какие части сообщения уже дошли.
 const HAVE: u8 = 5;
+/// Просьба о кусках файла, сам кусок и ответ, что файла нет.
+const WISH: u8 = 6;
+const BIT: u8 = 7;
+const NONE: u8 = 8;
+/// Сколько файлов получаем сразу.
+const FETCHES: usize = 4;
 
 #[derive(Debug)]
 pub enum Event {
@@ -46,6 +53,8 @@ pub enum Event {
     Message(Vec<u8>, Receipt),
     /// Сообщение с этой меткой собеседник получил и сохранил.
     Delivered(u64),
+    /// Собеседник просит куски файла: отвечают через [`Giver`].
+    Wish(Wish),
     /// Соединения больше нет; `reached` — было ли оно вообще.
     Down { reached: bool },
 }
@@ -67,6 +76,9 @@ impl Receipt {
 enum Order {
     Send(u64, Vec<u8>),
     Confirm(u32),
+    Fetch(Request),
+    Give(u32, u64, Vec<u8>),
+    Refuse(u32),
     Close,
 }
 
@@ -103,6 +115,8 @@ impl Link {
                 flying: BTreeMap::new(),
                 coming: BTreeMap::new(),
                 read: BTreeMap::new(),
+                fetches: BTreeMap::new(),
+                wanted: VecDeque::new(),
                 orders: weak,
                 tell: Box::new(tell),
             };
@@ -121,6 +135,38 @@ impl Link {
         }
         let _ = self.0.send(Order::Send(tag, data));
         Ok(())
+    }
+
+    /// Просит у собеседника файл, начиная с куска `from`. Куски придут в `sink` по порядку; если он
+    /// закрылся раньше последнего, соединение прервалось, и продолжить можно с того же места.
+    pub fn fetch(&self, file: FileId, size: u64, from: u64, sink: mpsc::Sender<Portion>) {
+        let _ = self.0.send(Order::Fetch(Request { file, size, from, sink }));
+    }
+
+    /// То, чем отвечают на просьбы: его можно отдать другому потоку, пока он читает диск.
+    pub fn giver(&self) -> Giver {
+        Giver(self.0.downgrade())
+    }
+}
+
+/// Отвечает на просьбы о файлах; соединение собой не удерживает.
+#[derive(Clone)]
+pub struct Giver(mpsc::WeakUnboundedSender<Order>);
+
+impl Giver {
+    pub fn give(&self, wish: &Wish, index: u64, data: Vec<u8>) {
+        if let Some(orders) = self.0.upgrade()
+            && data.len() <= PIECE
+        {
+            let _ = orders.send(Order::Give(wish.token, index, data));
+        }
+    }
+
+    /// Такого файла больше нет, или он не для этого собеседника.
+    pub fn refuse(&self, wish: &Wish) {
+        if let Some(orders) = self.0.upgrade() {
+            let _ = orders.send(Order::Refuse(wish.token));
+        }
     }
 }
 
@@ -168,6 +214,9 @@ struct Work {
     coming: BTreeMap<u32, Vec<Option<Vec<u8>>>>,
     /// Собранные сообщения: `true` — расписка уже отдана.
     read: BTreeMap<u32, bool>,
+    /// Файлы, которые сейчас получаем, и те, что ждут очереди.
+    fetches: BTreeMap<u32, Fetch>,
+    wanted: VecDeque<Request>,
     orders: mpsc::WeakUnboundedSender<Order>,
     tell: Box<dyn Fn(Event) + Send>,
 }
@@ -190,6 +239,15 @@ impl Work {
                         self.read.insert(number, true);
                         self.say(&packet(GOT, number, &[])).await?;
                     }
+                    Some(Order::Fetch(request)) => {
+                        self.wanted.push_back(request);
+                        self.fetch().await?;
+                    }
+                    Some(Order::Give(token, index, data)) => {
+                        let head = [&index.to_le_bytes(), data.as_slice()].concat();
+                        self.say(&packet(BIT, token, &head)).await?;
+                    }
+                    Some(Order::Refuse(token)) => self.say(&packet(NONE, token, &[])).await?,
                     Some(Order::Close) | None => {
                         self.part().await;
                         return Ok(());
@@ -248,22 +306,56 @@ impl Work {
         if now - self.heard > SILENT {
             bail!("собеседник пропал");
         }
-        if self.flying.values().any(|one| now - one.since.max(self.heard) > DEAF) {
+        let waiting = !self.flying.is_empty() || !self.fetches.is_empty();
+        if waiting && now - self.heard > DEAF
+            || self.flying.values().any(|one| now - one.since.max(self.heard) > DEAF)
+        {
             bail!("собеседник не отвечает");
         }
-        if now - self.busy > IDLE && self.flying.is_empty() && self.queue.is_empty() {
+        let idle = self.queue.is_empty() && !waiting;
+        if now - self.busy > IDLE && idle {
             self.part().await;
             bail!("давно ничего не шло");
         }
         // Пока сообщение ждёт расписки, спрашиваем чаще: собеседник может его ещё сохранять.
-        let keep = if self.flying.is_empty() { KEEP } else { LAST_REPEAT };
-        if now - self.said > keep {
+        let keep = if waiting { LAST_REPEAT } else { KEEP };
+        // Просьбы о кусках сами по себе не доказывают, что нас слышат, поэтому стучим и при них.
+        if now - self.said > keep || waiting && now - self.heard > LAST_REPEAT {
             self.say(&[PING]).await?;
         }
         let late: Vec<u32> =
             self.flying.iter().filter(|(_, one)| now >= one.repeat).map(|(n, _)| *n).collect();
         for number in late {
             self.transmit(number).await?;
+        }
+        for fetch in self.fetches.values_mut() {
+            fetch.beat(now);
+        }
+        self.fetch().await
+    }
+
+    /// Просит следующие куски файлов и начинает новые, если есть место.
+    async fn fetch(&mut self) -> Result<()> {
+        if !self.up {
+            return Ok(());
+        }
+        let now = Instant::now();
+        self.fetches.retain(|_, fetch| !fetch.is_over());
+        while self.fetches.len() < FETCHES {
+            let Some(request) = self.wanted.pop_front() else { break };
+            self.next += 1;
+            self.fetches.insert(self.next, Fetch::new(request, now));
+        }
+        let mut wishes = Vec::new();
+        for (token, fetch) in &mut self.fetches {
+            for (first, bits) in fetch.ask(now) {
+                let rest = [&fetch.file[..], &first.to_le_bytes(), &bits.to_le_bytes()].concat();
+                wishes.push(packet(WISH, *token, &rest));
+            }
+        }
+        for wish in wishes {
+            self.busy = now;
+            self.say(&wish).await?;
         }
         Ok(())
     }
@@ -336,6 +428,33 @@ impl Work {
                     && let Some(one) = self.flying.get_mut(&number)
                 {
                     one.have |= u64::from_le_bytes(*have);
+                }
+            }
+            WISH => {
+                if let Some(token) = number(rest)
+                    && let Some((file, rest)) = rest[4..].split_first_chunk()
+                    && let Some((first, bits)) = rest.split_first_chunk()
+                    && let Some(bits) = bits.first_chunk()
+                {
+                    self.busy = Instant::now();
+                    let (first, bits) = (u64::from_le_bytes(*first), u64::from_le_bytes(*bits));
+                    (self.tell)(Event::Wish(Wish { file: *file, token, first, bits }));
+                }
+            }
+            BIT => {
+                if let Some(token) = number(rest)
+                    && let Some((index, data)) = rest[4..].split_first_chunk()
+                    && let Some(fetch) = self.fetches.get_mut(&token)
+                {
+                    self.busy = Instant::now();
+                    fetch.take(u64::from_le_bytes(*index), data, self.busy);
+                    self.fetch().await?;
+                }
+            }
+            NONE => {
+                if let Some(fetch) = number(rest).and_then(|token| self.fetches.remove(&token)) {
+                    fetch.fail();
+                    self.fetch().await?;
                 }
             }
             BYE => return Ok(false),

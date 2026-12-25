@@ -10,6 +10,7 @@ use tokio::time::{Instant, timeout_at};
 /// Сколько ждать ответа STUN: свои адреса уже известны, а без внешнего часто можно обойтись.
 const STUN: Duration = Duration::from_millis(900);
 const REPEAT: Duration = Duration::from_millis(250);
+const BUFFER: usize = 4 << 20;
 const COOKIE: [u8; 4] = 0x2112_A442_u32.to_be_bytes();
 
 /// Открытые сокеты и адреса, под которыми их видно снаружи.
@@ -26,6 +27,8 @@ impl Doors {
         for any in any {
             // IPv6 есть не везде, и это не беда.
             let Ok(socket) = UdpSocket::bind((any, 0)).await else { continue };
+            // Windows держит всего 64 КБ принятого: большой файл не помещался бы. Откажут — не беда.
+            let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(BUFFER);
             let port = socket.local_addr()?.port();
             if let Some(ip) = own_address(any).await {
                 doors.add(SocketAddr::new(ip, port));

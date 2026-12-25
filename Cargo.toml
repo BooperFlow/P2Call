@@ -32,6 +32,11 @@ debug = "line-tables-only"
 # Обработка звука в реальном времени без оптимизаций не успевает даже в dev-сборке.
 [profile.dev.package]
 p2c-audio.opt-level = 2
+# Файлы идут через шифр целиком: без оптимизаций он медленнее сети.
+p2c-crypto.opt-level = 3
+chacha20.opt-level = 3
+poly1305.opt-level = 3
+chacha20poly1305.opt-level = 3
 sonora.opt-level = 3
 nnnoiseless.opt-level = 3
 rustfft.opt-level = 3
@@ -52,6 +57,10 @@ strip = "symbols"
 # Размер важен везде, кроме обработки голоса: ей нужны все оптимизации.
 [profile.release.package]
 p2c-audio.opt-level = 3
+p2c-crypto.opt-level = 3
+chacha20.opt-level = 3
+poly1305.opt-level = 3
+chacha20poly1305.opt-level = 3
 sonora.opt-level = 3
 nnnoiseless.opt-level = 3
 rustfft.opt-level = 3

@@ -5,10 +5,12 @@
 //! стороны стучатся одновременно, пока не услышат друг друга. Содержимое пакетов и сам факт, что
 //! пакет наш, защищает [`Tunnel`].
 
+mod bulk;
 mod doors;
 mod link;
 mod near;
 
+pub use bulk::{FileId, Gone, PIECE, Portion, Wish};
 pub use doors::Doors;
 pub use link::{Event, Link, Receipt};
 pub use near::{Near, Scope};
