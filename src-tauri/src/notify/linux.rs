@@ -63,6 +63,8 @@ pub async fn show(note: &Note) -> Result<()> {
         ("category", Value::from(category)),
         ("sound-name", Value::from(sound)),
         ("urgency", Value::from(if note.ring { 2u8 } else { 1u8 })),
+        // О вызове звенит само приложение: громче и до самого ответа.
+        ("suppress-sound", Value::from(note.ring)),
     ]);
     let actions: &[&str] = match note.ring {
         true => &["default", "Открыть", "accept", "Ответить", "decline", "Отклонить"],
@@ -129,7 +131,7 @@ fn key_of(id: u32) -> Option<String> {
 
 fn focus(app: &App, token: Option<String>) {
     let Ok(handle) = app.handle() else { return };
-    let Some(window) = handle.get_webview_window("main") else { return };
+    let Some(window) = handle.get_webview_window(crate::windows::MAIN) else { return };
     let _ = handle.run_on_main_thread(move || {
         let _ = window.show();
         let _ = window.unminimize();

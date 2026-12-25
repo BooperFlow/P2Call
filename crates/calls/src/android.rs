@@ -212,6 +212,11 @@ impl CallEngine {
         .await
     }
 
+    /// Телефон сжимает видео своим кодировщиком и о скорости не рассказывает.
+    pub fn sending(&self) -> Option<Sending> {
+        None
+    }
+
     pub async fn stop_capture(&self, capture: Capture) {
         let stopped = blocking(move |env, bridge| {
             let args = [(capture == Capture::Screen).into()];

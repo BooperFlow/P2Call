@@ -113,6 +113,7 @@ impl Room {
                 .values()
                 .filter(|link| link.kind == Kind::Show && link.up())
                 .count(),
+            sending: self.sending(),
             people,
         })
     }

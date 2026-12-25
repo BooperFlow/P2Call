@@ -51,15 +51,22 @@ function webglPainter(canvas) {
     gl.uniform1i(gl.getUniformLocation(program, name), unit);
   });
   const turn = gl.getUniformLocation(program, "turn");
+  let size = "";
   return ({ width, height, rotation, planes }) => {
-    const sideways = rotation % 180 !== 0;
-    canvas.width = sideways ? height : width;
-    canvas.height = sideways ? width : height;
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.uniform1f(turn, (rotation * Math.PI) / 180);
+    // Память под кадр выделяется один раз: на шестидесяти кадрах в секунду это заметно.
+    const same = size === `${width}x${height}/${rotation}`;
+    if (!same) {
+      size = `${width}x${height}/${rotation}`;
+      const sideways = rotation % 180 !== 0;
+      canvas.width = sideways ? height : width;
+      canvas.height = sideways ? width : height;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform1f(turn, (rotation * Math.PI) / 180);
+    }
     planes.forEach(([data, w, h], unit) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, w, h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, data);
+      if (same) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.LUMINANCE, gl.UNSIGNED_BYTE, data);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, w, h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, data);
     });
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
@@ -98,32 +105,47 @@ export function parseFrame(buffer) {
   return { number, width, height, rotation, planes };
 }
 
-/** Рисует поток `key` на холсте, пока не позовут возвращённую функцию. */
-export function playVideo(canvas, key) {
+const sleep = (time) => new Promise((resume) => setTimeout(resume, time));
+
+/**
+ * Рисует поток `key` на холсте, пока не позовут возвращённую функцию. `pause` — сколько
+ * отдыхать между кадрами: своему предпросмотру все шестьдесят в секунду ни к чему.
+ */
+export function playVideo(canvas, key, pause = 0) {
   let alive = true;
-  let after = 0;
   let paint = null;
+  const next = async (after) => {
+    const width = Math.ceil(canvas.clientWidth * (window.devicePixelRatio || 1));
+    if (!width || document.hidden) return null;
+    // Приложение отвечает, как только появится новый кадр, поэтому спрашивать чаще незачем.
+    const answer = await window.__TAURI__.core.invoke("frame", { key, after, width });
+    const buffer = answer instanceof ArrayBuffer ? answer : new Uint8Array(answer).buffer;
+    return buffer.byteLength > 16 ? parseFrame(buffer) : null;
+  };
   (async () => {
+    let after = 0;
+    let coming = null;
     while (alive) {
-      const shown = canvas.clientWidth * (window.devicePixelRatio || 1);
       try {
-        if (shown > 0 && !document.hidden) {
-          const args = { key, after, width: Math.ceil(shown) };
-          const answer = await window.__TAURI__.core.invoke("frame", args);
-          const buffer = answer instanceof ArrayBuffer ? answer : new Uint8Array(answer).buffer;
-          if (buffer.byteLength > 16 && alive) {
-            const frame = parseFrame(buffer);
-            after = frame.number;
-            paint ??= webglPainter(canvas) ?? plainPainter(canvas);
-            paint(frame);
-            canvas.classList.add("live");
-          }
+        const frame = await (coming ?? next(after));
+        coming = null;
+        if (!alive) return;
+        if (!frame) {
+          await sleep(document.hidden ? 300 : 40);
+          continue;
         }
+        after = frame.number;
+        if (pause) await sleep(pause);
+        // Следующий кадр просим до рисования этого, чтобы не опоздать к нему.
+        else (coming = next(after)).catch(() => {});
+        paint ??= webglPainter(canvas) ?? plainPainter(canvas);
+        paint(frame);
+        canvas.classList.add("live");
       } catch (error) {
         console.error(error);
-        await new Promise((resume) => setTimeout(resume, 500));
+        coming = null;
+        await sleep(500);
       }
-      await new Promise((resume) => setTimeout(resume, document.hidden ? 300 : 12));
     }
   })();
   return () => {

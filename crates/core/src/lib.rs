@@ -9,6 +9,7 @@ mod core;
 mod files;
 mod history;
 mod keys;
+mod mail;
 mod model;
 mod post;
 mod servers;

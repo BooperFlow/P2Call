@@ -8,10 +8,11 @@ use anyhow::{Context, Result};
 use tauri::image::Image;
 use tauri::menu::MenuBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, UserAttentionType};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::app::App;
+use crate::windows::MAIN;
 
 /// С этим ключом программу запускает система, а не человек.
 pub const AUTOSTART: &str = "--autostart";
@@ -20,6 +21,8 @@ const ID: &str = "main";
 /// Есть ли кому показывать значок. В Windows есть всегда.
 static HOST: AtomicBool = AtomicBool::new(cfg!(windows));
 static UNREAD: AtomicU32 = AtomicU32::new(0);
+/// Номер вызова, о котором сейчас мигаем; ноль — не мигаем.
+static FLASH: AtomicU32 = AtomicU32::new(0);
 
 pub fn start(app: &AppHandle, app_state: &Arc<App>) -> Result<()> {
     let menu = MenuBuilder::new(app)
@@ -106,7 +109,7 @@ pub async fn look_for_host() -> bool {
 
 /// Показывает окно, где бы оно ни было: свёрнуто, спрятано или под другими.
 pub fn reveal(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -116,7 +119,7 @@ pub fn reveal(app: &AppHandle) {
 /// Прячет окно при запуске вместе с системой. Если значка у часов так и не появилось,
 /// возвращает окно: иначе программу было бы не найти.
 pub fn start_hidden(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else { return };
+    let Some(window) = app.get_webview_window(MAIN) else { return };
     let _ = window.hide();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -150,19 +153,49 @@ pub fn set_unread(app: &AppHandle, count: u32) {
         0 => "P2Call".to_owned(),
         count => format!("({count}) P2Call"),
     };
-    let icon = app.default_window_icon().map(|icon| match count {
-        0 => icon.clone().to_owned(),
-        _ => with_dot(icon),
-    });
+    let icon = app.default_window_icon().map(|icon| draw(icon, count > 0));
     if let Some(tray) = app.tray_by_id(ID) {
         let _ = tray.set_icon(icon.clone());
         let _ = tray.set_tooltip(Some(&title));
     }
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.set_title(&title);
         #[cfg(windows)]
         let _ = window.set_overlay_icon((count > 0).then(dot));
     }
+}
+
+/// Подсвечивает приложение, пока идёт входящий вызов: кнопка в панели задач и значок у часов.
+pub fn flash(on: bool) {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let turn = if on { NEXT.fetch_add(1, Relaxed).max(1) } else { 0 };
+    FLASH.store(turn, Relaxed);
+    let Some(app) = App::get().and_then(|app| app.handle().ok()) else { return };
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.request_user_attention(on.then_some(UserAttentionType::Critical));
+    }
+    if !on {
+        return;
+    }
+    // Спрятанного окна в панели задач нет, а значок у часов виден всегда.
+    tauri::async_runtime::spawn(async move {
+        let mut lit = false;
+        loop {
+            lit = FLASH.load(Relaxed) == turn && !lit;
+            let marked = lit || UNREAD.load(Relaxed) > 0;
+            if let Some(tray) = app.tray_by_id(ID) {
+                let _ = tray.set_icon(app.default_window_icon().map(|icon| draw(icon, marked)));
+            }
+            if FLASH.load(Relaxed) != turn {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    });
+}
+
+fn draw(icon: &Image, marked: bool) -> Image<'static> {
+    if marked { with_dot(icon) } else { icon.clone().to_owned() }
 }
 
 /// Красный кружок с мягким краем; `cover` — насколько он закрывает точку.

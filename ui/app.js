@@ -2,7 +2,11 @@
 
 import { copy, face, h, icon, linked, tool } from "./dom.js";
 import { baseCard, confirmed, newBase, newChannel, newPerson, newServer, personCard, safety, serverCard, settings, signIn, startStream } from "./dialogs.js";
+import { ask, notice, please } from "./link.js";
+import { cannotPin, closeMenu, hideWhenIdle, openMenu, volume } from "./tiles.js";
 import { playVideo } from "./video.js";
+
+export { ask, notice, please };
 
 const tauri = window.__TAURI__;
 const root = document.getElementById("app");
@@ -18,27 +22,12 @@ export const app = {
   /** В какую базу входят на экране входа. */
   entering: null,
   speaking: new Set(),
+  /** Чьи стримы показаны в отдельных окнах. */
+  popped: new Set(),
+  canPin: false,
+  /** Звенеть ли о вызове: настройка компьютера. */
+  ringSound: true,
 };
-
-export const ask = (name, args) => tauri.core.invoke("ask", { ask: args ? { name, args } : { name } });
-
-/** Просьба, об ошибке которой достаточно сказать. */
-export async function please(name, args) {
-  try {
-    return { value: await ask(name, args) };
-  } catch (error) {
-    notice(String(error), true);
-    return null;
-  }
-}
-
-export function notice(text, error = false) {
-  const note = h("div.notice", { class: error ? "error" : "", onclick: () => note.remove() }, text);
-  const host = document.getElementById("notices");
-  while (host.children.length > 2) host.firstChild.remove();
-  host.append(note);
-  setTimeout(() => note.remove(), error ? 8000 : 4500);
-}
 
 export async function copied(text) {
   await copy(text);
@@ -382,18 +371,27 @@ function renderHead() {
       server.mine && tool("more", "Канал", () => channelCard(server, channel)),
     ]).filter(Boolean),
   );
-  const warn = person?.trust === "changed" || person?.blocked;
-  frame.caution.hidden = !warn;
-  if (warn) {
-    frame.caution.replaceChildren(icon("shield"), person.blocked
-      ? h("span.grow", "Вы заблокировали этого человека.")
-      : h("span.grow", "У собеседника новое устройство. Сообщения и звонки остановлены, пока вы не подтвердите ключ."),
-    h("button.button", { type: "button", onclick: () => (person.blocked ? please("set_blocked", { base: base.id, user: person.id, blocked: false }) : safety(person)) }, person.blocked ? "Разблокировать" : "Проверить"));
+  const warning = person && caution(base, person);
+  frame.caution.hidden = !warning;
+  if (warning) frame.caution.replaceChildren(...warning);
+}
+
+/** Что мешает говорить с этим человеком и что с этим делать. */
+function caution(base, person) {
+  const block = (blocked) => () => please("set_blocked", { base: base.id, user: person.id, blocked });
+  const act = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
+  if (person.blocked) return [icon("shield"), h("span.grow", "Вы заблокировали этого человека."), act("Разблокировать", block(false))];
+  if (person.trust === "changed") return [icon("shield"), h("span.grow", "У собеседника новое устройство. Сообщения и звонки остановлены, пока вы не подтвердите ключ."), act("Проверить", () => safety(person))];
+  if (person.asks) {
+    return [icon("chat"), h("span.grow", `${person.name} хочет написать вам. Сообщения идут напрямую, поэтому собеседник увидит ваш IP-адрес.`),
+      act("Заблокировать", block(true)), act("Принять", () => please("open_chat", { base: base.id, user: person.id }), "main")];
   }
+  if (person.unreachable) return [icon("clock"), h("span.grow", "Собеседник в сети, но напрямую соединиться не выходит: мешает одна из сетей. Сообщения подождут здесь и уйдут, как только получится.")];
+  return null;
 }
 
 async function channelCard(server, channel) {
-  const text = "Вместе с каналом исчезнут недоставленные сообщения. Те, что уже получены, останутся на устройствах участников.";
+  const text = "Вместе с каналом исчезнут сообщения, которые ещё не дошли. Те, что уже получены, останутся на устройствах участников.";
   if (await confirmed(`Удалить канал «${channel.name}»?`, text, "Удалить канал")) please("delete_channel", { base: server.base, channel: channel.id });
 }
 
@@ -445,7 +443,7 @@ async function showChat() {
   const got = await please("history", { base: place.base, chat: place.chat, before: null });
   if (!got || app.chat !== chat) return;
   page = { start: got.value.start, busy: false };
-  frame.messages.replaceChildren(...drawMessages(got.value.messages));
+  frame.messages.replaceChildren(...drawMessages(got.value.messages, null, got.value.waiting));
   lastShown = got.value.messages.at(-1) ?? null;
   frame.messages.scrollTop = frame.messages.scrollHeight;
   if (!narrow.matches) frame.input.focus();
@@ -459,7 +457,7 @@ async function loadOlder() {
   const got = await please("history", { base: place.base, chat: place.chat, before: page.start });
   if (!got || app.chat !== chat) return;
   const height = frame.messages.scrollHeight;
-  frame.messages.prepend(...drawMessages(got.value.messages));
+  frame.messages.prepend(...drawMessages(got.value.messages, null, got.value.waiting));
   frame.messages.scrollTop += frame.messages.scrollHeight - height;
   page = { start: got.value.start, busy: false };
 }
@@ -469,7 +467,7 @@ function view() {
   ask("view", { base: seen.base, chat: seen.chat }).catch(() => {});
 }
 
-function onMessage({ base, chat: inner, message }) {
+function onMessage({ base, chat: inner, waiting, message }) {
   const chat = `${base}/${inner}`;
   if (chat !== app.chat || !frame || page.busy) {
     if (chat === app.chat && frame) showChat();
@@ -477,9 +475,17 @@ function onMessage({ base, chat: inner, message }) {
   }
   const list = frame.messages;
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
-  list.append(...drawMessages([message], lastShown));
+  list.append(...drawMessages([message], lastShown, waiting ? [message.id] : []));
   lastShown = message;
   if (near || message.from === baseOf(base)?.me.id) list.scrollTop = list.scrollHeight;
+}
+
+/** Первый из адресатов получил сообщение: ждать больше нечего. */
+function onDelivered({ base, chat, id }) {
+  if (`${base}/${chat}` !== app.chat || !frame) return;
+  // Пока история только загружается, в ней ещё старое состояние.
+  if (page.busy) showChat();
+  else frame.messages.querySelector(`[data-waiting="${CSS.escape(id)}"]`)?.remove();
 }
 
 const dayOf = (at) => new Date(at).toDateString();
@@ -493,7 +499,7 @@ function who(id) {
   return known ?? { id, name: "Бывший участник", username: "" };
 }
 
-function drawMessages(messages, previous = null) {
+function drawMessages(messages, previous = null, waiting = []) {
   const drawn = [];
   for (const message of messages) {
     const { from, at, body } = message;
@@ -511,7 +517,8 @@ function drawMessages(messages, previous = null) {
       const odd = body.kind === "unreadable";
       drawn.push(h("article.message", { class: first ? "first" : "", title: first ? "" : clock(at) },
         first && [face(person), h("header", h("strong.cut", person.name), h("time", clock(at)))],
-        h("div.text", { class: odd ? "odd" : "" }, odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })))));
+        h("div.text", { class: odd ? "odd" : "" }, odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })),
+          waiting.includes(message.id) && h("span.waiting", { title: "Уйдёт, когда собеседник будет в сети", "aria-label": "Ещё не доставлено", role: "img", data: { waiting: message.id } }, icon("clock")))));
     }
     previous = message;
   }
@@ -581,7 +588,7 @@ function renderCall() {
   frame.body.classList.toggle("calling", show);
   frame.body.classList.toggle("no-chat", show && (!here || hidden));
   frame.live.hidden = !call || show;
-  tone(call?.phase === "calling" && !app.state.incoming ? "calling" : app.state.incoming && app.platform === "linux" ? "ringing" : null);
+  tone(call?.phase === "calling" && !app.state.incoming ? "calling" : app.state.incoming && app.platform !== "android" && app.ringSound ? "ringing" : null);
   if (!call) {
     const away = app.state.elsewhere;
     frame.live.hidden = !away;
@@ -596,14 +603,16 @@ function renderCall() {
       frame.live.replaceChildren(h("div.grow", h("strong", "Разговор на другом устройстве"), h("span.small.cut", away.title)),
         h("button.button.main", { type: "button", onclick: resume }, "Продолжить здесь"));
     }
+    closeMenu();
     stopTiles();
     [big, hidden, app.stageOpen] = [null, false, false];
-    frame.stage.classList.remove("full");
+    fullScreen(false);
     return;
   }
   frame.live.classList.remove("away");
   const phase = { calling: "Звоним…", connecting: "Соединяем…", connected: "Идёт разговор" }[call.phase];
   if (!show) {
+    fullScreen(false);
     stopTiles();
     const back = () => {
       if (place(callName(call))) return openChat(callName(call));
@@ -625,12 +634,60 @@ function renderCall() {
     round(call.deafened ? "earOff" : "ear", call.deafened ? "Включить звук" : "Выключить звук", () => please("deafen", { on: !call.deafened }), call.deafened ? "off" : ""),
     round("camera", call.camera ? "Выключить камеру" : "Включить камеру", () => toggleCamera(call), call.camera ? "on" : ""),
     round("screen", call.stream ? "Остановить стрим" : "Показать экран", () => (call.stream ? please("stream", { request: null }) : startStream()), call.stream ? "on" : ""),
-    ...(here ? [round("chat", hidden ? "Показать чат" : "Скрыть чат", () => { hidden = !hidden; renderCall(); }, hidden ? "" : "on")] : []),
-    round("full", "Во всё окно", () => frame.stage.classList.toggle("full"), ""),
+    ...(here && !leaveFull ? [round("chat", hidden ? "Показать чат" : "Скрыть чат", () => { hidden = !hidden; renderCall(); }, hidden ? "" : "on")] : []),
+    round("full", leaveFull ? "Выйти из полного экрана" : "На весь экран", () => fullScreen(!leaveFull), leaveFull ? "on" : ""),
     round("hangUp", "Выйти", () => please("leave"), "end"),
   );
   if (focus >= 0) frame.controls.children[focus]?.focus();
   markSpeaking();
+}
+
+/** Есть, пока сцена развёрнута на весь экран: возвращает всё как было. */
+let leaveFull = null;
+
+/** Разворачивает сцену на весь экран; `id` — плитка, которую показать одну. */
+function fullScreen(on, id = null) {
+  if (on && id) big = id;
+  if (on === Boolean(leaveFull)) {
+    if (on) renderCall();
+    return;
+  }
+  const { stage } = frame;
+  const canvas = tiles.get(big)?.canvas;
+  const wide = !canvas || canvas.width >= canvas.height;
+  please("full", { on, wide });
+  stage.classList.toggle("full", on);
+  if (on) {
+    const wake = hideWhenIdle(stage);
+    leaveFull = () => {
+      wake();
+      leaveFull = null;
+    };
+  } else leaveFull();
+  if (app.state.call) renderCall();
+}
+
+const popOut = (device, pinned) => please("pop_out", { device, pinned });
+const canPopOut = () => app.platform !== "android";
+
+/** Меню стрима: громкость, полный экран и отдельное окно. */
+function streamMenu(event, one, id) {
+  const away = app.popped.has(one.device);
+  openMenu(event, `Стрим: ${one.person.name}`, [
+    volume("Громкость стрима", one.person, true),
+    !away && ["full", leaveFull ? "Выйти из полного экрана" : "На весь экран", () => fullScreen(!leaveFull, id)],
+    canPopOut() && !away && ["popout", "В отдельном окне", () => popOut(one.device, false)],
+    canPopOut() && !away && ["pin", "Поверх всех окон", () => { if (!app.canPin) cannotPin(); popOut(one.device, app.canPin); }],
+    away && ["popout", "Вернуть в это окно", () => please("pop_in", { device: one.device })],
+    ["close", "Не смотреть", () => please("watch", { device: one.device, on: false })],
+  ]);
+}
+
+function personMenu(event, one) {
+  openMenu(event, one.person.name, [
+    volume("Громкость голоса", one.person, false),
+    ["people", "О человеке", () => personCard(one.person, one.device)],
+  ]);
 }
 
 async function toggleCamera(call) {
@@ -650,16 +707,22 @@ function renderTiles(call) {
   const mutedMark = (muted) => muted && icon("micOff");
   wanted.push({ id: "me", speaker: "me", video: call.camera ? "camera" : null, person: me, tag: [mutedMark(call.muted), "Вы"] });
   if (call.stream) {
-    const viewers = call.viewers === 0 ? "Пока никто не смотрит" : `Зрителей: ${call.viewers}`;
-    wanted.push({ id: "my-screen", video: app.platform === "android" ? "screen" : null, note: ["Ваш экран показан", viewers], tag: ["Ваш стрим"] });
+    const viewers = call.viewers === 0 ? "никто не смотрит" : `зрителей: ${call.viewers}`;
+    const { sending } = call;
+    const speed = sending && `${sending.height}p, ${sending.fps} к/с`;
+    wanted.push({ id: "my-screen", video: "screen", pause: 25, note: ["Показываем ваш экран…"], tag: [["Ваш стрим", viewers, speed].filter(Boolean).join(", ")],
+      menu: (event) => openMenu(event, "Ваш стрим", [["full", leaveFull ? "Выйти из полного экрана" : "На весь экран", () => fullScreen(!leaveFull, "my-screen")], ["close", "Остановить стрим", () => please("stream", { request: null })]]) });
   }
   for (const one of call.people) {
     const status = one.linked ? null : one.failed ? "Напрямую соединиться не выходит, пробуем ещё" : "Соединяем…";
-    wanted.push({ id: one.device, speaker: one.device, video: one.camera, person: one.person, tag: [mutedMark(one.muted), one.person.name], status, menu: () => personCard(one.person, one.device) });
+    wanted.push({ id: one.device, speaker: one.device, video: one.camera, person: one.person, tag: [mutedMark(one.muted), one.person.name], status, menu: (event) => personMenu(event, one) });
     if (one.live) {
       const watch = () => please("watch", { device: one.device, on: true });
-      const note = one.watching ? ["Подключаем стрим…"] : [`${one.person.name} показывает экран`, h("button.button", { type: "button", onclick: (event) => { event.stopPropagation(); watch(); } }, "Смотреть")];
-      wanted.push({ id: `${one.device}/screen`, video: one.stream, note, tag: [`Стрим: ${one.person.name}`], stop: one.stream && (() => please("watch", { device: one.device, on: false })) });
+      const away = app.popped.has(one.device);
+      const id = `${one.device}/screen`;
+      const back = h("button.button", { type: "button", onclick: (event) => { event.stopPropagation(); please("pop_in", { device: one.device }); } }, "Вернуть сюда");
+      const note = away ? ["Стрим в отдельном окне", back] : one.watching ? ["Подключаем стрим…"] : [`${one.person.name} показывает экран`, h("button.button", { type: "button", onclick: (event) => { event.stopPropagation(); watch(); } }, "Смотреть")];
+      wanted.push({ id, video: away ? null : one.stream, note, tag: [`Стрим: ${one.person.name}`], stream: one.stream && one, menu: one.stream && ((event) => streamMenu(event, one, id)) });
     }
   }
   if (call.phase === "calling") wanted.push({ id: "callee", person: call.user, tag: [call.user.name], status: "Звоним…" });
@@ -675,12 +738,13 @@ function renderTiles(call) {
   wanted.forEach((want, index) => {
     let tile = tiles.get(want.id);
     if (!tile) {
-      const element = h("div.tile", { tabIndex: 0, role: "group", onclick: () => { big = big === want.id ? null : want.id; renderCall(); }, onkeydown: (event) => { if (event.target === element && event.key === "Enter") element.click(); } });
+      const element = h("div.tile", { tabIndex: 0, role: "group", oncontextmenu: (event) => tiles.get(want.id)?.menu?.(event), ondblclick: () => { if (tiles.get(want.id)?.canvas) fullScreen(!leaveFull, want.id); }, onclick: () => { big = big === want.id ? null : want.id; renderCall(); }, onkeydown: (event) => { if (event.target === element && event.key === "Enter") element.click(); } });
       if (want.speaker) element.dataset.speaker = want.speaker;
       tile = { element, video: null, stop: () => {} };
       tiles.set(want.id, tile);
     }
     const { element } = tile;
+    tile.menu = want.menu;
     if (tile.video !== want.video || (want.video && !tile.canvas)) {
       tile.stop();
       tile.canvas?.remove();
@@ -688,14 +752,20 @@ function renderTiles(call) {
       tile.canvas = want.video ? h("canvas") : null;
       if (tile.canvas) {
         element.prepend(tile.canvas);
-        tile.stop = playVideo(tile.canvas, want.video);
+        tile.stop = playVideo(tile.canvas, want.video, want.pause);
       } else tile.stop = () => {};
     }
     [...element.children].filter((child) => child !== tile.canvas).forEach((child) => child.remove());
     if (!want.video) {
       element.append(h("div.note", want.person && face(want.person), want.status && h("span", want.status), (want.note ?? []).map((part) => (part instanceof Node ? part : h("span", part)))));
     }
-    const extra = want.menu ? tool("more", "О человеке", (event) => { event.stopPropagation(); want.menu(); }) : want.stop && tool("close", "Не смотреть", (event) => { event.stopPropagation(); want.stop(); });
+    const act = (name, label, onclick) => tool(name, label, (event) => { event.stopPropagation(); onclick(event); });
+    const extra = want.menu && h("div.row",
+      want.stream && !app.popped.has(want.stream.device) && [
+        canPopOut() && act("popout", "В отдельном окне", () => popOut(want.stream.device, false)),
+        act("full", leaveFull ? "Выйти из полного экрана" : "На весь экран", () => fullScreen(!leaveFull, want.id)),
+      ],
+      act("more", want.stream ? "Громкость и окно стрима" : want.speaker ? "Громкость и человек" : "Стрим", (event) => want.menu(event)));
     element.append(h("div.tag", want.tag.map((part) => (typeof part === "string" ? h("span.cut", part) : part))));
     if (extra) {
       extra.classList.add("corner");
@@ -744,15 +814,37 @@ function ring(person) {
   ringing = { id, dialog };
 }
 
-/** Гудки и звонок без звуковых файлов. На Windows и Android о звонке звенит само уведомление. */
+/** Гудки и звонок без звуковых файлов. На Android о звонке звенит само уведомление. */
 let toneNow = null;
-let toneTimer = 0;
 let sound = null;
+let melody = null;
+
+const TONES = {
+  calling: { length: 4, volume: 0.06, notes: [[425, 0, 1]] },
+  ringing: { length: 2.4, volume: 0.2, notes: [523, 659, 784, 659, 784, 1047].map((note, index) => [note, index * 0.2, 0.19]) },
+};
+
+/** Мелодия готовится целиком и крутится сама: таймеры спрятанного окна система притормаживает. */
+function record({ length, volume, notes }) {
+  const rate = sound.sampleRate;
+  const buffer = sound.createBuffer(1, Math.round(length * rate), rate);
+  const wave = buffer.getChannelData(0);
+  for (const [frequency, from, long] of notes) {
+    const start = Math.round(from * rate);
+    const count = Math.round(long * rate);
+    for (let index = 0; index < count; index++) {
+      const edge = Math.min(1, index / (0.02 * rate), (count - index) / (0.06 * rate));
+      wave[start + index] += Math.sin((2 * Math.PI * frequency * index) / rate) * edge * volume;
+    }
+  }
+  return buffer;
+}
 
 function tone(kind) {
   if (toneNow === kind) return;
   toneNow = kind;
-  clearInterval(toneTimer);
+  melody?.stop();
+  melody = null;
   if (!kind) {
     sound?.suspend();
     return;
@@ -760,24 +852,14 @@ function tone(kind) {
   try {
     sound ??= new AudioContext();
     sound.resume();
-  } catch {
-    return;
+    melody = sound.createBufferSource();
+    Object.assign(melody, { buffer: record(TONES[kind]), loop: true });
+    melody.connect(sound.destination);
+    melody.start();
+  } catch (error) {
+    console.error(error);
+    melody = null;
   }
-  const beep = (frequency, from, long, volume) => {
-    const [wave, gain] = [sound.createOscillator(), sound.createGain()];
-    const start = sound.currentTime + from;
-    wave.frequency.value = frequency;
-    gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(volume, start + 0.03);
-    gain.gain.setValueAtTime(volume, start + long - 0.08);
-    gain.gain.linearRampToValueAtTime(0, start + long);
-    wave.connect(gain).connect(sound.destination);
-    wave.start(start);
-    wave.stop(start + long);
-  };
-  const play = kind === "calling" ? () => beep(425, 0, 1, 0.06) : () => [523, 659, 784, 659].forEach((note, index) => beep(note, index * 0.22, 0.2, 0.12));
-  play();
-  toneTimer = setInterval(play, kind === "calling" ? 4000 : 2400);
 }
 
 // ------------------------------------------------------------------ события
@@ -788,6 +870,7 @@ const handlers = {
     render();
   },
   message: onMessage,
+  delivered: onDelivered,
   speaking(devices) {
     app.speaking = new Set(devices);
     markSpeaking();
@@ -806,7 +889,7 @@ const handlers = {
 window.addEventListener("p2call-back", (event) => {
   const dialog = [...document.querySelectorAll("dialog[open]:not(.ring)")].at(-1);
   if (dialog) dialog.close();
-  else if (frame?.stage.classList.contains("full")) frame.stage.classList.remove("full");
+  else if (leaveFull) fullScreen(false);
   else if (frame?.root.classList.contains("inside-chat") && narrow.matches) goBack();
   else return;
   event.preventDefault();
@@ -821,6 +904,13 @@ await tauri.event.listen("visible", ({ payload }) => {
   app.visible = payload;
   if (payload) view();
 });
+await tauri.event.listen("popped", ({ payload }) => {
+  app.popped = new Set(payload);
+  if (frame) renderCall();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && leaveFull && !document.querySelector("dialog[open]")) fullScreen(false);
+});
 await tauri.event.listen("open", ({ payload }) => requested(payload));
 document.addEventListener("visibilitychange", view);
 document.addEventListener("contextmenu", (event) => {
@@ -829,6 +919,7 @@ document.addEventListener("contextmenu", (event) => {
 
 const start = await ask("start");
 adopt(start.state);
-Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update });
+Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
+ask("settings").then((options) => { app.ringSound = options.ring_sound; }, () => {});
 render();
 requested(start.chat);

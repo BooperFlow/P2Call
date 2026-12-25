@@ -9,6 +9,8 @@ mod backend;
 #[cfg(target_os = "android")]
 #[path = "android.rs"]
 mod backend;
+#[cfg(not(target_os = "android"))]
+mod encoder;
 #[cfg(windows)]
 mod windows_screen;
 
@@ -117,6 +119,16 @@ pub struct VideoSize {
     pub width: i16,
     pub height: i16,
     pub fps: u8,
+}
+
+/// Как идёт отправка видео по словам того, кто его сжимает.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sending {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    /// Сжимает видеокарта, а не процессор.
+    pub hardware: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

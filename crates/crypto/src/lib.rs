@@ -7,6 +7,7 @@
 //! - звонки — `Noise_KK`: обе стороны знают ключи друг друга, а ключ разговора временный. Тот,
 //!   кто позже украдёт долгий ключ, записанный разговор не расшифрует.
 
+mod tunnel;
 mod vault;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -16,6 +17,7 @@ use sha2::{Digest, Sha512};
 use snow::{Builder, HandshakeState};
 use zeroize::Zeroizing;
 
+pub use tunnel::Tunnel;
 pub use vault::Sealer;
 
 const MESSAGE: &str = "Noise_K_25519_ChaChaPoly_BLAKE2s";

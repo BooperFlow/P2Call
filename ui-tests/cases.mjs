@@ -186,7 +186,113 @@ export default {
     await page.click("dialog button", "Начать стрим");
     await page.until("window.mock.calls.some(([n]) => n === 'stream')");
     assert.deepEqual(await page.called("stream"), [{ request: { device: "2", quality: "P1080F60", sound: "loop" } }]);
-    await page.until("document.querySelector('.tiles').textContent.includes('Пока никто не смотрит')");
+    await page.until("document.querySelector('.tiles').textContent.includes('никто не смотрит')");
+  },
+
+  "свой стрим виден самому, с честной скоростью": async (page, assert) => {
+    await page.open("?os=windows");
+    await page.click(".item", "Гостиная");
+    await page.until("document.querySelectorAll('.tile').length === 4");
+    await page.run("void mock.changeCall({ stream: true, viewers: 2, sending: { width: 1920, height: 1080, fps: 59, hardware: false } })");
+    await page.until("document.querySelectorAll('.tile canvas.live').length === 1", "картинка своего стрима");
+    assert.match(await page.text(".tiles"), /Ваш стрим, зрителей: 2, 1080p, 59 к\/с/);
+    await page.shot("own-stream");
+  },
+
+  "стрим: громкость правой кнопкой, полный экран, отдельное окно": async (page, assert) => {
+    const tile = "[...document.querySelectorAll('.tile')].find((e) => e.textContent.includes('Стрим: Анна'))";
+    for (const [os, size] of [["windows", undefined], ["android", phone]]) {
+      await page.open(`?os=${os}&watching`, size);
+      await page.click(".item", "Гостиная");
+      // Вход в канал вернул стрим к началу: смотрим его снова.
+      await page.click(".tile button", "Смотреть");
+      await page.until("!!document.querySelector('.tile canvas.live')");
+      await page.run(`void ${tile}.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }))`);
+      await page.until("!!document.querySelector('.menu input')");
+      await page.shot(`stream-menu-${os}`);
+      assert.ok(await page.run("(() => { const r = document.querySelector('.menu').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()"), "меню на экране");
+      await page.type(".menu input", "40");
+      await page.until("window.mock.calls.some(([n]) => n === 'volume')");
+      assert.deepEqual((await page.called("volume")).at(-1), { user: "anna", stream: true, value: 0.4 });
+
+      await page.click(".menu button", "На весь экран");
+      await page.until("document.querySelector('.stage').classList.contains('full') && !document.querySelector('.menu')");
+      assert.deepEqual(await page.called("full"), [{ on: true, wide: true }]);
+      assert.deepEqual(await page.run("(() => { const r = document.querySelector('.tile.big canvas').getBoundingClientRect(); return [r.width, r.height]; })()"), size ?? [1200, 760], "картинка во весь экран");
+      await page.shot(`stream-full-${os}`);
+      await page.until("document.querySelector('.stage').classList.contains('idle')", "кнопки прячутся");
+      if (os === "windows") await page.key("body", "Escape");
+      else await page.run("void window.dispatchEvent(new CustomEvent('p2call-back', { cancelable: true }))");
+      await page.until("!document.querySelector('.stage').classList.contains('full')");
+      await page.until("window.mock.calls.filter(([n]) => n === 'full').at(-1)[1].on === false", "система тоже вышла из полного экрана");
+      if (os === "android") {
+        assert.ok(!(await page.run("!!document.querySelector('button[aria-label=\"В отдельном окне\"]')")), "окно на телефоне одно");
+        continue;
+      }
+      await page.click(".tile button[aria-label='В отдельном окне']");
+      await page.until(`${tile}.textContent.includes('Стрим в отдельном окне') && !${tile}.querySelector('canvas')`);
+      assert.deepEqual(await page.called("pop_out"), [{ device: "da", pinned: false }]);
+      await page.click(".tile button", "Вернуть сюда");
+      await page.until("!!document.querySelector('.tile canvas.live')");
+      // Разговор кончился посреди полного экрана: окно возвращается к обычному виду.
+      await page.click(".controls button[aria-label='На весь экран']");
+      await page.run("void mock.change({ call: null })");
+      await page.until("!document.querySelector('.stage').classList.contains('full')");
+      await page.until("window.mock.calls.filter(([n]) => n === 'full').at(-1)[1].on === false", "система тоже вышла из полного экрана");
+    }
+  },
+
+  "отдельное окно стрима: закрепить, развернуть, громкость": async (page, assert) => {
+    await page.open("stream.html?os=windows&watching", [800, 450]);
+    await page.until("!!document.querySelector('canvas.live')");
+    await page.shot("stream-window");
+    await page.click("button[aria-label='Поверх всех окон']");
+    await page.until("!!document.querySelector('button.on[aria-label=\"Не держать поверх окон\"]')");
+    await page.click("button[aria-label='Громкость стрима']");
+    await page.type(".menu input", "150");
+    await page.until("window.mock.calls.some(([n]) => n === 'volume')");
+    assert.equal((await page.called("volume"))[0].value, 1.5);
+    await page.key("body", "F11");
+    await page.until("!!document.querySelector('button[aria-label=\"Выйти из полного экрана\"]')");
+    await page.key("body", "Escape");
+    await page.key("body", "Escape");
+    await page.until("!!document.querySelector('button[aria-label=\"На весь экран\"]')");
+    // После обрыва стрим продолжается в том же окне.
+    await page.run("void mock.changeCall({ people: [mock.inCall(mock.anna, { live: true, watching: true })] })");
+    await page.until("!document.querySelector('canvas') && document.body.innerText.includes('Подключаем')");
+    await page.run("void mock.changeCall({ people: [mock.inCall(mock.anna, { live: true, watching: true, stream: 'v2' })] })");
+    await page.until("!!document.querySelector('canvas.live')");
+    await page.open("stream.html?os=linux&watching", [800, 450]);
+    await page.click("button[aria-label='Поверх всех окон']");
+    await page.until("document.querySelector('#notices').textContent.includes('Всегда сверху')");
+    assert.deepEqual(await page.called("pin"), []);
+  },
+
+  "чат: сообщение ждёт собеседника, а незнакомый просит разрешения": async (page, assert) => {
+    await page.open(`?chat=${base}/dm:anna`);
+    await page.until("document.querySelectorAll('.message').length > 30");
+    await page.type(".composer textarea", "дойдёт позже");
+    await page.click(".composer .send");
+    await page.until("document.querySelectorAll('.waiting').length === 1");
+    await page.shot("waiting");
+    await page.click(".item", "Борис");
+    await page.click(".item", "Анна");
+    await page.until("document.querySelectorAll('.waiting').length === 1", "отметка переживает возвращение");
+    const id = await page.run("document.querySelector('.waiting').dataset.waiting");
+    await page.run(`void mock.event("delivered", { base: mock.base, chat: "dm:anna", id: ${JSON.stringify(id)} })`);
+    await page.until("!document.querySelector('.waiting')");
+
+    const person = (more) => page.run(`void mock.changeBase({ chats: mock.state.bases[0].chats.map((one) => (one.id === "anna" ? { ...one, ...${JSON.stringify(more)} } : one)) })`);
+    await person({ asks: true });
+    await page.until("document.querySelector('.caution').textContent.includes('хочет написать вам')");
+    await page.shot("asks");
+    await page.click(".caution button", "Принять");
+    await page.until("window.mock.calls.some(([n]) => n === 'open_chat')");
+    assert.deepEqual(await page.called("open_chat"), [{ base, user: "anna" }]);
+    await person({ asks: false, unreachable: true });
+    await page.until("document.querySelector('.caution').textContent.includes('напрямую соединиться не выходит')");
+    await person({ unreachable: false });
+    await page.until("document.querySelector('.caution').hidden");
   },
 
   "разговор не прерывается, пока читают другой чат": async (page) => {
@@ -218,12 +324,12 @@ export default {
       // Свой стрим и чужой включаются и выключаются.
       await page.run("void mock.changeCall({ stream: true, people: [mock.inCall(mock.anna, { live: true, watching: true, stream: 'v1' })] })");
       await page.until("document.querySelectorAll('.tile').length === 4");
-      assert.deepEqual(await tags(), ["Вы", "Ваш стрим", "Анна", "Стрим: Анна"]);
+      assert.deepEqual(await tags(), ["Вы", "Ваш стрим, никто не смотрит", "Анна", "Стрим: Анна"]);
       await page.click(".item", "Борис");
       await page.until("document.querySelector('.stage').hidden");
       await page.click(".item", "Анна");
       await page.until("!document.querySelector('.stage').hidden && !!document.querySelector('.tile canvas.live')");
-      assert.deepEqual(await tags(), ["Вы", "Ваш стрим", "Анна", "Стрим: Анна"]);
+      assert.deepEqual(await tags(), ["Вы", "Ваш стрим, никто не смотрит", "Анна", "Стрим: Анна"]);
       await page.run("void mock.change({ call: null })");
       await page.until("document.querySelector('.stage').hidden");
     }

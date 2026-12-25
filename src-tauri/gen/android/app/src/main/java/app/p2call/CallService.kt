@@ -177,6 +177,7 @@ class CallService : Service() {
                 val service = instance
                 when {
                     next == null -> {
+                        RingActivity.callEnded()
                         camera = false
                         projecting = false
                         service?.finish()

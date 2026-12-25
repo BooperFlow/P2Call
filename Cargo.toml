@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*", "src-tauri"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.90"
 license = "GPL-3.0-only"
@@ -15,6 +15,7 @@ p2c-audio = { path = "crates/audio" }
 p2c-calls = { path = "crates/calls" }
 p2c-core = { path = "crates/core" }
 p2c-crypto = { path = "crates/crypto" }
+p2c-direct = { path = "crates/direct" }
 p2c-net = { path = "crates/net" }
 anyhow = "1"
 base64 = "0.22"

@@ -48,6 +48,8 @@ use crate::{Capture, FrameSource, VideoFrame, VideoInput, VideoSize};
 const REPEAT: Duration = Duration::from_millis(250);
 /// Как часто проверять, на месте ли то, что показываем.
 const CHECK: Duration = Duration::from_millis(500);
+/// Как часто заглядывать за новым кадром, когда ему пора появиться.
+const GLANCE: Duration = Duration::from_millis(2);
 const FIRST_FRAME: Duration = Duration::from_secs(5);
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// Больше окон в списке уже не помогает выбрать.
@@ -279,8 +281,10 @@ fn film(
     let mut checked = Instant::now();
     let mut last: Option<(VideoFrame, Instant)> = None;
     while !stop.load(Relaxed) {
-        thread::sleep(next.saturating_duration_since(Instant::now()));
-        next = (next + tick).max(Instant::now());
+        // Экран обновляется не в такт с нами. Ждём чуть меньше положенного, а дальше
+        // заглядываем часто: иначе то и дело пропадал бы кадр и движение дёргалось.
+        let ready_at = next.checked_sub(tick / 4).unwrap_or(next);
+        thread::sleep(ready_at.saturating_duration_since(Instant::now()).max(GLANCE));
         // Сама система о закрытом окне сообщает не всегда.
         if checked.elapsed() >= CHECK {
             checked = Instant::now();
@@ -298,6 +302,8 @@ fn film(
                 pool.Recreate(&painter.shared, FORMAT, 2, size)?;
                 continue;
             }
+            let now = Instant::now();
+            next = if now < next + tick { next + tick } else { now + tick };
             let frame = painter.paint(&fresh, size, input.size)?;
             deliver(frame.clone());
             last = Some((frame, Instant::now()));

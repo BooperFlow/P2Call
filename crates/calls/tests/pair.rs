@@ -222,8 +222,9 @@ async fn screen_is_captured_by_the_link_itself() {
         picture.resize(picture.len() * 3 / 2, 128);
         picture.repeat(size.fps as usize * seconds)
     };
-    // Сторожевой захват читает пять кадров в секунду, и файла ему хватит секунд на десять.
-    std::fs::write(&file, picture(VideoSize { fps: 5, ..SIZE }, 10)).unwrap();
+    // Предпросмотр читает мелкие кадры, пятнадцать в секунду, и файла ему хватит на десять секунд.
+    let preview = VideoSize { width: 640, height: 360, fps: 15 };
+    std::fs::write(&file, picture(preview, 10)).unwrap();
     let input = VideoInput { device: format!("file:{}", file.display()), size: SIZE };
 
     let ([mut a, mut b], _) = sides(Duration::from_millis(30));
@@ -235,7 +236,17 @@ async fn screen_is_captured_by_the_link_itself() {
     let stream = Tracks { stereo: true, video: Some(Video::Screen(input)) };
     connect(&mut a, &mut b, STREAM, [5, 5], [stream, Tracks::default()]).await;
     sees(&mut b, STREAM).await;
-    // Файл кончился через положенные десять секунд: значит, захват работал и без напарника.
+    // Свой стрим видно и самому, пусть и мельче.
+    let own = wait(&mut a, |event| match event {
+        EngineEvent::Video(frame) if frame.source == FrameSource::Own(Capture::Screen) => {
+            Some(frame)
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!((own.width, own.height), (640, 360));
+    assert!(own.data[640 * 180 + 320].abs_diff(GREY) < 12);
+    // Захват длится столько, сколько источник, а не до первого зрителя.
     wait(&mut a, |event| matches!(event, EngineEvent::CaptureEnded(Capture::Screen)).then_some(()))
         .await;
     let lasted = started.elapsed().as_secs_f32();

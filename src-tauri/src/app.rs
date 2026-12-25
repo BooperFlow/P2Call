@@ -107,8 +107,16 @@ impl App {
                 let text = "Входящий звонок".to_owned();
                 let note = Note { key: RING.into(), title: caller.person.name, text, ring: true };
                 spawn("звонок", async move { notify::show(note).await });
+                #[cfg(not(target_os = "android"))]
+                if self.core.settings().ring_flash {
+                    crate::tray::flash(true);
+                }
             }
-            Event::Ringing(None) => spawn("звонок", notify::hide(RING.into())),
+            Event::Ringing(None) => {
+                spawn("звонок", notify::hide(RING.into()));
+                #[cfg(not(target_os = "android"))]
+                crate::tray::flash(false);
+            }
             _ => {}
         }
     }
@@ -129,6 +137,12 @@ impl App {
         #[cfg(not(target_os = "android"))]
         if let Ok(handle) = self.handle() {
             crate::tray::set_unread(&handle, _unread);
+            let people = state.call.iter().flat_map(|call| &call.people);
+            let live: Vec<_> = people
+                .filter(|one| one.live && one.watching)
+                .map(|one| one.device.as_str())
+                .collect();
+            crate::windows::close_ended(&handle, &live);
         }
         // На стриме экрана нашему окну не место: в нём собеседники, переписка и сам же стрим,
         // который повторялся бы внутри себя без конца.
@@ -151,6 +165,19 @@ impl App {
             if self.staying.lock().replace(stay) != Some(stay) {
                 spawn("связь в фоне", notify::stay_connected(stay));
             }
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn is_streaming(&self) -> bool {
+        self.core.state().call.is_some_and(|call| call.stream)
+    }
+
+    /// Рассказывает странице, какие стримы ушли в отдельные окна.
+    #[cfg(not(target_os = "android"))]
+    pub fn tell_popped(&self) {
+        if let Ok(handle) = self.handle() {
+            let _ = handle.emit("popped", crate::windows::popped(&handle));
         }
     }
 

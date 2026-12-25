@@ -52,6 +52,22 @@ pub async fn allow_background() -> Result<bool> {
     JAVA.call(|env, class| env.call_static_method(class, "allowBackground", "()Z", &[])?.z()).await
 }
 
+/// Можно ли показать вызов на весь экран; `ask` — открыть страницу настроек, где это разрешают.
+pub async fn ring_screen(ask: bool) -> Result<bool> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "ringScreen", "(Z)Z", &[ask.into()])?.z()
+    })
+    .await
+}
+
+/// Прячет системные полосы; `wide` — ещё и поворачивает экран набок.
+pub async fn full_screen(on: bool, wide: bool) -> Result<()> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "fullScreen", "(ZZ)V", &[on.into(), wide.into()])?.v()
+    })
+    .await
+}
+
 #[unsafe(no_mangle)]
 extern "system" fn Java_app_p2call_Notifier_nativeInit(env: JNIEnv, class: JClass) {
     JAVA.init(&env, class);

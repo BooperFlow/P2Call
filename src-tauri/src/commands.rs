@@ -187,6 +187,32 @@ pub enum Ask {
     },
     VideoSources,
     // Настройки
+    /// Громкость голоса человека или его стрима.
+    Volume {
+        user: String,
+        stream: bool,
+        value: f32,
+    },
+    // Окно, из которого просят
+    Window,
+    Full {
+        on: bool,
+        /// Телефон: повернуть экран набок.
+        #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+        wide: bool,
+    },
+    Pin {
+        on: bool,
+    },
+    /// Стрим этого устройства — в отдельном окне.
+    PopOut {
+        device: String,
+        pinned: bool,
+    },
+    PopIn {
+        device: String,
+    },
+    CloseWindow,
     Settings,
     SetSettings {
         settings: Box<Settings>,
@@ -199,6 +225,10 @@ pub enum Ask {
         on: Option<bool>,
     },
     Background {
+        ask: bool,
+    },
+    /// Android: разрешён ли вызов на весь экран.
+    RingScreen {
         ask: bool,
     },
     CheckUpdate,
@@ -216,19 +246,22 @@ struct Choice<T> {
 }
 
 #[tauri::command]
-pub async fn ask(ask: Ask) -> Result<Value, String> {
+pub async fn ask(window: tauri::WebviewWindow, ask: Ask) -> Result<Value, String> {
     let app = App::get().ok_or("приложение ещё запускается")?;
-    answer(app, ask).await.map_err(|error| p2c_core::explain(&error))
+    answer(app, &window, ask).await.map_err(|error| p2c_core::explain(&error))
 }
 
-/// Кадр видео новее `after`; пустой ответ — нового нет.
+/// Кадр видео новее `after`; пустой ответ — нового так и не дождались.
 #[tauri::command]
 pub async fn frame(key: String, after: u32, width: u32) -> tauri::ipc::Response {
-    let frame = App::get().map(|app| app.core.voice().frame(&key, after, width));
-    tauri::ipc::Response::new(frame.unwrap_or_default())
+    let frame = match App::get() {
+        Some(app) => app.core.voice().frame(&key, after, width).await,
+        None => Vec::new(),
+    };
+    tauri::ipc::Response::new(frame)
 }
 
-async fn answer(app: &App, ask: Ask) -> Result<Value> {
+async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Value> {
     let core = &app.core;
     let voice = core.voice();
     let done = Value::Null;
@@ -240,6 +273,8 @@ async fn answer(app: &App, ask: Ask) -> Result<Value> {
             "visible": app.is_visible(),
             "chat": app.take_requested(),
             "update": update::state(app),
+            "popped": popped(app),
+            "can_pin": can_pin(),
         }),
         Ask::State => json!(core.state()),
         Ask::Unlock => {
@@ -310,12 +345,19 @@ async fn answer(app: &App, ask: Ask) -> Result<Value> {
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
         Ask::VideoSources => json!(voice.video_sources().await?),
 
+        Ask::Volume { user, stream, value } => json!(core.set_volume(&user, stream, value)?),
+        Ask::Window | Ask::Full { .. } | Ask::Pin { .. } | Ask::CloseWindow => {
+            steer(window, ask).await?
+        }
+        Ask::PopOut { device, pinned } => pop_out(app, &device, pinned)?,
+        Ask::PopIn { device } => pop_in(app, &device)?,
         Ask::Settings => json!(core.settings()),
         Ask::SetSettings { settings } => json!(core.set_settings(*settings)?),
         Ask::Sound => sound().await?,
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),
         Ask::Autostart { on } => autostart(app, on)?,
         Ask::Background { ask } => background(ask).await?,
+        Ask::RingScreen { ask } => ring_screen(ask).await?,
         Ask::CheckUpdate => json!(update::check(app).await?),
         Ask::InstallUpdate => json!(update::install(app).await?),
         Ask::OpenLink { url } => {
@@ -372,6 +414,72 @@ fn autostart(_: &App, _: Option<bool>) -> Result<Value> {
     Ok(json!(true))
 }
 
+#[cfg(not(target_os = "android"))]
+fn popped(app: &App) -> Vec<String> {
+    app.handle().map(|handle| crate::windows::popped(&handle)).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "android"))]
+use crate::windows::can_pin;
+
+#[cfg(target_os = "android")]
+fn can_pin() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "android"))]
+fn pop_in(app: &App, device: &str) -> Result<Value> {
+    Ok(json!(crate::windows::pop_in(app, device)?))
+}
+
+#[cfg(target_os = "android")]
+fn pop_in(_: &App, _: &str) -> Result<Value> {
+    Ok(Value::Null)
+}
+
+/// На телефоне окно одно.
+#[cfg(target_os = "android")]
+fn popped(_: &App) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "android"))]
+fn pop_out(app: &App, device: &str, pinned: bool) -> Result<Value> {
+    Ok(json!(crate::windows::pop_out(app, device, pinned)?))
+}
+
+#[cfg(target_os = "android")]
+fn pop_out(_: &App, _: &str, _: bool) -> Result<Value> {
+    bail!("На телефоне окно одно")
+}
+
+#[cfg(not(target_os = "android"))]
+async fn steer(window: &tauri::WebviewWindow, ask: Ask) -> Result<Value> {
+    match ask {
+        Ask::Full { on, .. } => window.set_fullscreen(on)?,
+        Ask::Pin { on } => window.set_always_on_top(on)?,
+        Ask::CloseWindow => window.close()?,
+        _ => return crate::windows::look(window),
+    }
+    Ok(Value::Null)
+}
+
+#[cfg(target_os = "android")]
+async fn steer(_: &tauri::WebviewWindow, ask: Ask) -> Result<Value> {
+    if let Ask::Full { on, wide } = ask {
+        crate::notify::full_screen(on, wide).await?;
+    }
+    Ok(Value::Null)
+}
+
+/// Пускает ли система вызов на весь экран; `ask` — попросить об этом человека.
+async fn ring_screen(_ask: bool) -> Result<Value> {
+    #[cfg(target_os = "android")]
+    return Ok(json!(crate::notify::ring_screen(_ask).await?));
+    #[cfg(not(target_os = "android"))]
+    Ok(json!(true))
+}
+
 /// Разрешает ли система держать связь в фоне; `ask` — попросить об этом человека.
 async fn background(_ask: bool) -> Result<Value> {
     #[cfg(target_os = "android")]
@@ -423,7 +531,12 @@ mod tests {
 
     #[test]
     fn the_page_asks_only_for_what_exists() {
-        let page = [include_str!("../../ui/app.js"), include_str!("../../ui/dialogs.js")];
+        let page = [
+            include_str!("../../ui/app.js"),
+            include_str!("../../ui/dialogs.js"),
+            include_str!("../../ui/tiles.js"),
+            include_str!("../../ui/stream.js"),
+        ];
         let asked: Vec<_> = page.iter().flat_map(|source| asked(source)).collect();
         assert!(asked.len() > 50, "нашлось просьб: {}", asked.len());
         for (name, fields) in asked {

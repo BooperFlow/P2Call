@@ -3,7 +3,7 @@
 //! Соединение начинает устройство с меньшим номером, второе вступает, только если первое
 //! промолчало. Поэтому двойных соединений не бывает, а потерянное восстанавливается само.
 
-use p2c_calls::{ConnectionState, SCREEN_FRAMES, Tracks, Video};
+use p2c_calls::{ConnectionState, Tracks, Video};
 use p2c_crypto::{Binding, CallKey, decode};
 use serde::Serialize;
 use serde_json::json;
@@ -672,7 +672,7 @@ impl Room {
     fn tell_missed(&self, online: Arc<Online>, user: String) {
         let Ok(core) = self.core() else { return };
         tokio::spawn(async move {
-            let sent = core.mail(&online, &dm(&user), Uuid::new_v4(), &Letter::Missed).await;
+            let sent = core.mail(&online, &dm(&user), Uuid::new_v4(), Letter::Missed).await;
             if let Err(error) = sent {
                 tracing::info!("пропущенный звонок: {}", p2c_net::explain(&error));
             }
@@ -1557,6 +1557,15 @@ impl Room {
         }
         self.start_watching();
         self.connect_peers()
+    }
+
+    /// Каким стрим уходит зрителям.
+    pub(super) fn sending(&self) -> Option<Sending> {
+        if self.stream.is_none() || self.up(Kind::Show).is_empty() {
+            return None;
+        }
+        let p2c_calls::Sending { width, height, fps, hardware } = self.calls.sending()?;
+        Some(Sending { width, height, fps: fps.round() as u32, hardware })
     }
 }
 

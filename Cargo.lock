@@ -3409,7 +3409,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-audio"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3431,14 +3431,16 @@ dependencies = [
 
 [[package]]
 name = "p2c-calls"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "jni 0.21.1",
+ "libc",
  "log",
  "ntgcalls",
  "ntgcalls-sys",
  "p2c-shared",
+ "parking_lot",
  "serde_json",
  "tokio",
  "tracing",
@@ -3447,7 +3449,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3455,6 +3457,7 @@ dependencies = [
  "p2c-audio",
  "p2c-calls",
  "p2c-crypto",
+ "p2c-direct",
  "p2c-net",
  "p2c-shared",
  "parking_lot",
@@ -3471,7 +3474,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-crypto"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3483,8 +3486,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2c-direct"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "p2c-crypto",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "p2c-net"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3503,7 +3516,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-shared"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3511,7 +3524,7 @@ dependencies = [
 
 [[package]]
 name = "p2call"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "futures-util",

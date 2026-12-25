@@ -61,6 +61,8 @@ const HEADER: usize = 4 + 16;
 pub struct Page {
     pub start: usize,
     pub messages: Vec<Message>,
+    /// Свои сообщения этого разговора, которых ещё никто не получил.
+    pub waiting: Vec<Uuid>,
 }
 
 impl History {
@@ -134,7 +136,7 @@ impl History {
             let text = sealer.open(&Self::label(file, number, id), sealed)?;
             messages.push(serde_json::from_slice(&text)?);
         }
-        Ok(Page { start, messages })
+        Ok(Page { start, messages, waiting: Vec::new() })
     }
 
     pub fn forget(&mut self, file: &str) -> Result<()> {

@@ -22,6 +22,11 @@ use crate::post::Post;
 use crate::store::{Account, Base, Settings, Store};
 use crate::voice::Voice;
 
+/// Как часто обращаться к базе, чтобы она не уснула, и когда пробовать снова после неудачи.
+const KNOCK: Duration = Duration::from_secs(24 * 3600);
+const KNOCK_START: Duration = Duration::from_secs(30);
+const KNOCK_RETRY: Duration = Duration::from_secs(1800);
+
 pub struct Options {
     /// Папка с данными приложения.
     pub dir: PathBuf,
@@ -66,6 +71,10 @@ pub(crate) struct Online {
     /// Кто на связи на каждом сервере.
     pub here: Mutex<BTreeMap<String, Here>>,
     pub posts: Mutex<HashMap<String, mpsc::UnboundedSender<Post>>>,
+    /// Прямые соединения, по которым идут сообщения.
+    pub mail: Mutex<crate::mail::Post>,
+    /// Пора разобрать очередь писем.
+    pub mailbox: Arc<Notify>,
     /// STUN- и TURN-серверы владельца базы; пусто — общедоступные.
     pub ice: RwLock<Vec<IceServer>>,
     /// Пора сверить знакомых с сервером.
@@ -122,7 +131,45 @@ impl Core {
                 core.emit(Event::State(Box::new(core.state())));
             }
         });
+        let weak = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            let mut woken = HashMap::new();
+            loop {
+                tokio::time::sleep(KNOCK_START).await;
+                let Some(core) = weak.upgrade() else { return };
+                core.keep_awake(&mut woken).await;
+                drop(core);
+                tokio::time::sleep(KNOCK_RETRY).await;
+            }
+        });
         Ok(core)
+    }
+
+    /// Обращается к каждой базе хотя бы раз в сутки, даже если в неё не вошли: бесплатный проект
+    /// Supabase засыпает после недели тишины, а открытое соединение тишину не нарушает.
+    async fn keep_awake(self: &Arc<Self>, woken: &mut HashMap<String, SystemTime>) {
+        let Ok(vault) = self.vault() else { return };
+        for base in vault.store.read(|saved| saved.bases.clone()) {
+            // Часы настоящие, а не от запуска: спящий компьютер время от запуска не считает.
+            let fresh = |at: &SystemTime| at.elapsed().is_ok_and(|passed| passed < KNOCK);
+            if woken.get(&base.id).is_some_and(fresh) {
+                continue;
+            }
+            let knock = async {
+                match self.online(&base.id) {
+                    Ok(online) => online.client.call::<Value>("my_contacts", json!({})).await?,
+                    Err(_) => {
+                        let server = p2c_net::Connection::parse(&base.code)?;
+                        json!(Client::new(server, None, Box::new(|_| {}))?.version().await?)
+                    }
+                };
+                anyhow::Ok(())
+            };
+            match knock.await {
+                Ok(()) => drop(woken.insert(base.id, SystemTime::now())),
+                Err(error) => tracing::info!("проверка базы: {}", p2c_net::explain(&error)),
+            }
+        }
     }
 
     /// Открывает хранилище и продолжает с того места, где остановились.
@@ -231,6 +278,8 @@ impl Core {
             met: Mutex::default(),
             here: Mutex::default(),
             posts: Mutex::default(),
+            mail: Mutex::default(),
+            mailbox: Arc::default(),
             ice: RwLock::default(),
             contacts: Arc::default(),
             servers: Arc::default(),
@@ -268,7 +317,12 @@ impl Core {
                 core.on_news(&online, news).await;
             }
         });
-        *online.work.lock() = vec![work, self.keep_servers(&online), self.keep_contacts(&online)];
+        *online.work.lock() = vec![
+            work,
+            self.keep_servers(&online),
+            self.keep_contacts(&online),
+            self.keep_mail(&online),
+        ];
         self.touch();
         Ok(())
     }
@@ -322,6 +376,7 @@ impl Core {
 
     pub(crate) fn go_offline(&self, online: &Arc<Online>) {
         self.voice.reset(online.clone());
+        online.mail.lock().hang_up(None);
         {
             let mut sessions = self.sessions.write();
             // В эту же базу могли успеть войти заново.
@@ -398,6 +453,8 @@ impl Core {
         self.refresh_servers(online).await;
         online.contacts.notify_one();
         self.fetch_mail(online).await;
+        online.mailbox.notify_one();
+        self.greet(online, None);
         // Вдруг на другом своём устройстве идёт разговор, который можно продолжить здесь.
         match self.learn(online, std::slice::from_ref(&online.user), true).await {
             Ok(()) => self.voice.look_elsewhere(online.clone()),
@@ -411,7 +468,10 @@ impl Core {
 
     /// Сменилась сеть: восстановить связь сразу.
     pub fn network_changed(&self) {
-        self.everywhere().iter().for_each(|online| online.realtime.reconnect());
+        for online in self.everywhere() {
+            online.mail.lock().hang_up(None);
+            online.realtime.reconnect();
+        }
     }
 
     // ---------------------------------------------------------------- что видит интерфейс
@@ -442,11 +502,12 @@ impl Core {
         let view = BaseView { id: base.id, title: base.title, ..BaseView::default() };
         let Ok(online) = self.online(&view.id) else { return view };
         let here = online.here.lock().clone();
+        let lost = |user: &str| online.mail.lock().is_lost(user);
         let (me, chats, servers) = self.account(&online, |account| {
             let mut chats: Vec<ChatView> = account
                 .people
                 .iter()
-                .filter(|(_, person)| person.contact)
+                .filter(|(_, person)| person.contact || (person.asks && !person.blocked))
                 .map(|(id, person)| {
                     let chat = account.chats.get(&dm(id)).cloned().unwrap_or_default();
                     ChatView {
@@ -456,6 +517,8 @@ impl Core {
                             name: person.name.clone(),
                         },
                         blocked: person.blocked,
+                        asks: person.asks && !person.contact,
+                        unreachable: lost(id),
                         trust: person.trust,
                         unread: chat.unread,
                         last: chat.last,
@@ -479,6 +542,18 @@ impl Core {
     pub fn set_settings(&self, settings: Settings) -> Result<()> {
         self.voice.audio.apply(&settings.audio);
         self.vault()?.store.change(|saved| saved.settings = settings);
+        self.voice.volumes_changed();
+        Ok(())
+    }
+
+    /// Громкость одного человека: его голоса или его стрима.
+    pub fn set_volume(&self, user: &str, stream: bool, volume: f32) -> Result<()> {
+        // Настройки из другого окна целиком затёрли бы то, что поменяли здесь.
+        self.vault()?.store.change(|saved| {
+            let settings = &mut saved.settings;
+            let known = if stream { &mut settings.stream_volumes } else { &mut settings.volumes };
+            known.insert(user.to_owned(), volume.clamp(0.0, 2.0));
+        });
         self.voice.volumes_changed();
         Ok(())
     }

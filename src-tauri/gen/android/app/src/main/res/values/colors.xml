@@ -3,4 +3,10 @@
     <!-- Те же цвета, что в ui/style.css. -->
     <color name="background">#F8F7F1</color>
     <color name="accent">#0B7F5A</color>
+    <!-- Экран вызова тёмный всегда, как и сцена разговора. -->
+    <color name="ring_background">#08110F</color>
+    <color name="ring_text">#EEF0E8</color>
+    <color name="ring_soft">#B4C6BF</color>
+    <color name="ring_accept">#5FE0B0</color>
+    <color name="ring_decline">#C23F36</color>
 </resources>

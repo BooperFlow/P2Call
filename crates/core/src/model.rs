@@ -77,7 +77,7 @@ pub struct Envelope {
     pub at: i64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Letter {
     Text {
@@ -168,6 +168,10 @@ pub struct ChatView {
     #[serde(flatten)]
     pub person: Profile,
     pub blocked: bool,
+    /// Незнакомый человек, который просит разрешения написать.
+    pub asks: bool,
+    /// Человек на связи, но напрямую до него не достучаться.
+    pub unreachable: bool,
     pub trust: Trust,
     pub unread: u32,
     pub last: i64,
@@ -218,7 +222,18 @@ pub struct CallView {
     pub camera: bool,
     pub stream: bool,
     pub viewers: usize,
+    /// Каким стрим уходит на деле: выбранное качество компьютеру может быть не по силам.
+    pub sending: Option<Sending>,
     pub people: Vec<CallPerson>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Sending {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Сжимает видеокарта, а не процессор.
+    pub hardware: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -254,7 +269,15 @@ pub enum Event {
     Message {
         base: String,
         chat: String,
+        /// Своё сообщение, которого ещё никто не получил.
+        waiting: bool,
         message: Message,
+    },
+    /// Сообщение, которое ждало своего часа, получено.
+    Delivered {
+        base: String,
+        chat: String,
+        id: Uuid,
     },
     /// Устройства тех, кто сейчас говорит.
     Speaking(Vec<String>),

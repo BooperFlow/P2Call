@@ -10,6 +10,8 @@ mod notify;
 #[cfg(not(target_os = "android"))]
 mod tray;
 mod update;
+#[cfg(not(target_os = "android"))]
+mod windows;
 
 use std::sync::Once;
 
@@ -68,11 +70,13 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // На Android окно приходит и уходит, а приложение остаётся на связи.
-            if cfg!(target_os = "android") {
-                return;
-            }
+            #[cfg(not(target_os = "android"))]
             match event {
-                #[cfg(not(target_os = "android"))]
+                _ if window.label() != windows::MAIN => {
+                    if let (tauri::WindowEvent::Destroyed, Some(app)) = (event, App::get()) {
+                        app.tell_popped();
+                    }
+                }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     let Some(app) = App::get() else { return };
                     if app.core.settings().tray && tray::has_host() {
@@ -81,6 +85,8 @@ pub fn run() {
                         app.seen(false);
                     }
                 }
+                // Окно стрима не должно удерживать программу, которую закрыли.
+                tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
                 tauri::WindowEvent::Focused(focused) => {
                     if let Some(app) = App::get() {
                         app.seen(*focused);
@@ -88,7 +94,8 @@ pub fn run() {
                 }
                 _ => {}
             }
-            let _ = window;
+            #[cfg(target_os = "android")]
+            let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![commands::ask, commands::frame])
         .build(tauri::generate_context!())

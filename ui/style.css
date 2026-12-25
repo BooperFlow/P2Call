@@ -217,8 +217,26 @@ dialog section { border-top: 1px solid var(--line); padding-top: 16px; display: 
   .notice { animation: rise 0.16s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 }
-.tile .corner { position: absolute; top: 6px; right: 6px; background: rgb(6 14 12 / 0.7); color: #eef0e8; }
-.tile .corner:hover { background: #20372f; color: #eef0e8; }
+.corner { position: absolute; top: 6px; right: 6px; z-index: 2; display: flex; gap: 4px; }
+.corner .tool { background: rgb(6 14 12 / 0.7); color: #eef0e8; }
+.corner .tool:hover { background: #20372f; color: #eef0e8; }
+.corner .tool.on { background: #5fe0b0; color: #08241b; }
+.menu { position: fixed; z-index: 60; width: 250px; padding: 8px; display: grid; gap: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); box-shadow: 0 10px 32px rgb(0 0 0 / 0.45); }
+.menu > .small { padding: 2px 8px; }
+.menu .field { padding: 4px 8px 8px; }
+.waiting { display: inline-grid; margin-left: 6px; vertical-align: -2px; color: var(--soft); }
+.waiting .icon { width: 14px; height: 14px; }
+
+/* Стрим на весь экран и в своём окне: кнопки поверх картинки и прячутся сами */
+.stage.full .controls { position: absolute; z-index: 3; left: 50%; bottom: 14px; transform: translateX(-50%); border-radius: 33px; background: rgb(6 14 12 / 0.78); }
+.stage.full .tiles:not(.focused) { padding: 10px 10px 80px; }
+.stage.full .controls, .stage.full .tag, .stage.full .corner, .solo .corner, .solo .tag { transition: opacity 0.2s; }
+.stage.full.idle, .solo.idle { cursor: none; }
+.stage.full.idle .controls, .stage.full.idle .tag, .stage.full.idle .corner, .solo.idle .corner, .solo.idle .tag { opacity: 0; pointer-events: none; }
+.solo-stage { position: fixed; inset: 0; display: grid; place-items: center; background: #000; color: #eef0e8; }
+.solo-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.solo-stage .tag .icon { color: #5fe0b0; }
+.solo-stage .note[hidden] { display: none; }
 .head[hidden] { display: none; }
 .live-bar .cut { display: block; }
 .deep { padding-top: 12px; }

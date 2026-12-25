@@ -8,7 +8,7 @@ mod room;
 mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -16,8 +16,8 @@ use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use p2c_audio::{AudioCallbacks, AudioEngine};
 use p2c_calls::{
-    CallControl, CallEngine, Capture, EngineEvent, FrameSource, IceServer, LinkId, VideoFrame,
-    VideoInput, VideoSize,
+    CallControl, CallEngine, Capture, EngineEvent, FrameSource, IceServer, LinkId, SCREEN_FRAMES,
+    VideoFrame, VideoInput, VideoSize,
 };
 use p2c_crypto::{Offer, PublicKey, Received};
 use p2c_shared::{AudioSettings, MicLevel, StreamQuality, VideoSources};
@@ -203,19 +203,17 @@ impl Voice {
                     frames.iter().for_each(|(link, samples)| mixer.push(*link, samples));
                 }
                 EngineEvent::Video(frame) => {
+                    let frame = Arc::new(frame);
                     match frame.source {
                         FrameSource::Own(Capture::Camera) => {
-                            camera.send_replace(Some(Arc::new(frame.clone())));
+                            camera.send_replace(Some(frame.clone()));
                         }
-                        FrameSource::Own(Capture::Screen) if cfg!(windows) => {
-                            // Свой экран на компьютере не показываем: он и так перед глазами.
-                            screen.send_replace(Some(Arc::new(frame)));
-                            return;
+                        // В Linux это лишь уменьшенный предпросмотр: экран каждому зрителю
+                        // библиотека снимает сама.
+                        FrameSource::Own(Capture::Screen) if SCREEN_FRAMES => {
+                            screen.send_replace(Some(frame.clone()));
                         }
-                        FrameSource::Own(Capture::Screen) => {
-                            screen.send_replace(Some(Arc::new(frame.clone())));
-                        }
-                        FrameSource::Remote(_) => {}
+                        _ => {}
                     }
                     voice.video.store(frame);
                 }
@@ -256,6 +254,19 @@ impl Voice {
             }
         });
         Ok(())
+    }
+
+    /// Серверы, которые подскажут наш внешний адрес.
+    pub(crate) fn stun(&self, online: &Online) -> Vec<SocketAddr> {
+        let own = online.ice.read();
+        let general = self.servers.read();
+        // У TURN свой пропуск, и без него он не ответит.
+        let open = |list: &[IceServer]| -> Vec<SocketAddr> {
+            let list = list.iter().filter(|server| server.login.is_none());
+            let ips = list.flat_map(|s| [(&s.ipv4, s.port), (&s.ipv6, s.port)]);
+            ips.filter_map(|(ip, port)| Some(SocketAddr::new(ip.parse().ok()?, port))).collect()
+        };
+        Some(open(&own)).filter(|found| !found.is_empty()).unwrap_or_else(|| open(&general))
     }
 
     fn calls(&self) -> Result<&Arc<CallEngine>> {
@@ -354,7 +365,9 @@ impl Voice {
     }
 
     /// Кадр для интерфейса: `camera` и `screen` — свои, `v<номер>` — чужой.
-    pub fn frame(&self, key: &str, after: u32, max_width: u32) -> Vec<u8> {
+    /// Если новее `after` ничего нет, ждёт недолго: иначе страница спрашивала бы впустую
+    /// и опаздывала к каждому кадру.
+    pub async fn frame(&self, key: &str, after: u32, max_width: u32) -> Vec<u8> {
         let source = match key {
             "camera" => FrameSource::Own(Capture::Camera),
             "screen" => FrameSource::Own(Capture::Screen),
@@ -363,7 +376,7 @@ impl Voice {
                 None => return Vec::new(),
             },
         };
-        self.video.packet(source, after, max_width)
+        self.video.wait(source, after, max_width).await
     }
 
     // ---------------------------------------------------------------- новости от приложения

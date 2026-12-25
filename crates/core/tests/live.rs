@@ -110,8 +110,17 @@ impl App {
                 }
             }
         };
-        let got = tokio::time::timeout(Duration::from_secs(20), wait).await;
+        let got = tokio::time::timeout(Duration::from_secs(40), wait).await;
         assert!(got.is_ok(), "{}: сообщение в {chat} не пришло", self.login);
+    }
+
+    /// Сколько сообщений этого разговора ещё никто не получил.
+    fn waiting(&self, chat: &str) -> usize {
+        self.core.history(&self.base, chat, None).unwrap().waiting.len()
+    }
+
+    async fn until_received(&self, chat: &str) {
+        self.until("всё получено", |_| self.waiting(chat) == 0).await;
     }
 
     /// То же приложение того же человека на другом устройстве.
@@ -165,7 +174,14 @@ async fn messages_reach_people_online_and_offline() {
     assert!(a.core.add_contact(&a.base, "nobody_here").await.is_err());
     assert_eq!(a.core.add_contact(&a.base, &b.login.to_uppercase()).await.unwrap(), b_id);
     a.core.send(&a.base, &to_b, "привет").await.unwrap();
+    // Незнакомый человек сначала спрашивает: соединение напрямую раскрыло бы ему адрес.
+    let asks = |s: &View| s.chats.iter().any(|c| c.person.id == a_id && c.asks);
+    b.until("просьба написать", asks).await;
+    assert_eq!(a.waiting(&to_b), 1);
+    assert!(b.core.history(&b.base, &to_a, None).unwrap().messages.is_empty());
+    b.core.open_chat(&b.base, &a_id).await.unwrap();
     b.message(&to_a, is("привет")).await;
+    a.until_received(&to_b).await;
     let state = b.until("непрочитанное", |s| s.chats.iter().any(|c| c.unread == 1)).await;
     assert_eq!(state.chats[0].person.username, a.login);
     b.core.view(Some((b.base.clone(), to_a.clone()))).unwrap();
@@ -178,15 +194,18 @@ async fn messages_reach_people_online_and_offline() {
     assert_eq!(ours.code, theirs.code);
     assert_eq!(ours.devices, 1);
 
-    // Пока человека нет, письма ждут его на сервере.
+    // Пока человека нет, письма ждут его у отправителя.
     b.core.sign_out(&b.base).await.unwrap();
     b.until("выход", |state| state.stage == Stage::Login).await;
     a.core.send(&a.base, &to_b, "пока тебя не было").await.unwrap();
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(a.waiting(&to_b), 1);
     assert!(b.core.sign_in(&b.base, &b.login, "wrong password").await.is_err());
     b.core.sign_in(&b.base, &b.login, PASSWORD).await.unwrap();
     b.message(&to_a, is("пока тебя не было")).await;
     let page = b.core.history(&b.base, &to_a, None).unwrap();
     assert_eq!(page.messages.len(), 3, "{page:?}");
+    a.until_received(&to_b).await;
 
     // Второе устройство: проверенному собеседнику оно видно сразу.
     a.core.trust(&a.base, &b_id, true).unwrap();
@@ -211,7 +230,11 @@ async fn messages_reach_people_online_and_offline() {
 
     // Заблокированного не слышно.
     b.core.set_blocked(&b.base, &a_id, true).await.unwrap();
-    assert!(a.core.send(&a.base, &to_b, "ау").await.is_err());
+    a.core.send(&a.base, &to_b, "ау").await.unwrap();
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(a.waiting(&to_b), 1);
+    let page = b.core.history(&b.base, &to_a, None).unwrap();
+    assert!(!page.messages.iter().any(|message| is("ау")(&message.body)));
     b.core.set_blocked(&b.base, &a_id, false).await.unwrap();
 
     tokio::join!(a.close(), b.close());
@@ -262,7 +285,7 @@ async fn private_call_with_a_stream() {
     let state = b.until("стрим", watching).await;
     let key = state.call.unwrap().people[0].stream.clone().unwrap();
     let end = Instant::now() + Duration::from_secs(15);
-    while b.core.voice().frame(&key, 0, 4000).is_empty() {
+    while b.core.voice().frame(&key, 0, 4000).await.is_empty() {
         assert!(Instant::now() < end, "кадров стрима нет");
         sleep(Duration::from_millis(50)).await;
     }
@@ -448,6 +471,9 @@ async fn two_bases_work_side_by_side() {
     let (b_id, c_id) = (b.id(), c.id());
     b.core.add_contact(&b.base, &a.login).await.unwrap();
     c.core.add_contact(&c.base, &login).await.unwrap();
+    // Соединение прямое, поэтому сначала здесь должны согласиться на разговор.
+    a.core.open_chat(&a.base, &b_id).await.unwrap();
+    a.core.open_chat(&work, &c_id).await.unwrap();
     b.core.send(&b.base, &format!("dm:{home_id}"), "из дома").await.unwrap();
     c.core.send(&c.base, &format!("dm:{work_id}"), "с работы").await.unwrap();
     let from = |id: &str| {

@@ -18,8 +18,6 @@ use crate::store::{Account, Chat, Person, Trust};
 /// Сколько верить тому, что сервер сказал о ключах: новое устройство должно получать письма.
 pub(crate) const FRESH: Duration = Duration::from_secs(20);
 const PAGE: usize = 60;
-/// Сколько конвертов отправлять одним запросом.
-const PARCEL: usize = 100;
 
 /// Кому адресован разговор.
 enum Place {
@@ -119,7 +117,7 @@ impl Core {
         None
     }
 
-    pub async fn add_contact(&self, base: &str, login: &str) -> Result<String> {
+    pub async fn add_contact(self: &Arc<Self>, base: &str, login: &str) -> Result<String> {
         let online = self.online(base)?;
         let login = login.trim().trim_start_matches('@').to_lowercase();
         let found: Option<Profile> =
@@ -133,7 +131,7 @@ impl Core {
     }
 
     /// Заводит личную переписку с человеком, например, с сервера.
-    pub async fn open_chat(&self, base: &str, user: &str) -> Result<()> {
+    pub async fn open_chat(self: &Arc<Self>, base: &str, user: &str) -> Result<()> {
         let online = self.online(base)?;
         if user == online.user {
             bail!("Это вы");
@@ -145,6 +143,7 @@ impl Core {
             chat.last = chat.last.max(now());
         })?;
         online.contacts.notify_one();
+        self.greet(&online, Some(user));
         Ok(())
     }
 
@@ -156,6 +155,8 @@ impl Core {
             if account.people.contains_key(user) {
                 account.set_contact(user, false);
             }
+            // Недоставленное тоже больше не нужно.
+            account.outbox.retain(|parcel| parcel.chat() != dm(user));
         })?;
         online.contacts.notify_one();
         Ok(())
@@ -192,7 +193,13 @@ impl Core {
         online.client.call::<()>("set_blocked", arguments).await?;
         self.change_account(&online, |account| {
             account.people.entry(user.to_owned()).or_default().blocked = blocked;
-        })
+        })?;
+        if blocked {
+            online.mail.lock().hang_up(Some(user));
+        } else {
+            online.mailbox.notify_one();
+        }
+        Ok(())
     }
 
     /// Код безопасности: если он одинаковый у обоих, ключи никто не подменил.
@@ -218,7 +225,9 @@ impl Core {
         self.change_account(&online, |account| {
             let person = account.people.entry(user.to_owned()).or_default();
             person.trust = if verified { Trust::Verified } else { Trust::Unchecked };
-        })
+        })?;
+        online.mailbox.notify_one();
+        Ok(())
     }
 
     /// Ключи, которым можно писать и звонить. После сверки новому устройству молча не доверяем.
@@ -272,14 +281,23 @@ impl Core {
             known.last = known.last.max(message.at);
             known.unread += u32::from(unread);
         })?;
-        self.emit(Event::Message { base: online.base.clone(), chat: chat.to_owned(), message });
+        // Адресат мог получить письмо ещё до того, как оно попало в переписку.
+        let left = |a: &Account| a.outbox.iter().any(|p| p.id == message.id && p.is_waiting());
+        let waiting = self.account(online, left);
+        let (base, chat) = (online.base.clone(), chat.to_owned());
+        self.emit(Event::Message { base, chat, waiting, message });
         Ok(true)
     }
 
     pub fn history(&self, base: &str, chat: &str, before: Option<usize>) -> Result<Page> {
         let online = self.online(base)?;
         let file = self.chat_file(&online, chat)?;
-        self.vault()?.history.lock().page(&file, before, PAGE)
+        let mut page = self.vault()?.history.lock().page(&file, before, PAGE)?;
+        page.waiting = self.account(&online, |account| {
+            let waiting = account.outbox.iter().filter(|p| p.is_waiting() && p.chat() == chat);
+            waiting.map(|parcel| parcel.id).collect()
+        });
+        Ok(page)
     }
 
     /// Стирает переписку на этом устройстве; у собеседника она остаётся.
@@ -302,7 +320,7 @@ impl Core {
         }
         let online = self.online(base)?;
         let id = Uuid::new_v4();
-        self.mail(&online, chat, id, &Letter::Text { text: text.to_owned() }).await?;
+        self.mail(&online, chat, id, Letter::Text { text: text.to_owned() }).await?;
         let body = Body::Text { text: text.to_owned() };
         self.record(
             &online,
@@ -313,68 +331,27 @@ impl Core {
         Ok(())
     }
 
-    /// Запечатывает письмо отдельно для каждого устройства и отдаёт серверу.
-    pub(crate) async fn mail(
+    /// Кому адресовано письмо, кроме нас самих, и в каком оно канале.
+    pub(crate) fn addressees(
         &self,
         online: &Online,
         chat: &str,
-        id: Uuid,
-        letter: &Letter,
-    ) -> Result<()> {
-        let from = online.device().context("Нет связи с сервером")?;
-        let place = self.place(online, chat)?;
-        let (people, channel) = match &place {
-            Place::Person(user) => (vec![user.clone()], None),
+    ) -> Result<(Vec<String>, Option<String>)> {
+        let (people, channel) = match self.place(online, chat)? {
+            Place::Person(user) => (vec![user], None),
             Place::Channel { server, id } => {
                 let members = self.account(online, |account| {
-                    let server = account.servers.iter().find(|known| known.id == *server);
+                    let server = account.servers.iter().find(|known| known.id == server);
                     let members = server.into_iter().flat_map(|server| &server.members);
                     members.map(|member| member.id.clone()).collect::<Vec<_>>()
                 });
-                (members, Some(id.clone()))
+                (members, Some(id))
             }
         };
-        let people: Vec<String> = people.into_iter().filter(|user| *user != online.user).collect();
-        self.learn(online, &people, false).await?;
-
-        let (text, number) = (serde_json::to_vec(letter)?, id.to_string());
-        let mut items = Vec::new();
-        for user in &people {
-            let keys = match self.trusted(online, user) {
-                Ok(keys) => keys,
-                Err(error) if channel.is_none() => return Err(error),
-                // В канале из-за одного человека остальные ждать не должны.
-                Err(_) => {
-                    let name = self.profile(online, user).name;
-                    self.notice(true, format!("{name} не получит сообщение: сверьте новый ключ"));
-                    continue;
-                }
-            };
-            for (device, key) in keys {
-                let binding = Binding {
-                    id: &number,
-                    place: channel.as_deref().unwrap_or_default(),
-                    from_device: &from,
-                    to_device: &device,
-                };
-                let body = online.identity.seal(&key, binding, &text)?;
-                items.push(json!({ "id": id, "to": device, "body": body }));
-            }
-        }
-        if items.is_empty() && channel.is_none() {
-            bail!("У этого человека не осталось ни одного устройства");
-        }
-        let mut sent = 0;
-        for part in items.chunks(PARCEL) {
-            let arguments = json!({ "p_from": from, "p_channel": channel, "p_items": part });
-            sent += online.client.call::<u32>("send_messages", arguments).await?;
-        }
-        if sent == 0 && channel.is_none() {
-            bail!("Сообщение не доставлено: этот человек не принимает от вас сообщения");
-        }
-        Ok(())
+        Ok((people.into_iter().filter(|user| *user != online.user).collect(), channel))
     }
 
+    /// Забирает письма, которые через сервер прислали устройства с версией до 0.3.
     pub(crate) async fn fetch_mail(self: &Arc<Self>, online: &Arc<Online>) {
         let Some(device) = online.device() else { return };
         loop {
@@ -423,7 +400,7 @@ impl Core {
         }
     }
 
-    async fn read(
+    pub(crate) async fn read(
         self: &Arc<Self>,
         online: &Arc<Online>,
         device: &str,
@@ -512,7 +489,7 @@ impl Core {
     // ---------------------------------------------------------------- сигналы
 
     /// Сигнал звонка. Отправителя подставил сервер, а подлинность проверит само рукопожатие.
-    pub(crate) async fn on_signal(&self, online: &Arc<Online>, mut signal: Value) {
+    pub(crate) async fn on_signal(self: &Arc<Self>, online: &Arc<Online>, mut signal: Value) {
         let text = |name: &str| signal[name].as_str().unwrap_or_default().to_owned();
         let (to, user, device) = (text("to"), text("from"), text("device"));
         if Some(&to) != online.device().as_ref() || Some(&device) == online.device().as_ref() {
@@ -522,8 +499,20 @@ impl Core {
             tracing::info!("сигнал от незнакомого устройства отброшен");
             return;
         };
-        if !self.person(online, &user).is_some_and(|person| person.blocked) {
-            self.voice.signal(online.clone(), user, device, key, signal["body"].take());
+        if self.person(online, &user).is_some_and(|person| person.blocked) {
+            return;
+        }
+        let body = signal["body"].take();
+        if body["t"] == "mail" {
+            // Поиск дороги занимает секунды, а новости ждать не должны.
+            let (core, online) = (self.clone(), online.clone());
+            tokio::spawn(async move {
+                if let Err(error) = core.on_mail(&online, user, device, key, &body).await {
+                    tracing::info!("прямое соединение: {error:#}");
+                }
+            });
+        } else {
+            self.voice.signal(online.clone(), user, device, key, body);
         }
     }
 

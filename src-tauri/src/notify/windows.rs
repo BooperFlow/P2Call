@@ -41,7 +41,8 @@ fn describe(note: &Note) -> String {
             concat!(
                 r#"<actions><action content="Ответить" arguments="accept"/>"#,
                 r#"<action content="Отклонить" arguments="decline"/></actions>"#,
-                r#"<audio src="ms-winsoundevent:Notification.Looping.Call" loop="true"/>"#
+                // Звенит само приложение: уведомления в Windows бывают выключены.
+                r#"<audio silent="true"/>"#
             ),
         ),
         false => ("<toast>", r#"<audio src="ms-winsoundevent:Notification.IM"/>"#),

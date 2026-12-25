@@ -87,12 +87,43 @@ object Notifier {
 
     @JvmStatic
     fun show(key: String, title: String, text: String, ring: Boolean) {
-        val notification = if (ring) ringing(key, title, text) else message(key, title, text)
+        if (ring) ringing = key
+        val notification = if (ring) incoming(key, title, text) else message(key, title, text)
         manager().notify(key, NOTIFICATION, notification)
     }
 
     @JvmStatic
-    fun hide(key: String) = manager().cancel(key, NOTIFICATION)
+    fun hide(key: String) {
+        manager().cancel(key, NOTIFICATION)
+        if (ringing == key) {
+            ringing = null
+            RingActivity.ringEnded()
+        }
+    }
+
+    /** Кто сейчас звонит. */
+    @Volatile
+    private var ringing: String? = null
+
+    internal fun isRinging(key: String) = ringing == key
+
+    /** Android 14 и новее может не пускать вызов на весь экран. */
+    @JvmStatic
+    fun ringScreen(ask: Boolean): Boolean {
+        val allowed = {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                manager().canUseFullScreenIntent()
+        }
+        if (ask && !allowed()) {
+            Prompts.openSettings(app, Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+        }
+        return allowed()
+    }
+
+    @JvmStatic
+    fun fullScreen(on: Boolean, wide: Boolean) {
+        mainThread.post { MainActivity.current?.get()?.fullScreen(on, wide) }
+    }
 
     @JvmStatic
     fun stayConnected(stay: Boolean) {
@@ -133,12 +164,15 @@ object Notifier {
     }
 
     internal fun decline(intent: Intent, done: () -> Unit) {
-        val key = intent.getStringExtra(EXTRA_KEY) ?: return done()
-        worker.execute {
-            nativeChosen(key, CHOICE_DECLINE)
-            done()
-        }
+        decline(intent.getStringExtra(EXTRA_KEY) ?: return done(), done)
     }
+
+    internal fun decline(key: String, done: () -> Unit) = worker.execute {
+        nativeChosen(key, CHOICE_DECLINE)
+        done()
+    }
+
+    internal fun accept(key: String) = worker.execute { nativeChosen(key, CHOICE_ACCEPT) }
 
     // -------------------------------------------------------------- вид уведомления
 
@@ -152,19 +186,19 @@ object Notifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            .setContentIntent(openIntent(key, false))
+            .setContentIntent(openIntent(key))
             .build()
 
-    private fun ringing(key: String, title: String, text: String): Notification {
+    private fun incoming(key: String, title: String, text: String): Notification {
         val caller = Person.Builder().setName(title).setImportant(true).build()
-        val open = openIntent(key, false)
+        val screen = ringIntent(key, title, false)
         val decline = PendingIntent.getBroadcast(
             app, key.hashCode(),
             Intent(app, NotifyReceiver::class.java).putExtra(EXTRA_KEY, key),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val style = NotificationCompat.CallStyle
-            .forIncomingCall(caller, decline, openIntent(key, true))
+            .forIncomingCall(caller, decline, ringIntent(key, title, true))
         return NotificationCompat.Builder(app, RINGS)
             .setSmallIcon(R.drawable.ic_voice)
             .setColor(app.getColor(R.color.accent))
@@ -173,25 +207,36 @@ object Notifier {
             .setContentText(text)
             .setStyle(style)
             .setOngoing(true)
-            .setContentIntent(open)
-            .setFullScreenIntent(open, true)
+            .setContentIntent(screen)
+            .setFullScreenIntent(screen, true)
             .build()
             // Мелодия повторяется, пока на звонок не ответят.
             .apply { flags = flags or Notification.FLAG_INSISTENT }
     }
 
     /** Действие у каждого намерения своё: иначе система сочтёт их одинаковыми. */
-    private fun openIntent(key: String, accept: Boolean): PendingIntent {
-        val intent = Intent(app, MainActivity::class.java)
-            .setAction("app.p2call.${if (accept) "ACCEPT" else "OPEN"}:$key")
+    private fun openIntent(key: String): PendingIntent = PendingIntent.getActivity(
+        app, key.hashCode(),
+        Intent(app, MainActivity::class.java)
+            .setAction("app.p2call.OPEN:$key")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_KEY, key)
-        if (accept) intent.putExtra(EXTRA_ACCEPT, secret)
-        return PendingIntent.getActivity(
-            app, key.hashCode(), intent,
+            .putExtra(EXTRA_KEY, key),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun ringIntent(key: String, name: String, accept: Boolean): PendingIntent =
+        PendingIntent.getActivity(
+            app, key.hashCode(), RingActivity.intent(app, key, name, accept),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-    }
+
+    /** Ответ в главном окне: там видны переписка и вопросы о разрешениях. */
+    internal fun acceptIntent(context: Context, key: String): Intent =
+        Intent(context, MainActivity::class.java)
+            .setAction("app.p2call.ACCEPT:$key")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_KEY, key)
+            .putExtra(EXTRA_ACCEPT, secret)
 
     internal fun warn(text: String) = Log.w(TAG, text)
 

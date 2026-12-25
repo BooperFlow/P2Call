@@ -4,25 +4,33 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
 
 use p2c_calls::{FrameSource, VideoFrame};
 use p2c_shared::{FRAME_HEADER, i420_len};
 use parking_lot::Mutex;
+use tokio::sync::Notify;
+use tokio::time::{Instant, timeout_at};
+
+/// Дольше страница не ждёт: стрим мог закончиться, а картинка — уйти с экрана.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub struct VideoHub {
     frames: Mutex<HashMap<FrameSource, (u32, Arc<VideoFrame>)>>,
     counter: AtomicU32,
+    fresh: Notify,
 }
 
 impl VideoHub {
-    pub fn store(&self, frame: VideoFrame) {
+    pub fn store(&self, frame: Arc<VideoFrame>) {
         let sane = frame.width > 0
             && frame.height > 0
             && frame.data.len() >= i420_len(frame.width as usize, frame.height as usize);
         if sane {
             let number = self.counter.fetch_add(1, Relaxed).wrapping_add(1).max(1);
-            self.frames.lock().insert(frame.source, (number, Arc::new(frame)));
+            self.frames.lock().insert(frame.source, (number, frame));
+            self.fresh.notify_waiters();
         }
     }
 
@@ -32,6 +40,19 @@ impl VideoHub {
 
     pub fn clear(&self) {
         self.frames.lock().clear();
+    }
+
+    /// То же, что [`Self::packet`], но ждёт кадра, если его ещё нет.
+    pub async fn wait(&self, source: FrameSource, after: u32, max_width: u32) -> Vec<u8> {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            // Сначала встаём в очередь, потом смотрим: иначе кадр проскочил бы между ними.
+            let fresh = self.fresh.notified();
+            let packet = self.packet(source, after, max_width);
+            if !packet.is_empty() || timeout_at(end, fresh).await.is_err() {
+                return packet;
+            }
+        }
     }
 
     /// Кадр новее `after`, уменьшенный примерно до `max_width`; пусто, если нового нет.
@@ -95,7 +116,11 @@ fn shrink(
 mod tests {
     use super::*;
 
-    fn frame(width: u32, height: u32) -> VideoFrame {
+    fn frame(width: u32, height: u32) -> Arc<VideoFrame> {
+        Arc::new(picture(width, height))
+    }
+
+    fn picture(width: u32, height: u32) -> VideoFrame {
         let (w, h) = (width as usize, height as usize);
         let mut data = vec![100; w * h];
         data.extend(vec![50; w.div_ceil(2) * h.div_ceil(2)]);
@@ -122,6 +147,29 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn waiting_ends_with_the_very_next_frame() {
+        let hub = Arc::new(VideoHub::default());
+        let source = FrameSource::Remote(1);
+        hub.store(frame(64, 64));
+        let number = u32::from_le_bytes(hub.packet(source, 0, 100)[..4].try_into().unwrap());
+        let started = Instant::now();
+        let late = hub.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let other = VideoFrame { source: FrameSource::Remote(2), ..picture(64, 64) };
+            late.store(Arc::new(other));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            late.store(frame(64, 64));
+        });
+        let packet = hub.wait(source, number, 100).await;
+        assert!(u32::from_le_bytes(packet[..4].try_into().unwrap()) > number);
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(55) && waited < PATIENCE, "{waited:?}");
+        let last = u32::from_le_bytes(packet[..4].try_into().unwrap());
+        assert!(hub.wait(source, last, 100).await.is_empty(), "нового нет — ожидание кончается");
+    }
+
     #[test]
     fn repeated_and_broken_frames_are_skipped() {
         let hub = VideoHub::default();
@@ -130,7 +178,7 @@ mod tests {
         hub.store(frame(64, 64));
         let number = u32::from_le_bytes(hub.packet(source, 0, 100)[..4].try_into().unwrap());
         assert!(hub.packet(source, number, 100).is_empty());
-        hub.store(VideoFrame { data: vec![0; 10], ..frame(64, 64) });
+        hub.store(Arc::new(VideoFrame { data: vec![0; 10], ..picture(64, 64) }));
         assert!(hub.packet(source, number, 100).is_empty());
     }
 }

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::dm;
 use crate::files;
 use crate::keys::{self, Guard};
+use crate::mail::Parcel;
 use crate::model::{Contact, Profile, Server};
 
 const FILE: &str = "vault.bin";
@@ -81,6 +82,8 @@ pub struct Account {
     pub contacts_pending: BTreeMap<String, bool>,
     /// Сверялись ли знакомые с сервером хоть раз.
     pub contacts_synced: bool,
+    /// Письма, которые ещё не все получили.
+    pub outbox: Vec<Parcel>,
 }
 
 /// Человек, чьи ключи мы видели.
@@ -92,6 +95,8 @@ pub struct Person {
     /// Есть ли с ним личная переписка.
     pub contact: bool,
     pub blocked: bool,
+    /// Незнакомый человек хочет написать и ждёт разрешения.
+    pub asks: bool,
     /// Устройства и их ключи: запоминаются с первого раза, перемены видны.
     pub devices: BTreeMap<String, String>,
     pub trust: Trust,
@@ -144,6 +149,9 @@ pub struct Settings {
     pub notify: bool,
     /// Показывать ли текст сообщения в уведомлении.
     pub notify_text: bool,
+    /// Компьютер: звенеть о входящем вызове и подсвечивать приложение.
+    pub ring_sound: bool,
+    pub ring_flash: bool,
     pub tray: bool,
     pub start_hidden: bool,
     pub auto_update: bool,
@@ -162,6 +170,8 @@ impl Default for Settings {
             stream_sound: true,
             notify: true,
             notify_text: false,
+            ring_sound: true,
+            ring_flash: true,
             tray: true,
             start_hidden: true,
             auto_update: true,
@@ -178,6 +188,7 @@ impl Account {
         let person = self.people.entry(user.to_owned()).or_default();
         if person.contact != on {
             person.contact = on;
+            person.asks = false;
             self.contacts_pending.insert(user.to_owned(), on);
         }
     }

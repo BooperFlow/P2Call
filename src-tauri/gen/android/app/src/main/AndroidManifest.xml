@@ -62,6 +62,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Вызов поверх блокировки. Снаружи его открыть нельзя: он умеет только отвечать. -->
+        <activity
+            android:name=".RingActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.p2call.Ring"
+            android:turnScreenOn="true" />
+
         <service
             android:name=".CallService"
             android:exported="false"

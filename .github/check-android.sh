@@ -46,4 +46,22 @@ sees "Подключение к базе"
 adb shell am force-stop "$package"
 adb shell am start -W -n "$package/app.p2call.MainActivity"
 sees "Подключение к базе"
+# Вызов приходит на заблокированный телефон с погашенным экраном и занимает весь экран.
+ring() { adb shell am broadcast -n "$package/app.p2call.RehearsalReceiver" --ez on "$1" >/dev/null; }
+top() { adb shell dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:' | head -1; }
+adb shell locksettings set-pin 1234
+adb shell input keyevent KEYCODE_SLEEP
+sleep 3
+ring true
+sees "Звонит вам в P2Call"
+sees "Ответить"
+adb exec-out screencap -p > android-shots/ring.png
+top | grep -q RingActivity
+if grep -q "Подключение к базе" android-shots/ui.xml; then echo "Поверх блокировки видно приложение"; exit 1; fi
+# Звонить перестали — окно ушло само.
+ring false
+for _ in $(seq 10); do top | grep -q RingActivity || break; sleep 1; done
+if top | grep -q RingActivity; then echo "Окно вызова осталось"; exit 1; fi
+adb logcat -d > android-shots/log.txt
+if grep -E "FATAL EXCEPTION" -A20 android-shots/log.txt; then exit 1; fi
 echo "Приложение работает"

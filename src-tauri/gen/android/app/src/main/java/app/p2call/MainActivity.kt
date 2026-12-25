@@ -1,6 +1,7 @@
 package app.p2call
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.os.Bundle
 import android.view.View
@@ -12,7 +13,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
@@ -123,6 +126,20 @@ class MainActivity : TauriActivity() {
             if (active) AudioManager.STREAM_VOICE_CALL else AudioManager.USE_DEFAULT_STREAM_TYPE
         val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (keepScreenOn) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
+    /** Стрим на весь экран: без системных полос, а широкий — набок, как бы ни держали телефон. */
+    fun fullScreen(on: Boolean, wide: Boolean) {
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        bars.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val all = WindowInsetsCompat.Type.systemBars()
+        if (on) bars.hide(all) else bars.show(all)
+        requestedOrientation = when {
+            !on -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            wide -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
     }
 
     companion object {

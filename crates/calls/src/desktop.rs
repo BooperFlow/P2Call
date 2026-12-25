@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use ntgcalls::{
@@ -36,13 +36,16 @@ pub struct CallEngine {
 /// себя сам в каждом соединении. Отдельный «звонок» тут нужен, чтобы разрешение спросили сразу
 /// и чтобы заметить, когда показ прервут.
 ///
-/// Источник библиотека включает, только когда звонок соединился, поэтому захват на мгновение
-/// соединяется с напарником внутри этой же программы. Потом напарник не нужен: источник
-/// продолжает работать, а сжимать видео впустую уже не для кого.
+/// Источник библиотека включает, только когда звонок соединился, поэтому захват соединяется
+/// с напарником внутри этой же программы. Камере он нужен на мгновение: дальше источник работает
+/// сам, а сжимать видео впустую незачем. С экраном напарник остаётся: он принимает маленькую
+/// картинку, и по ней человек видит, что показывает.
 ///
 /// Номера этих звонков не пересекаются с [`LinkId`].
 const CAPTURE: i64 = 1 << 40;
 const PARTNER: i64 = 2;
+/// Свой экран для предпросмотра: мелко и редко, чтобы не отбирать силы у самого стрима.
+const PREVIEW: VideoSize = VideoSize { width: 640, height: 360, fps: 15 };
 const CAPTURE_START: Duration = Duration::from_secs(10);
 
 enum CaptureStep {
@@ -58,14 +61,15 @@ fn capture_id(capture: Capture) -> i64 {
 enum Owner {
     Link(LinkId),
     Own(Capture),
-    Partner,
+    Partner(Capture),
 }
 
 fn owner(chat: i64) -> Owner {
     match chat - CAPTURE {
         0 => Owner::Own(Capture::Camera),
         1 => Owner::Own(Capture::Screen),
-        2 | 3 => Owner::Partner,
+        2 => Owner::Partner(Capture::Camera),
+        3 => Owner::Partner(Capture::Screen),
         _ => Owner::Link(chat as LinkId),
     }
 }
@@ -83,7 +87,34 @@ unsafe extern "C" fn log_line(message: sys::ntg_log_message, _: *mut c_void) {
         sys::NTG_LOG_INFO => log::Level::Info,
         _ => log::Level::Debug,
     };
-    log::log!(target: "ntgcalls", level, "{}:{} {}", text(message.file), message.line, text(message.message));
+    let (file, words) = (text(message.file), text(message.message));
+    if file.starts_with("video_report")
+        && let Some(report) = parse_report(&words)
+    {
+        let mut reports = REPORTS.lock();
+        reports.retain(|(at, _)| at.elapsed() < REPORT_LIFE);
+        reports.push((Instant::now(), report));
+    }
+    log::log!(target: "ntgcalls", level, "{file}:{} {words}", message.line);
+}
+
+/// Как сжимается видео, библиотека рассказывает только в записях, раз в пять секунд.
+static REPORTS: parking_lot::Mutex<Vec<(Instant, Sending)>> = parking_lot::Mutex::new(Vec::new());
+const REPORT_LIFE: Duration = Duration::from_secs(6);
+
+/// «Sending H264 1920x1080 at 58.2 fps, 6.10 Mbps of 10.00 Mbps allowed, encoder OpenH264»
+fn parse_report(line: &str) -> Option<Sending> {
+    let mut words = line.strip_prefix("Sending ")?.split(' ').skip(1);
+    let (width, height) = words.next()?.split_once('x')?;
+    let fps = words.nth(1)?.parse().ok()?;
+    let encoder = line.split_once("encoder ")?.1;
+    Some(Sending {
+        width: width.parse().ok()?,
+        height: height.parse().ok()?,
+        fps,
+        // Кодировщики видеокарт библиотека берёт только из FFmpeg.
+        hardware: encoder.starts_with("FFmpeg"),
+    })
 }
 
 // SAFETY: каждый метод `NTgCalls` принимает `&self`, копирует указатель на экземпляр и
@@ -114,6 +145,7 @@ impl CallEngine {
 
         // SAFETY: функция живёт всё время программы и не ждёт данных.
         unsafe { sys::ntg_set_log_callback(Some(log_line), std::ptr::null_mut()) };
+        crate::encoder::use_all_cores();
         let handler = Arc::new(handler);
         let (steps, capture) = mpsc::unbounded_channel();
         let mut calls = NTgCalls::new();
@@ -180,6 +212,9 @@ impl CallEngine {
                         }
                         Owner::Own(capture) if mode == StreamMode::Capture => {
                             FrameSource::Own(capture)
+                        }
+                        Owner::Partner(Capture::Screen) if mode == StreamMode::Playback => {
+                            FrameSource::Own(Capture::Screen)
                         }
                         _ => return,
                     };
@@ -266,8 +301,11 @@ impl CallEngine {
             microphone: Some(external_audio(tracks.stereo)),
             speaker: None,
             camera: tracks.video.as_ref().map(|video| match video {
-                Video::Frames(size) => external_video(*size),
-                Video::Screen(input) => captured_video(Capture::Screen, input),
+                Video::Frames(size) => external_video(with_room(*size, false)),
+                Video::Screen(input) => captured_video(
+                    Capture::Screen,
+                    &VideoInput { size: with_room(input.size, true), ..input.clone() },
+                ),
             }),
             screen: None,
         };
@@ -330,7 +368,9 @@ impl CallEngine {
         }
         while steps.try_recv().is_ok() {}
         let started = self.launch_capture(&mut steps, capture, input).await;
-        let _ = Portable(self.calls.stop(capture_id(capture) + PARTNER)).await;
+        if capture == Capture::Camera {
+            let _ = Portable(self.calls.stop(capture_id(capture) + PARTNER)).await;
+        }
         if started.is_err() {
             self.stop_capture(capture).await;
         }
@@ -345,25 +385,31 @@ impl CallEngine {
     ) -> Result<()> {
         let chat = capture_id(capture);
         let partner = chat + PARTNER;
-        // Экран здесь только сторожат, поэтому хватает крохотной и редкой картинки.
-        let guard = VideoSize { width: 320, height: 180, fps: 5 };
         let video = match capture {
             Capture::Camera => captured_video(capture, input),
             Capture::Screen => {
-                captured_video(capture, &VideoInput { size: guard, ..input.clone() })
+                captured_video(capture, &VideoInput { size: PREVIEW, ..input.clone() })
             }
         };
-        let (camera, screen) = match capture {
-            Capture::Camera => (Some(video), None),
-            Capture::Screen => (None, Some(video)),
+        // Кадры отдельной дорожки для экрана библиотека не показала бы, поэтому дорожка одна.
+        let picture = |camera| MediaDescription {
+            microphone: None,
+            speaker: None,
+            camera: Some(camera),
+            screen: None,
         };
-        let media = MediaDescription { microphone: None, speaker: None, camera, screen };
+        let media = picture(video);
         // Ключ нужен только протоколу: наружу этот разговор не выходит и секретов в нём нет.
         for (chat, outgoing) in [(partner, false), (chat, true)] {
             Portable(self.calls.create_p2p_call(chat)).await?;
             Portable(self.calls.skip_exchange(chat, &[1; 256], outgoing)).await?;
         }
         Portable(self.calls.set_stream_sources(chat, StreamMode::Capture, &media)).await?;
+        if capture == Capture::Screen {
+            let preview = picture(external_video(VideoSize { width: 0, height: 0, ..PREVIEW }));
+            Portable(self.calls.set_stream_sources(partner, StreamMode::Playback, &preview))
+                .await?;
+        }
         for chat in [partner, chat] {
             let versions = [PROTOCOL.to_owned()];
             Portable(self.calls.connect_p2p(chat, &[], &versions, true, None)).await?;
@@ -382,6 +428,15 @@ impl CallEngine {
             }
         };
         timeout(CAPTURE_START, connecting).await.context("Захват не запустился вовремя")?
+    }
+
+    /// Как в последние секунды сжимался стрим; если зрителей несколько — у кого хуже всех.
+    pub fn sending(&self) -> Option<Sending> {
+        let reports = REPORTS.lock();
+        let fresh = reports.iter().filter(|(at, _)| at.elapsed() < REPORT_LIFE);
+        // Мелкое видео — это камера.
+        let stream = fresh.map(|(_, one)| one).filter(|one| one.width.max(one.height) > 640);
+        stream.min_by(|a, b| a.fps.total_cmp(&b.fps)).cloned()
     }
 
     #[cfg(windows)]
@@ -405,7 +460,9 @@ impl CallEngine {
             let _ = tokio::task::spawn_blocking(move || drop(screen)).await;
             return;
         }
-        let _ = Portable(self.calls.stop(capture_id(capture))).await;
+        for chat in [capture_id(capture), capture_id(capture) + PARTNER] {
+            let _ = Portable(self.calls.stop(chat)).await;
+        }
     }
 
     /// Экраны, окна и камеры. Опрос устройств медленный, поэтому уходит из рабочих потоков.
@@ -495,6 +552,23 @@ fn external_audio(stereo: bool) -> AudioDescription {
     }
 }
 
+/// Просит для подвижной картинки больше места в канале.
+///
+/// До Full HD включительно библиотека оставляет предел WebRTC в 2,5 Мбит/с. Для 60 кадров в
+/// секунду этого мало, а размер картинки она бережёт, поэтому выбрасывает кадры: из шестидесяти
+/// доходит около двадцати. Стоит назвать размер чуть больше, и предел становится 10 Мбит/с.
+/// Сколько из них занять на деле, по-прежнему решает скорость сети. Наши кадры несут свой размер
+/// сами, а экрану, который снимает библиотека, лишние строки не добавят высоты: она вписывает его.
+fn with_room(size: VideoSize, fitted: bool) -> VideoSize {
+    let points = i64::from(size.width) * i64::from(size.height) * i64::from(size.fps);
+    let lively = points > 1280 * 720 * 30;
+    if lively && (!fitted || size.height == 1080) {
+        VideoSize { width: 1920, height: 1088, ..size }
+    } else {
+        size
+    }
+}
+
 /// Видео прямо с устройства.
 fn captured_video(capture: Capture, input: &VideoInput) -> VideoDescription {
     let source = match capture {
@@ -542,5 +616,33 @@ fn degrees(rotation: VideoRotation) -> u32 {
         VideoRotation::VideoRotation90 => 90,
         VideoRotation::VideoRotation180 => 180,
         VideoRotation::VideoRotation270 => 270,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_of_the_library_are_understood() {
+        let line = "Sending H264 1920x1080 at 58.2 fps, 6.10 Mbps of 10.00 Mbps allowed, encoder ";
+        let report = parse_report(&format!("{line}FFmpeg h264_nvenc")).unwrap();
+        assert_eq!(report, Sending { width: 1920, height: 1080, fps: 58.2, hardware: true });
+        assert!(!parse_report(&format!("{line}OpenH264")).unwrap().hardware);
+        assert_eq!(
+            parse_report("Receiving H264 1920x1080 at 58.2 fps, 6.10 Mbps, decoder X"),
+            None
+        );
+        assert_eq!(parse_report("Sending"), None);
+    }
+
+    #[test]
+    fn only_lively_video_asks_for_more_room() {
+        let size = |width, height, fps| VideoSize { width, height, fps };
+        assert_eq!(with_room(size(640, 360, 30), false), size(640, 360, 30));
+        assert_eq!(with_room(size(1280, 720, 30), false), size(1280, 720, 30));
+        assert_eq!(with_room(size(1280, 720, 60), false), size(1920, 1088, 60));
+        assert_eq!(with_room(size(1280, 720, 60), true), size(1280, 720, 60));
+        assert_eq!(with_room(size(1920, 1080, 60), true), size(1920, 1088, 60));
     }
 }

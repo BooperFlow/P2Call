@@ -9,6 +9,7 @@ license.workspace = true
 p2c-audio.workspace = true
 p2c-calls.workspace = true
 p2c-crypto.workspace = true
+p2c-direct.workspace = true
 p2c-net.workspace = true
 p2c-shared.workspace = true
 anyhow.workspace = true

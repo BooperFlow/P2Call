@@ -1,6 +1,7 @@
 // Окошки: люди, серверы, шифрование, стрим и настройки.
 
 import { face, h, icon, tool } from "./dom.js";
+import { volume } from "./tiles.js";
 import { app, ask, baseOf, connection, copied, credentials, dm, notice, openChat, please } from "./app.js";
 
 function open(title, parts, { wide = false, onclose } = {}) {
@@ -60,19 +61,7 @@ export async function personCard(person, device) {
   const { me, chats } = baseOf(base);
   if (person.id === me.id) return baseCard(base);
   const chat = chats.find((known) => known.id === person.id);
-  const got = await please("settings");
-  if (!got) return;
-  const options = got.value;
-  const volume = (label, name) => {
-    const range = h("input", { type: "range", min: 0, max: 200, step: 5, value: Math.round((options[name][person.id] ?? 1) * 100) });
-    const shown = h("span", `${range.value}%`);
-    range.addEventListener("input", () => (shown.textContent = `${range.value}%`));
-    range.addEventListener("change", () => {
-      options[name][person.id] = range.value / 100;
-      please("set_settings", { settings: options });
-    });
-    return h("label.field", h("span.row", h("span.grow", label), shown), range);
-  };
+  const got = device && (await please("settings"));
   const act = (work) => async () => {
     dialog.close();
     await work();
@@ -86,7 +75,7 @@ export async function personCard(person, device) {
   const blocked = Boolean(chat?.blocked);
   const dialog = open(person.name, [
     h("div.row", face(person), h("span.soft", `@${person.username}`)),
-    device && [volume("Громкость голоса", "volumes"), volume("Громкость стрима", "stream_volumes")],
+    got && [volume("Громкость голоса", person, false, got.value), volume("Громкость стрима", person, true, got.value)],
     h("div.actions",
       app.chat !== dm(person) && button("Написать", talk),
       button("Проверить шифрование", act(() => safety(person))),
@@ -265,7 +254,7 @@ export async function startStream() {
 
 export async function settings() {
   const android = app.platform === "android";
-  const [known, sound, start, allowed] = await Promise.all([please("settings"), please("sound"), please("autostart", { on: null }), please("background", { ask: false })]);
+  const [known, sound, start, allowed, rings] = await Promise.all([please("settings"), please("sound"), please("autostart", { on: null }), please("background", { ask: false }), please("ring_screen", { ask: false })]);
   if (!known || !sound) return;
   const options = known.value;
   const { devices, presets, noise } = sound.value;
@@ -345,7 +334,10 @@ export async function settings() {
       range("Общая громкость", audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 }),
       presetList, h("details", h("summary", "Настроить самому"), h("div.stack", { class: "deep" }, fine)),
       h("div.meter", { "aria-hidden": "true" }, bar), h("div.actions", test)),
-    h("section", h("h3", "Уведомления"), flag("Сообщать о новых сообщениях", null, options, "notify"), flag("Показывать текст сообщения", "Его увидит каждый, кто смотрит на ваш экран", options, "notify_text")),
+    h("section", h("h3", "Уведомления"), flag("Сообщать о новых сообщениях", null, options, "notify"), flag("Показывать текст сообщения", "Его увидит каждый, кто смотрит на ваш экран", options, "notify_text"),
+      android
+        ? rings?.value === false && [h("p.soft", "Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление."), h("div.actions", button("Разрешить звонок на весь экран", () => please("ring_screen", { ask: true })))]
+        : [check("Звенеть, когда вам звонят", null, options.ring_sound, (on) => { options.ring_sound = app.ringSound = on; save(); }), flag("Подсвечивать приложение, когда вам звонят", "Кнопка в панели задач и значок у часов мигают, пока вы не ответите", options, "ring_flash")]),
     h("section", h("h3", android ? "Работа в фоне" : "Запуск"), android
       ? [flag("Оставаться на связи", "Без этого звонки приходят, только пока приложение открыто", options, "background"), allowed?.value === false && button("Разрешить работу в фоне", () => please("background", { ask: true }))]
       : [check("Запускать вместе с системой", null, start?.value, (on) => please("autostart", { on })), flag("Сразу прятаться в трей", null, options, "start_hidden"), flag("При закрытии окна оставаться на связи", null, options, "tray")]),

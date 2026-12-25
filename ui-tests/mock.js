@@ -4,7 +4,7 @@
   const person = (id, name) => ({ id, username: id, name });
   const me = person("me", "Саша");
   const [anna, boris, vera] = [person("anna", "Анна"), person("boris", "Борис"), person("vera", "Вера с очень длинным именем, которое никуда не влезает")];
-  const chat = (who, more = {}) => ({ ...who, blocked: false, trust: "unchecked", unread: 0, last: now, ...more });
+  const chat = (who, more = {}) => ({ ...who, blocked: false, asks: false, unreachable: false, trust: "unchecked", unread: 0, last: now, ...more });
   const query = new URLSearchParams(location.search);
 
   const state = {
@@ -48,7 +48,7 @@
   const processing = { input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true, gate_threshold_db: -45, auto_gain: true, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0 };
   let settings = {
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false },
-    camera: null, quality: "P720F30", stream_sound: true, notify: true, notify_text: false, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
+    camera: null, quality: "P720F30", stream_sound: true, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
   };
   const device = (id, name) => ({ id, name, is_default: true });
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: false, stream: false, viewers: 0, people: [], ...more });
@@ -57,20 +57,24 @@
   const changeCall = (more) => change({ call: state.call && { ...state.call, ...more } });
 
   const PAGE = 50;
+  const waiting = new Set();
+  const look = { full: false, pinned: false };
   const answers = {
-    start: () => ({ state, platform: query.get("os") ?? "linux", version: "0.1.0", visible: true, chat: query.get("chat"), update: { state: "none" } }),
+    start: () => ({ state, platform: query.get("os") ?? "linux", version: "0.1.0", visible: true, chat: query.get("chat"), update: { state: "none" }, popped: [], can_pin: query.get("os") === "windows" }),
+    state: () => state,
     history: ({ base: home, chat, before }) => {
-      if (home !== base.id) return { start: 0, messages: [say("anna", "Отчёт готов?", 3)] };
+      if (home !== base.id) return { start: 0, waiting: [], messages: [say("anna", "Отчёт готов?", 3)] };
       const all = history[chat] ?? [];
       const end = before ?? all.length;
       const start = Math.max(0, end - PAGE);
-      return { start, messages: all.slice(start, end) };
+      return { start, waiting: [...waiting], messages: all.slice(start, end) };
     },
     send: ({ base: home, chat, text }) => {
       if (text === "сбой") throw "Нет связи с сервером";
       const message = say("me", text, 0);
       (history[chat] ??= []).push(message);
-      emit("event", { event: "message", data: { base: home, chat, message } });
+      waiting.add(message.id);
+      emit("event", { event: "message", data: { base: home, chat, waiting: true, message } });
     },
     add_contact: ({ login }) => {
       if (login !== "vera") throw "Такого человека нет";
@@ -84,6 +88,13 @@
       noise: [{ value: "neural", label: "Нейросеть", description: "Убирает почти любой шум" }, { value: "maximum", label: "Максимум", description: "Для очень шумных мест" }],
       qualities: [{ value: "P720F30", label: "720p, 30 к/с" }, { value: "P1080F60", label: "1080p, 60 к/с" }],
     }),
+    volume: () => null,
+    window: () => ({ device: "da", can_pin: query.get("os") === "windows", ...look }),
+    full: ({ on }) => { look.full = on; },
+    pin: ({ on }) => { look.pinned = on; },
+    pop_out: ({ device }) => emit("popped", [device]),
+    pop_in: () => emit("popped", []),
+    ring_screen: () => false,
     own_devices: () => [{ id: "d1", key: "", created: now, seen: now, current: true }, { id: "d2", key: "", created: now, seen: now, current: false }],
     autostart: () => false,
     background: () => false,
@@ -116,6 +127,8 @@
     forget_base: ({ base: gone }) => change({ bases: state.bases.filter((one) => one.id !== gone) }),
   };
 
+  if (query.has("watching")) state.call = callWith({ people: [inCall(anna, { live: true, watching: true, stream: "v1" })] });
+
   let number = 0;
   function frame(width, height) {
     const chroma = (width / 2) * (height / 2);
@@ -136,7 +149,7 @@
   window.__TAURI__ = {
     core: {
       async invoke(command, args) {
-        await new Promise((resume) => setTimeout(resume, 5));
+        await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
         if (command === "frame") return frame(320, 180);
         const { name, args: inner = {} } = args.ask;
         window.mock.calls.push([name, inner]);
