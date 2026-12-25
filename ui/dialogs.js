@@ -300,11 +300,14 @@ export async function settings() {
   drawFine();
 
   let testing = false;
+  let closed = false;
   const bar = h("i");
   const onLevel = ({ detail }) => (bar.style.transform = `scaleX(${testing ? Math.min(1, detail.output) : 0})`);
   const test = button("Послушать себя", async () => {
     if (!(await please("mic_test", { on: !testing }))) return;
     testing = !testing;
+    // Настройки могли закрыть, пока микрофон включался.
+    if (closed && testing) return void please("mic_test", { on: false });
     test.textContent = testing ? "Остановить проверку" : "Послушать себя";
   });
   document.addEventListener("level", onLevel);
@@ -348,6 +351,7 @@ export async function settings() {
     onclose: () => {
       document.removeEventListener("level", onLevel);
       document.removeEventListener("update", drawUpdate);
+      closed = true;
       if (testing) please("mic_test", { on: false });
     },
   });

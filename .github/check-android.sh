@@ -18,6 +18,8 @@ trap 'code=$?; [ $code = 0 ] || tail -40 android-shots/emulator.txt; adb emu kil
 PATH="$tools/platform-tools:$PATH"
 timeout 240 adb wait-for-device
 timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+# Падение самого приложения: у служебных программ эмулятора оно тоже бывает, но нас не касается.
+crashed() { grep -A2 "FATAL EXCEPTION" "$1" | grep "Process: $package" || grep ">>> $package" "$1"; }
 adb install -g "$apk"
 adb logcat -c
 adb shell am start -W -n "$package/app.p2call.MainActivity"
@@ -25,7 +27,7 @@ sleep 25
 adb exec-out screencap -p > android-shots/start.png
 adb logcat -d > android-shots/log.txt
 adb shell pidof "$package" || { grep -E 'FATAL|AndroidRuntime|DEBUG  ' android-shots/log.txt | head -60; echo "Приложение закрылось"; exit 1; }
-if grep -E "FATAL EXCEPTION|запуск без окна|ещё не готов" android-shots/log.txt; then exit 1; fi
+if crashed android-shots/log.txt || grep -E "запуск без окна|ещё не готов" android-shots/log.txt; then exit 1; fi
 # Ключ хранилища создан и защищён Android Keystore, а не лежит открытым.
 key="$(adb shell run-as "$package" cat key.json)"
 echo "$key" | grep -o '"guard":"[a-z]*"'
@@ -46,6 +48,7 @@ sees "Подключение к базе"
 adb shell am force-stop "$package"
 adb shell am start -W -n "$package/app.p2call.MainActivity"
 sees "Подключение к базе"
+alive="$(adb shell pidof "$package")"
 # Вызов приходит на заблокированный телефон с погашенным экраном и занимает весь экран.
 ring() { adb shell am broadcast -n "$package/app.p2call.RehearsalReceiver" --ez on "$1" >/dev/null; }
 top() { adb shell dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:' | head -1; }
@@ -63,5 +66,6 @@ ring false
 for _ in $(seq 10); do top | grep -q RingActivity || break; sleep 1; done
 if top | grep -q RingActivity; then echo "Окно вызова осталось"; exit 1; fi
 adb logcat -d > android-shots/log.txt
-if grep -E "FATAL EXCEPTION" -A20 android-shots/log.txt; then exit 1; fi
+if crashed android-shots/log.txt; then grep -A20 "FATAL EXCEPTION" android-shots/log.txt; exit 1; fi
+[ "$(adb shell pidof "$package")" = "$alive" ] || { echo "Приложение перезапускалось"; exit 1; }
 echo "Приложение работает"
