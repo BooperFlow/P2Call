@@ -144,6 +144,9 @@ pub(crate) struct Post {
     pub roads: BTreeMap<String, Road>,
     /// Виденные приглашения: повторно на них не отвечают.
     seen: VecDeque<String>,
+    /// Метки недавних сигналов: один мог прийти и напрямую, и через сервер. Отдельно от
+    /// приглашений, чтобы поток сигналов не вытеснил их и старое не приняли снова.
+    marks: VecDeque<String>,
     next: u64,
 }
 
@@ -294,16 +297,25 @@ impl Post {
         self.next
     }
 
-    pub fn first_time(&mut self, name: &str) -> bool {
-        if self.seen.iter().any(|known| known == name) {
-            return false;
-        }
-        self.seen.push_back(name.to_owned());
-        if self.seen.len() > 1000 {
-            self.seen.pop_front();
-        }
-        true
+    fn first_time(&mut self, name: &str) -> bool {
+        note(&mut self.seen, name)
     }
+
+    pub fn is_news(&mut self, mark: &str) -> bool {
+        note(&mut self.marks, mark)
+    }
+}
+
+/// Запоминает имя; `false` — его уже видели.
+fn note(seen: &mut VecDeque<String>, name: &str) -> bool {
+    if seen.iter().any(|known| known == name) {
+        return false;
+    }
+    seen.push_back(name.chars().take(64).collect());
+    if seen.len() > 1000 {
+        seen.pop_front();
+    }
+    true
 }
 
 impl Core {

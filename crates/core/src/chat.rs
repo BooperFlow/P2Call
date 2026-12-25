@@ -790,7 +790,7 @@ impl Core {
         }
         let body = signal["body"].take();
         if let Some(mark) = body["n"].as_str()
-            && !online.mail.lock().first_time(mark)
+            && !online.mail.lock().is_news(mark)
         {
             return;
         }
