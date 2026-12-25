@@ -9,7 +9,7 @@ use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{
     ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
 };
-use windows::core::{HSTRING, Interface};
+use windows::core::{HSTRING, IInspectable, Interface, Ref};
 
 use super::Note;
 use crate::app::{App, Choice};
@@ -70,9 +70,8 @@ pub async fn show(note: &Note) -> Result<()> {
     toast.SetTag(&tag(&note.key))?;
     toast.SetGroup(&HSTRING::from(GROUP))?;
     let key = note.key.clone();
-    toast.Activated(&TypedEventHandler::new(move |_, args: windows::core::Ref<_>| {
-        let args: Option<&windows::core::IInspectable> = args.as_ref();
-        let args = args.and_then(|args| args.cast::<ToastActivatedEventArgs>().ok());
+    toast.Activated(&TypedEventHandler::new(move |_, args: Ref<IInspectable>| {
+        let args = args.as_ref().and_then(|args| args.cast::<ToastActivatedEventArgs>().ok());
         let chosen = args.and_then(|args| args.Arguments().ok()).unwrap_or_default();
         let choice = match chosen.to_string().as_str() {
             "accept" => Choice::Accept,

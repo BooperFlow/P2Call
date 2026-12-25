@@ -5,14 +5,16 @@ apk="$1"
 package=app.p2call.debug
 tools="$ANDROID_HOME"
 image="system-images;android-34;google_apis;x86_64"
-mkdir -p android-shots
+mkdir -p android-shots "$HOME/.android/avd"
+# Иначе эмулятор и avdmanager ищут устройство в разных папках.
+export ANDROID_AVD_HOME="$HOME/.android/avd"
 sdk="$tools/cmdline-tools/latest/bin/sdkmanager"
 # `yes` обрывается, как только установщик дочитал ответы, и это не ошибка.
 (yes || true) | "$sdk" --licenses >/dev/null || true
 "$sdk" --install "$image" emulator platform-tools >/dev/null
 echo no | "$tools/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "$image" --force >/dev/null
-"$tools/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 >emulator.log 2>&1 &
-trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+"$tools/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 >android-shots/emulator.txt 2>&1 &
+trap 'code=$?; [ $code = 0 ] || tail -40 android-shots/emulator.txt; adb emu kill >/dev/null 2>&1 || true' EXIT
 PATH="$tools/platform-tools:$PATH"
 timeout 240 adb wait-for-device
 timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
