@@ -18,110 +18,153 @@ pub enum Ask {
     Start,
     State,
     Unlock,
-    // Вход
-    SetServer {
+    // Базы: их имена возвращают первые две просьбы, а остальные принимают в `base`.
+    AddBase {
         code: String,
     },
     /// То же самое, но адрес и публичный ключ введены по отдельности.
-    SetProject {
+    AddProject {
         url: String,
         key: String,
     },
-    ServerCode,
-    ForgetServer,
+    BaseCode {
+        base: String,
+    },
+    RenameBase {
+        base: String,
+        title: String,
+    },
+    ForgetBase {
+        base: String,
+    },
+    // Вход
     SignIn {
+        base: String,
         login: String,
         password: String,
     },
     SignUp {
+        base: String,
         login: String,
         password: String,
     },
-    SignOut,
+    SignOut {
+        base: String,
+    },
     SetName {
+        base: String,
         name: String,
     },
-    DeleteAccount,
-    OwnDevices,
+    DeleteAccount {
+        base: String,
+    },
+    OwnDevices {
+        base: String,
+    },
     RemoveDevice {
+        base: String,
         device: String,
     },
     // Переписка
     AddContact {
+        base: String,
         login: String,
     },
     OpenChat {
+        base: String,
         user: String,
     },
     RemoveContact {
+        base: String,
         user: String,
     },
     SetBlocked {
+        base: String,
         user: String,
         blocked: bool,
     },
     Safety {
+        base: String,
         user: String,
     },
     Trust {
+        base: String,
         user: String,
         verified: bool,
     },
     History {
+        base: String,
         chat: String,
         before: Option<usize>,
     },
     Send {
+        base: String,
         chat: String,
         text: String,
     },
     ForgetHistory {
+        base: String,
         chat: String,
     },
+    /// Какой разговор перед глазами: `chat` пуст, если никакого.
     View {
+        base: String,
         chat: Option<String>,
     },
     // Серверы
     CreateServer {
+        base: String,
         title: String,
     },
     JoinServer {
+        base: String,
         invite: String,
     },
     LeaveServer {
+        base: String,
         server: String,
     },
     DeleteServer {
+        base: String,
         server: String,
     },
     RenameServer {
+        base: String,
         server: String,
         title: String,
     },
     RenewInvite {
+        base: String,
         server: String,
     },
     Kick {
+        base: String,
         server: String,
         user: String,
     },
     CreateChannel {
+        base: String,
         server: String,
         title: String,
         kind: ChannelKind,
     },
     DeleteChannel {
+        base: String,
         channel: String,
     },
     // Разговор
     Call {
+        base: String,
         user: String,
     },
     Accept,
     Decline,
     /// Продолжить здесь разговор с другого своего устройства.
-    Resume,
+    Resume {
+        base: String,
+    },
     Join {
+        base: String,
         server: String,
         channel: String,
     },
@@ -204,49 +247,61 @@ async fn answer(app: &App, ask: Ask) -> Result<Value> {
             done
         }
 
-        Ask::SetServer { code } => json!(core.set_server(&code).await?),
-        Ask::SetProject { url, key } => {
-            json!(core.set_server(&p2c_core::connection_code(&url, &key)?).await?)
+        Ask::AddBase { code } => json!(core.add_base(&code).await?),
+        Ask::AddProject { url, key } => {
+            json!(core.add_base(&p2c_core::connection_code(&url, &key)?).await?)
         }
-        Ask::ServerCode => json!(core.server_code()?),
-        Ask::ForgetServer => json!(core.forget_server().await?),
-        Ask::SignIn { login, password } => json!(core.sign_in(&login, &password).await?),
-        Ask::SignUp { login, password } => json!(core.sign_up(&login, &password).await?),
-        Ask::SignOut => json!(core.sign_out().await?),
-        Ask::SetName { name } => json!(core.set_name(&name).await?),
-        Ask::DeleteAccount => json!(core.delete_account().await?),
-        Ask::OwnDevices => json!(core.own_devices().await?),
-        Ask::RemoveDevice { device } => json!(core.remove_device(&device).await?),
+        Ask::BaseCode { base } => json!(core.base_code(&base)?),
+        Ask::RenameBase { base, title } => json!(core.rename_base(&base, &title)?),
+        Ask::ForgetBase { base } => json!(core.forget_base(&base).await?),
+        Ask::SignIn { base, login, password } => {
+            json!(core.sign_in(&base, &login, &password).await?)
+        }
+        Ask::SignUp { base, login, password } => {
+            json!(core.sign_up(&base, &login, &password).await?)
+        }
+        Ask::SignOut { base } => json!(core.sign_out(&base).await?),
+        Ask::SetName { base, name } => json!(core.set_name(&base, &name).await?),
+        Ask::DeleteAccount { base } => json!(core.delete_account(&base).await?),
+        Ask::OwnDevices { base } => json!(core.own_devices(&base).await?),
+        Ask::RemoveDevice { base, device } => json!(core.remove_device(&base, &device).await?),
 
-        Ask::AddContact { login } => json!(core.add_contact(&login).await?),
-        Ask::OpenChat { user } => json!(core.open_chat(&user).await?),
-        Ask::RemoveContact { user } => json!(core.remove_contact(&user)?),
-        Ask::SetBlocked { user, blocked } => json!(core.set_blocked(&user, blocked).await?),
-        Ask::Safety { user } => json!(core.safety(&user).await?),
-        Ask::Trust { user, verified } => json!(core.trust(&user, verified)?),
-        Ask::History { chat, before } => json!(core.history(&chat, before)?),
-        Ask::Send { chat, text } => json!(core.send(&chat, &text).await?),
-        Ask::ForgetHistory { chat } => json!(core.forget_history(&chat)?),
+        Ask::AddContact { base, login } => json!(core.add_contact(&base, &login).await?),
+        Ask::OpenChat { base, user } => json!(core.open_chat(&base, &user).await?),
+        Ask::RemoveContact { base, user } => json!(core.remove_contact(&base, &user)?),
+        Ask::SetBlocked { base, user, blocked } => {
+            json!(core.set_blocked(&base, &user, blocked).await?)
+        }
+        Ask::Safety { base, user } => json!(core.safety(&base, &user).await?),
+        Ask::Trust { base, user, verified } => json!(core.trust(&base, &user, verified)?),
+        Ask::History { base, chat, before } => json!(core.history(&base, &chat, before)?),
+        Ask::Send { base, chat, text } => json!(core.send(&base, &chat, &text).await?),
+        Ask::ForgetHistory { base, chat } => json!(core.forget_history(&base, &chat)?),
         // Пока окно спрятано, ничего не прочитано, что бы ни было на нём открыто.
-        Ask::View { chat } => json!(core.view(chat.filter(|_| app.is_visible()))?),
-
-        Ask::CreateServer { title } => json!(core.create_server(&title).await?),
-        Ask::JoinServer { invite } => json!(core.join_server(&invite).await?),
-        Ask::LeaveServer { server } => json!(core.leave_server(&server).await?),
-        Ask::DeleteServer { server } => json!(core.delete_server(&server).await?),
-        Ask::RenameServer { server, title } => json!(core.rename_server(&server, &title).await?),
-        Ask::RenewInvite { server } => json!(core.renew_invite(&server).await?),
-        Ask::Kick { server, user } => json!(core.kick(&server, &user).await?),
-        Ask::CreateChannel { server, title, kind } => {
-            json!(core.create_channel(&server, &title, kind).await?)
+        Ask::View { base, chat } => {
+            let place = chat.filter(|_| app.is_visible()).map(|chat| (base, chat));
+            json!(core.view(place)?)
         }
-        Ask::DeleteChannel { channel } => json!(core.delete_channel(&channel).await?),
 
-        Ask::Call { user } => json!(voice.call(&user).await?),
+        Ask::CreateServer { base, title } => json!(core.create_server(&base, &title).await?),
+        Ask::JoinServer { base, invite } => json!(core.join_server(&base, &invite).await?),
+        Ask::LeaveServer { base, server } => json!(core.leave_server(&base, &server).await?),
+        Ask::DeleteServer { base, server } => json!(core.delete_server(&base, &server).await?),
+        Ask::RenameServer { base, server, title } => {
+            json!(core.rename_server(&base, &server, &title).await?)
+        }
+        Ask::RenewInvite { base, server } => json!(core.renew_invite(&base, &server).await?),
+        Ask::Kick { base, server, user } => json!(core.kick(&base, &server, &user).await?),
+        Ask::CreateChannel { base, server, title, kind } => {
+            json!(core.create_channel(&base, &server, &title, kind).await?)
+        }
+        Ask::DeleteChannel { base, channel } => json!(core.delete_channel(&base, &channel).await?),
+
+        Ask::Call { base, user } => json!(voice.call(&base, &user).await?),
         Ask::Accept => json!(voice.accept().await?),
         Ask::Decline => json!(voice.decline().await?),
-        Ask::Resume => json!(voice.resume().await?),
-        Ask::Join { server, channel } => json!(voice.join(&server, &channel).await?),
+        Ask::Resume { base } => json!(voice.resume(&base).await?),
+        Ask::Join { base, server, channel } => json!(voice.join(&base, &server, &channel).await?),
         Ask::Leave => json!(voice.hang_up().await),
         Ask::Mute { on } => json!(voice.mute(on).await?),
         Ask::Deafen { on } => json!(voice.deafen(on).await?),

@@ -6,6 +6,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use futures_util::future::BoxFuture;
+use p2c_calls::IceServer;
 use p2c_crypto::Identity;
 use p2c_net::{Client, News, Realtime};
 use parking_lot::{Mutex, RwLock};
@@ -17,7 +19,7 @@ use crate::history::History;
 use crate::keys::Guard;
 use crate::model::*;
 use crate::post::Post;
-use crate::store::{Account, Settings, Store};
+use crate::store::{Account, Base, Settings, Store};
 use crate::voice::Voice;
 
 pub struct Options {
@@ -34,17 +36,12 @@ pub struct Core {
     emit: Emit,
     vault: OnceLock<Vault>,
     problem: Mutex<Option<String>>,
-    session: RwLock<Option<Arc<Online>>>,
+    /// Базы, в которые выполнен вход.
+    sessions: RwLock<BTreeMap<String, Arc<Online>>>,
     pub(crate) voice: Arc<Voice>,
-    /// Открытый на экране разговор: новое в нём сразу прочитано.
-    viewing: Mutex<Option<String>>,
+    /// Открытый на экране разговор и его база: новое в нём сразу прочитано.
+    viewing: Mutex<Option<(String, String)>>,
     dirty: Arc<Notify>,
-    /// Пора сверить знакомых с сервером.
-    pub(crate) contacts: Arc<Notify>,
-    /// Список серверов мог устареть.
-    pub(crate) servers: Arc<Notify>,
-    /// Список обновляют по одному: опоздавший ответ не должен затереть свежий.
-    pub(crate) refreshing: tokio::sync::Mutex<()>,
 }
 
 pub(crate) struct Vault {
@@ -52,8 +49,10 @@ pub(crate) struct Vault {
     pub history: Mutex<History>,
 }
 
-/// Всё, что живёт от входа в аккаунт до выхода.
+/// Вход в одну из баз: всё, что живёт от входа в аккаунт до выхода.
 pub(crate) struct Online {
+    /// Какая это база.
+    pub base: String,
     pub client: Arc<Client>,
     pub realtime: Realtime,
     pub user: String,
@@ -67,9 +66,17 @@ pub(crate) struct Online {
     /// Кто на связи на каждом сервере.
     pub here: Mutex<BTreeMap<String, Here>>,
     pub posts: Mutex<HashMap<String, mpsc::UnboundedSender<Post>>>,
+    /// STUN- и TURN-серверы владельца базы; пусто — общедоступные.
+    pub ice: RwLock<Vec<IceServer>>,
+    /// Пора сверить знакомых с сервером.
+    pub contacts: Arc<Notify>,
+    /// Список серверов мог устареть.
+    pub servers: Arc<Notify>,
+    /// Список обновляют по одному: опоздавший ответ не должен затереть свежий.
+    pub refreshing: tokio::sync::Mutex<()>,
     /// Что сервер прислал, пока шёл разбор прошлого.
     news: Mutex<Option<mpsc::UnboundedReceiver<News>>>,
-    work: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    work: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Online {
@@ -81,9 +88,7 @@ impl Online {
 
 impl Drop for Online {
     fn drop(&mut self) {
-        if let Some(work) = self.work.get_mut().take() {
-            work.abort();
-        }
+        self.work.get_mut().iter().for_each(tokio::task::JoinHandle::abort);
     }
 }
 
@@ -99,13 +104,10 @@ impl Core {
             emit,
             vault: OnceLock::new(),
             problem: Mutex::default(),
-            session: RwLock::default(),
+            sessions: RwLock::default(),
             voice: Voice::new(weak.clone()),
             viewing: Mutex::default(),
             dirty: Arc::default(),
-            contacts: Arc::default(),
-            servers: Arc::default(),
-            refreshing: tokio::sync::Mutex::default(),
         });
         core.voice.start()?;
         core.unlock();
@@ -118,31 +120,6 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 let Some(core) = weak.upgrade() else { return };
                 core.emit(Event::State(Box::new(core.state())));
-            }
-        });
-        let (weak, servers) = (Arc::downgrade(&core), core.servers.clone());
-        tokio::spawn(async move {
-            loop {
-                servers.notified().await;
-                // Серверов может быть много, а список у них один.
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                let Some(core) = weak.upgrade() else { return };
-                if let Ok(online) = core.online() {
-                    core.refresh_servers(&online).await;
-                }
-            }
-        });
-        let (weak, contacts) = (Arc::downgrade(&core), core.contacts.clone());
-        tokio::spawn(async move {
-            loop {
-                contacts.notified().await;
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                let Some(core) = weak.upgrade() else { return };
-                let Ok(online) = core.online() else { continue };
-                // Неудача не страшна: при следующей связи всё сверится снова.
-                if let Err(error) = core.sync_contacts(&online).await {
-                    tracing::info!("знакомые: {}", p2c_net::explain(&error));
-                }
             }
         });
         Ok(core)
@@ -164,11 +141,17 @@ impl Core {
                 Err(error) => *self.problem.lock() = Some(format!("{error:#}")),
             }
         }
-        if self.vault.get().is_some()
-            && self.session.read().is_none()
-            && let Err(error) = self.resume()
-        {
-            self.notice(true, p2c_net::explain(&error));
+        let bases = match self.vault.get() {
+            Some(vault) => vault.store.read(|saved| saved.bases.clone()),
+            None => Vec::new(),
+        };
+        for base in bases {
+            if self.online(&base.id).is_err()
+                && let Err(error) = self.resume(&base.id)
+            {
+                // Беда с одной базой не должна мешать остальным.
+                self.notice(true, format!("{}: {}", base.id, p2c_net::explain(&error)));
+            }
         }
         self.touch();
     }
@@ -177,8 +160,12 @@ impl Core {
         self.vault.get().context("Хранилище ещё не открыто")
     }
 
-    pub(crate) fn online(&self) -> Result<Arc<Online>> {
-        self.session.read().clone().context("Вы не вошли в аккаунт")
+    pub(crate) fn online(&self, base: &str) -> Result<Arc<Online>> {
+        self.sessions.read().get(base).cloned().context("Вы не вошли в аккаунт")
+    }
+
+    pub(crate) fn everywhere(&self) -> Vec<Arc<Online>> {
+        self.sessions.read().values().cloned().collect()
     }
 
     pub(crate) fn emit(&self, event: Event) {
@@ -220,7 +207,12 @@ impl Core {
     // ---------------------------------------------------------------- связь
 
     /// Заводит сеанс: дальше он сам держит связь и разбирает новости.
-    pub(crate) fn go_online(self: &Arc<Self>, client: Arc<Client>, user: String) -> Result<()> {
+    pub(crate) fn go_online(
+        self: &Arc<Self>,
+        base: &str,
+        client: Arc<Client>,
+        user: String,
+    ) -> Result<()> {
         let account = format!("{}/{user}", client.server().host());
         let (identity, device) = self.vault()?.store.change(|saved| {
             let account = saved.accounts.entry(account.clone()).or_default();
@@ -228,6 +220,7 @@ impl Core {
         })?;
         let (to_news, news) = mpsc::unbounded_channel();
         let online = Arc::new(Online {
+            base: base.to_owned(),
             realtime: Realtime::start(client.clone(), to_news),
             client,
             user,
@@ -238,10 +231,17 @@ impl Core {
             met: Mutex::default(),
             here: Mutex::default(),
             posts: Mutex::default(),
+            ice: RwLock::default(),
+            contacts: Arc::default(),
+            servers: Arc::default(),
+            refreshing: tokio::sync::Mutex::default(),
             news: Mutex::new(Some(news)),
             work: Mutex::default(),
         });
-        *self.session.write() = Some(online.clone());
+        let before = self.sessions.write().insert(base.to_owned(), online.clone());
+        if let Some(before) = before {
+            self.voice.reset(before);
+        }
         let (core, session) = (Arc::downgrade(self), Arc::downgrade(&online));
         let news = online.news.lock().take().context("сеанс уже запущен")?;
         let work = tokio::spawn(async move {
@@ -268,15 +268,68 @@ impl Core {
                 core.on_news(&online, news).await;
             }
         });
-        *online.work.lock() = Some(work);
+        *online.work.lock() = vec![work, self.keep_servers(&online), self.keep_contacts(&online)];
         self.touch();
         Ok(())
     }
 
-    pub(crate) fn go_offline(&self) {
-        self.voice.reset();
-        *self.session.write() = None;
-        *self.viewing.lock() = None;
+    /// Работа, которую просят сделать, когда до неё дойдут руки. Просьбы подряд сливаются в одну.
+    fn keep<W>(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        bell: fn(&Online) -> &Arc<Notify>,
+        work: W,
+    ) -> tokio::task::JoinHandle<()>
+    where
+        W: for<'a> Fn(&'a Arc<Self>, &'a Arc<Online>) -> BoxFuture<'a, ()> + Send + 'static,
+    {
+        let (core, session) = (Arc::downgrade(self), Arc::downgrade(online));
+        let bell = bell(online).clone();
+        tokio::spawn(async move {
+            loop {
+                bell.notified().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
+                    return;
+                };
+                work(&core, &online).await;
+            }
+        })
+    }
+
+    fn keep_servers(self: &Arc<Self>, online: &Arc<Online>) -> tokio::task::JoinHandle<()> {
+        self.keep(
+            online,
+            |online| &online.servers,
+            |core, online| Box::pin(core.refresh_servers(online)),
+        )
+    }
+
+    fn keep_contacts(self: &Arc<Self>, online: &Arc<Online>) -> tokio::task::JoinHandle<()> {
+        self.keep(
+            online,
+            |online| &online.contacts,
+            |core, online| {
+                Box::pin(async move {
+                    // Неудача не страшна: при следующей связи всё сверится снова.
+                    if let Err(error) = core.sync_contacts(online).await {
+                        tracing::info!("знакомые: {}", p2c_net::explain(&error));
+                    }
+                })
+            },
+        )
+    }
+
+    pub(crate) fn go_offline(&self, online: &Arc<Online>) {
+        self.voice.reset(online.clone());
+        {
+            let mut sessions = self.sessions.write();
+            // В эту же базу могли успеть войти заново.
+            if sessions.get(&online.base).is_some_and(|known| Arc::ptr_eq(known, online)) {
+                sessions.remove(&online.base);
+            }
+        }
+        self.viewing.lock().take_if(|(base, _)| *base == online.base);
         self.touch();
     }
 
@@ -309,7 +362,7 @@ impl Core {
                 if let Some(server) = topic.strip_prefix("server:") {
                     self.tell_place(online, server);
                     // Пока мы подписывались, туда мог кто-то войти, и этой новости мы не слышали.
-                    self.servers.notify_one();
+                    online.servers.notify_one();
                 }
             }
             News::Lost => {
@@ -323,7 +376,7 @@ impl Core {
                 },
                 "signal" if topic.starts_with("user:") => self.on_signal(online, payload).await,
                 "servers" | "changed" => self.refresh_servers(online).await,
-                "contacts" if topic.starts_with("user:") => self.contacts.notify_one(),
+                "contacts" if topic.starts_with("user:") => online.contacts.notify_one(),
                 _ => {}
             },
             News::Presence { topic, people } => {
@@ -343,24 +396,22 @@ impl Core {
     /// Забирает всё, что случилось без нас.
     async fn catch_up(self: &Arc<Self>, online: &Arc<Online>) {
         self.refresh_servers(online).await;
-        self.contacts.notify_one();
+        online.contacts.notify_one();
         self.fetch_mail(online).await;
         // Вдруг на другом своём устройстве идёт разговор, который можно продолжить здесь.
         match self.learn(online, std::slice::from_ref(&online.user), true).await {
-            Ok(()) => self.voice.look_elsewhere(),
+            Ok(()) => self.voice.look_elsewhere(online.clone()),
             Err(error) => tracing::info!("свои устройства: {}", p2c_net::explain(&error)),
         }
         match online.client.call::<Vec<Value>>("ice_servers", json!({})).await {
-            Ok(servers) => self.voice.set_servers(servers),
+            Ok(servers) => crate::voice::set_servers(online, servers),
             Err(error) => tracing::info!("STUN-серверы: {}", p2c_net::explain(&error)),
         }
     }
 
     /// Сменилась сеть: восстановить связь сразу.
     pub fn network_changed(&self) {
-        if let Ok(online) = self.online() {
-            online.realtime.reconnect();
-        }
+        self.everywhere().iter().for_each(|online| online.realtime.reconnect());
     }
 
     // ---------------------------------------------------------------- что видит интерфейс
@@ -369,14 +420,27 @@ impl Core {
         let Some(vault) = self.vault.get() else {
             return State { problem: self.problem.lock().clone(), ..State::default() };
         };
-        let (server, guard) = (vault.store.read(|saved| saved.server.clone()), vault.store.guard);
-        let host =
-            server.and_then(|code| Some(p2c_net::Connection::parse(&code).ok()?.host().to_owned()));
-        let base = State { guard: Some(guard), host, ..State::default() };
-        let Some(online) = self.session.read().clone() else {
-            let stage = if base.host.is_some() { Stage::Login } else { Stage::Connect };
-            return State { stage, ..base };
-        };
+        let bases = vault.store.read(|saved| saved.bases.clone());
+        let bases: Vec<BaseView> = bases.into_iter().map(|base| self.base_view(base)).collect();
+        let (call, incoming, elsewhere) = self.voice.view();
+        State {
+            stage: match &bases[..] {
+                [] => Stage::Connect,
+                bases if bases.iter().any(|base| base.signed) => Stage::Main,
+                _ => Stage::Login,
+            },
+            problem: None,
+            guard: Some(vault.store.guard),
+            bases,
+            call,
+            incoming,
+            elsewhere,
+        }
+    }
+
+    fn base_view(&self, base: Base) -> BaseView {
+        let view = BaseView { id: base.id, title: base.title, ..BaseView::default() };
+        let Ok(online) = self.online(&view.id) else { return view };
         let here = online.here.lock().clone();
         let (me, chats, servers) = self.account(&online, |account| {
             let mut chats: Vec<ChatView> = account
@@ -405,18 +469,7 @@ impl Core {
                 .map(|server| self.server_view(&online, account, server, here.get(&server.id)));
             (account.me.clone().unwrap_or_default(), chats, servers.collect())
         });
-        let (call, incoming, elsewhere) = self.voice.view();
-        State {
-            stage: Stage::Main,
-            online: *online.connected.lock(),
-            me,
-            chats,
-            servers,
-            call,
-            incoming,
-            elsewhere,
-            ..base
-        }
+        BaseView { signed: true, online: *online.connected.lock(), me, chats, servers, ..view }
     }
 
     pub fn settings(&self) -> Settings {
@@ -431,9 +484,10 @@ impl Core {
     }
 
     /// Какой разговор сейчас перед глазами; `None` — окно свёрнуто или закрыто.
-    pub fn view(&self, chat: Option<String>) -> Result<()> {
-        *self.viewing.lock() = chat.clone();
-        if let (Some(chat), Ok(online)) = (chat, self.online())
+    pub fn view(&self, place: Option<(String, String)>) -> Result<()> {
+        *self.viewing.lock() = place.clone();
+        if let Some((base, chat)) = place
+            && let Ok(online) = self.online(&base)
             && self.account(&online, |a| a.chats.get(&chat).is_some_and(|chat| chat.unread > 0))
         {
             self.change_account(&online, |a| a.chats.entry(chat).or_default().unread = 0)?;
@@ -441,8 +495,8 @@ impl Core {
         Ok(())
     }
 
-    pub(crate) fn is_viewing(&self, chat: &str) -> bool {
-        self.viewing.lock().as_deref() == Some(chat)
+    pub(crate) fn is_viewing(&self, online: &Online, chat: &str) -> bool {
+        self.viewing.lock().as_ref().is_some_and(|(b, c)| *b == online.base && c == chat)
     }
 
     pub fn voice(&self) -> &Arc<Voice> {

@@ -1,7 +1,7 @@
 // Окошки: люди, серверы, шифрование, стрим и настройки.
 
 import { face, h, icon, tool } from "./dom.js";
-import { app, ask, copied, notice, openChat, please } from "./app.js";
+import { app, ask, baseOf, connection, copied, credentials, dm, notice, openChat, please } from "./app.js";
 
 function open(title, parts, { wide = false, onclose } = {}) {
   const dialog = h("dialog", { class: wide ? "wide" : "", "aria-label": title, onclick: (event) => { if (event.target === dialog) dialog.close(); } });
@@ -49,15 +49,16 @@ export function confirmed(title, about, yes) {
 
 // ------------------------------------------------------------------ люди
 
-export function newPerson() {
+export function newPerson({ id: base }) {
   const login = text({ autocapitalize: "off", maxLength: 25 });
-  form("Написать человеку", h("label.field", "Логин", login), "Найти", async () => openChat(`dm:${await ask("add_contact", { login: login.value })}`));
+  form("Написать человеку", h("label.field", "Логин", login), "Найти", async () => openChat(dm({ base, id: await ask("add_contact", { base, login: login.value }) })));
 }
 
 /** `device` — если человек сейчас в разговоре. */
 export async function personCard(person, device) {
-  const { me, chats } = app.state;
-  if (person.id === me.id) return settings();
+  const { base } = person;
+  const { me, chats } = baseOf(base);
+  if (person.id === me.id) return baseCard(base);
   const chat = chats.find((known) => known.id === person.id);
   const got = await please("settings");
   if (!got) return;
@@ -77,29 +78,30 @@ export async function personCard(person, device) {
     await work();
   };
   const talk = act(async () => {
-    if (await please("open_chat", { user: person.id })) openChat(`dm:${person.id}`);
+    if (await please("open_chat", { base, user: person.id })) openChat(dm(person));
   });
   const forget = act(async () => {
-    if (await confirmed(`Удалить переписку с ${person.name}?`, "Она исчезнет с этого устройства. У собеседника останется.", "Удалить")) please("remove_contact", { user: person.id });
+    if (await confirmed(`Удалить переписку с ${person.name}?`, "Она исчезнет с этого устройства. У собеседника останется.", "Удалить")) please("remove_contact", { base, user: person.id });
   });
   const blocked = Boolean(chat?.blocked);
   const dialog = open(person.name, [
     h("div.row", face(person), h("span.soft", `@${person.username}`)),
     device && [volume("Громкость голоса", "volumes"), volume("Громкость стрима", "stream_volumes")],
     h("div.actions",
-      app.chat !== `dm:${person.id}` && button("Написать", talk),
+      app.chat !== dm(person) && button("Написать", talk),
       button("Проверить шифрование", act(() => safety(person))),
-      button(blocked ? "Разблокировать" : "Заблокировать", act(() => please("set_blocked", { user: person.id, blocked: !blocked }))),
+      button(blocked ? "Разблокировать" : "Заблокировать", act(() => please("set_blocked", { base, user: person.id, blocked: !blocked }))),
       chat && button("Удалить переписку", forget, "danger")),
   ]);
 }
 
 export async function safety(person) {
-  const got = await please("safety", { user: person.id });
+  const { base } = person;
+  const got = await please("safety", { base, user: person.id });
   if (!got) return;
   const { code, trust, devices } = got.value;
   const mark = (verified, words) => async () => {
-    if (await please("trust", { user: person.id, verified })) {
+    if (await please("trust", { base, user: person.id, verified })) {
       dialog.close();
       notice(words);
     }
@@ -121,14 +123,14 @@ export async function safety(person) {
 
 // ------------------------------------------------------------------ серверы
 
-export function newServer() {
+export function newServer({ id: base }) {
   const [invite, title] = [text({ autocapitalize: "off", placeholder: "Код приглашения" }), text({ maxLength: 60, placeholder: "Например, Друзья" })];
-  form("Войти на сервер", h("label.field", "Приглашение", invite), "Войти", () => ask("join_server", { invite: invite.value }))
+  form("Войти на сервер", h("label.field", "Приглашение", invite), "Войти", () => ask("join_server", { base, invite: invite.value }))
     .querySelector(".inner").append(h("section", h("h3", "Или создайте свой"), h("form.stack", {
       onsubmit: async (event) => {
         event.preventDefault();
         const dialog = event.target.closest("dialog");
-        if (await please("create_server", { title: title.value })) dialog.close();
+        if (await please("create_server", { base, title: title.value })) dialog.close();
       },
     }, h("label.field", "Название", title), h("div.actions", h("button.button", { type: "submit" }, "Создать сервер")))));
 }
@@ -137,30 +139,29 @@ export function newChannel(server) {
   const title = text({ maxLength: 60 });
   const kind = h("select", h("option", { value: "text" }, "Только чат"), h("option", { value: "voice" }, "Голос, стримы и чат"));
   form(`Новый канал в «${server.name}»`, [h("label.field", "Название", title), h("label.field", "Что в нём", kind)], "Создать канал",
-    () => ask("create_channel", { server: server.id, title: title.value, kind: kind.value }));
+    () => ask("create_channel", { base: server.base, server: server.id, title: title.value, kind: kind.value }));
 }
 
-export function serverCard(id) {
-  const server = app.state.servers.find((known) => known.id === id);
-  if (!server) return;
+export function serverCard(server) {
+  const { base, id } = server;
   const act = (title, about, yes, name) => async () => {
     dialog.close();
-    if (await confirmed(title, about, yes)) please(name, { server: id });
+    if (await confirmed(title, about, yes)) please(name, { base, server: id });
   };
   const invite = h("div.code", server.invite);
   const kick = async (person) => {
     dialog.close();
-    if (await confirmed(`Исключить ${person.name}?`, "Приглашение сменится, и по старому коду вернуться не получится.", "Исключить")) please("kick", { server: id, user: person.id });
+    if (await confirmed(`Исключить ${person.name}?`, "Приглашение сменится, и по старому коду вернуться не получится.", "Исключить")) please("kick", { base, server: id, user: person.id });
   };
   const rename = () => {
     dialog.close();
     const title = text({ maxLength: 60, value: server.name });
-    form("Переименовать сервер", h("label.field", "Название", title), "Сохранить", () => ask("rename_server", { server: id, title: title.value }));
+    form("Переименовать сервер", h("label.field", "Название", title), "Сохранить", () => ask("rename_server", { base, server: id, title: title.value }));
   };
   const dialog = open(server.name, [
     h("div.stack", h("h3", "Приглашение"), invite,
       h("div.actions", server.mine && button("Сменить код", async () => {
-        const got = await please("renew_invite", { server: id });
+        const got = await please("renew_invite", { base, server: id });
         if (got) invite.textContent = got.value;
       }), button("Скопировать", () => copied(invite.textContent), "main"))),
     h("section", h("h3", `Участники: ${server.members.length}`),
@@ -170,6 +171,63 @@ export function serverCard(id) {
     h("section", h("div.actions", server.mine
       ? [button("Переименовать", rename), button("Удалить сервер", act(`Удалить «${server.name}»?`, "Сервер и его каналы исчезнут у всех участников.", "Удалить сервер", "delete_server"), "danger")]
       : button("Выйти с сервера", act(`Выйти с «${server.name}»?`, "Вернуться можно будет по приглашению.", "Выйти", "leave_server"), "danger"))),
+  ]);
+}
+
+// ------------------------------------------------------------------ базы
+
+export function newBase() {
+  const { fields, submit } = connection();
+  form("Ещё одна база", [h("p.soft", "Вставьте код, который дал её владелец. У каждой базы свой аккаунт, свои знакомые и серверы, и работают они одновременно."), fields], "Подключиться", async () => {
+    const id = await submit();
+    const base = baseOf(id);
+    if (base?.signed) notice("Эта база уже подключена");
+    else signIn(base ?? { id, name: id });
+  });
+}
+
+export function signIn(base, fresh = false) {
+  const { about, fields, submit } = credentials(fresh);
+  const dialog = form(fresh ? "Новый аккаунт" : "Вход", [h("p.soft", `База: ${base.name}`), about && h("p.soft", about), fields], fresh ? "Создать аккаунт" : "Войти", () => submit(base.id));
+  dialog.querySelector(".actions").prepend(button(fresh ? "У меня уже есть аккаунт" : "Создать аккаунт", () => {
+    dialog.close();
+    signIn(base, !fresh);
+  }));
+}
+
+/** Свой аккаунт в базе и сама база. */
+export async function baseCard(id) {
+  const base = baseOf(id);
+  if (!base) return;
+  const own = base.signed ? await ask("own_devices", { base: id }).catch(() => []) : [];
+  const saving = (field, name, args) => ({ onsubmit: async (event) => { event.preventDefault(); if (await please(name, args(field.value))) notice("Сохранено"); } });
+  const name = text({ value: base.me.name, maxLength: 40 });
+  const title = text({ value: base.title ?? "", maxLength: 40, required: false, placeholder: base.id });
+  const save = () => h("button.button", { type: "submit" }, "Сохранить");
+  const act = (title, about, yes, what) => async () => {
+    dialog.close();
+    if (await confirmed(title, about, yes)) please(what, { base: id });
+  };
+  const own_devices = h("div.choices");
+  const when = (at) => new Date(at).toLocaleDateString("ru", { day: "numeric", month: "long" });
+  const drawDevices = (list) => own_devices.replaceChildren(...list.map((one) => h("div.row", h("div.grow", one.current ? "Это устройство" : "Другое устройство", h("div.soft.small", `Добавлено ${when(one.created)}, заходило ${when(one.seen)}`)),
+    !one.current && button("Отвязать", async () => {
+      if (await please("remove_device", { base: id, device: one.id })) drawDevices(list.filter((other) => other !== one));
+    }))));
+  drawDevices(own);
+
+  const dialog = open(base.name, [
+    base.signed && h("form.stack", saving(name, "set_name", (value) => ({ base: id, name: value })), h("label.field", "Как вас зовут", h("div.row", name, save()))),
+    h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", "Название базы, его видите только вы", h("div.row", title, save()))),
+    h("section", h("h3", "Код подключения"), h("p.soft", "Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт."),
+      h("div.actions", button("Скопировать код подключения", async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
+    base.signed && h("section", h("h3", "Ваши устройства"), own_devices),
+    h("section", h("div.actions",
+      base.signed && button("Удалить аккаунт", act("Удалить аккаунт навсегда?", `Из базы «${base.name}» исчезнут профиль и ваши серверы, а с этого устройства — переписка в ней. Вернуть их будет нельзя.`, "Удалить аккаунт", "delete_account"), "danger"),
+      button("Отключить базу", act(`Отключить «${base.name}»?`, "Она исчезнет из списка на этом устройстве. Аккаунт, переписка и ключи сохранятся на случай, если вы подключите её снова.", "Отключить", "forget_base")),
+      base.signed
+        ? button("Выйти", act("Выйти из аккаунта?", "Переписка и ключи останутся на этом устройстве, зашифрованные.", "Выйти", "sign_out"))
+        : button("Войти", () => { dialog.close(); signIn(base); }, "main"))),
   ]);
 }
 
@@ -207,7 +265,7 @@ export async function startStream() {
 
 export async function settings() {
   const android = app.platform === "android";
-  const [known, sound, own, start, allowed] = await Promise.all([please("settings"), please("sound"), ask("own_devices").catch(() => []), please("autostart", { on: null }), please("background", { ask: false })]);
+  const [known, sound, start, allowed] = await Promise.all([please("settings"), please("sound"), please("autostart", { on: null }), please("background", { ask: false })]);
   if (!known || !sound) return;
   const options = known.value;
   const { devices, presets, noise } = sound.value;
@@ -276,27 +334,13 @@ export async function settings() {
   drawUpdate();
   document.addEventListener("update", drawUpdate);
 
-  const name = text({ value: app.state.me.name, maxLength: 40 });
   const guard = { system: android ? "Ключ хранилища защищён системой Android." : "Ключ хранилища лежит в системной связке ключей.", file: "Системная связка ключей недоступна, поэтому ключ хранилища лежит в файле рядом с данными. Прочитать его может любой, у кого есть доступ к вашей учётной записи на этом компьютере." }[app.state.guard];
-  const leave = async () => {
-    dialog.close();
-    if (await confirmed("Выйти из аккаунта?", "Переписка и ключи останутся на этом устройстве, зашифрованные.", "Выйти")) please("sign_out");
-  };
-  const remove = async () => {
-    dialog.close();
-    if (await confirmed("Удалить аккаунт навсегда?", "Исчезнут профиль, ваши серверы и переписка на этом устройстве. Вернуть их будет нельзя.", "Удалить аккаунт")) please("delete_account");
-  };
-  const own_devices = h("div.choices");
-  const when = (at) => new Date(at).toLocaleDateString("ru", { day: "numeric", month: "long" });
-  const drawDevices = (list) => own_devices.replaceChildren(...list.map((one) => h("div.row", h("div.grow", one.current ? "Это устройство" : "Другое устройство", h("div.soft.small", `Добавлено ${when(one.created)}, заходило ${when(one.seen)}`)),
-    !one.current && button("Отвязать", async () => {
-      if (await please("remove_device", { device: one.id })) drawDevices(list.filter((other) => other !== one));
-    }))));
-  drawDevices(own);
+  const bases = h("div.choices", app.state.bases.map((base) => h("button.item", { type: "button", onclick: () => { dialog.close(); baseCard(base.id); } },
+    base.signed ? face(base.me) : icon("people"),
+    h("div.grow", h("div.cut", base.signed ? base.me.name : "Вход не выполнен"), h("div.soft.small.cut", base.name)), icon("gear"))));
 
   const dialog = open("Настройки", [
-    h("form.stack", { onsubmit: async (event) => { event.preventDefault(); if (await please("set_name", { name: name.value })) notice("Имя сохранено"); } },
-      h("label.field", "Как вас зовут", h("div.row", name, h("button.button", { type: "submit" }, "Сохранить")))),
+    h("div.stack", h("h3", "Аккаунты и базы"), bases, h("div.actions", button("Подключить ещё одну базу", () => { dialog.close(); newBase(); }))),
     h("section", h("h3", "Микрофон"), !android && [device("Микрофон", devices.inputs, "input"), device("Наушники или колонки", devices.outputs, "output")],
       range("Общая громкость", audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 }),
       presetList, h("details", h("summary", "Настроить самому"), h("div.stack", { class: "deep" }, fine)),
@@ -306,10 +350,7 @@ export async function settings() {
       ? [flag("Оставаться на связи", "Без этого звонки приходят, только пока приложение открыто", options, "background"), allowed?.value === false && button("Разрешить работу в фоне", () => please("background", { ask: true }))]
       : [check("Запускать вместе с системой", null, start?.value, (on) => please("autostart", { on })), flag("Сразу прятаться в трей", null, options, "start_hidden"), flag("При закрытии окна оставаться на связи", null, options, "tray")]),
     h("section", h("h3", "Обновления"), update, flag("Скачивать обновления самому", null, options, "auto_update")),
-    h("section", h("h3", "Сервер"), h("p.soft", `Подключено к ${app.state.host}. Код подключения нужен каждому, кого вы зовёте в P2Call. Давайте его только своим: с ним можно завести аккаунт на вашем сервере.`),
-      h("div.actions", button("Скопировать код подключения", async () => { const got = await please("server_code"); if (got) copied(got.value); }))),
-    h("section", h("h3", "Безопасность"), h("p.soft", guard), h("p.soft", "Во время звонка собеседники видят IP-адреса друг друга: соединение прямое."), own_devices),
-    h("section", h("div.actions", button("Удалить аккаунт", remove, "danger"), button("Выйти", leave))),
+    h("section", h("h3", "Безопасность"), h("p.soft", guard), h("p.soft", "Во время звонка собеседники видят IP-адреса друг друга: соединение прямое.")),
   ], {
     wide: true,
     onclose: () => {

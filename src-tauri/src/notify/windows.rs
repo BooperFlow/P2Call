@@ -58,9 +58,10 @@ fn describe(note: &Note) -> String {
     )
 }
 
-/// Имя уведомления не длиннее 64 символов, а в номере чата их меньше.
+/// Имя уведомления не длиннее 64 символов. Разговор назван в конце, а начало — адрес базы.
 fn tag(key: &str) -> HSTRING {
-    HSTRING::from(key.chars().take(64).collect::<String>())
+    let extra = key.chars().count().saturating_sub(64);
+    HSTRING::from(key.chars().skip(extra).collect::<String>())
 }
 
 pub async fn show(note: &Note) -> Result<()> {

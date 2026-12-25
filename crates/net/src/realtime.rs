@@ -80,6 +80,9 @@ impl Realtime {
     }
 }
 
+/// Кто пришёл и кто ушёл.
+type Change = (Map<String, Value>, Map<String, Value>);
+
 #[derive(Default)]
 struct Topic {
     key: Option<String>,
@@ -93,6 +96,8 @@ struct Topic {
     told: VecDeque<Instant>,
     /// Люди и их отметки: ключ → номер отметки → содержание.
     people: BTreeMap<String, BTreeMap<String, Value>>,
+    /// Перемены, которые обогнали полный список: их черёд после него. Пусто — список уже был.
+    early: Option<Vec<Change>>,
 }
 
 impl Topic {
@@ -103,6 +108,23 @@ impl Topic {
         self.untold = self.state.is_some();
         self.told.clear();
         self.people.clear();
+        self.early = Some(Vec::new());
+    }
+
+    /// Полный список: он приходит после входа на канал.
+    fn listed(&mut self, all: &Map<String, Value>) {
+        self.people.clear();
+        self.merge(all, &Map::new());
+        for (joins, leaves) in self.early.take().unwrap_or_default() {
+            self.merge(&joins, &leaves);
+        }
+    }
+
+    fn changed(&mut self, joins: Map<String, Value>, leaves: Map<String, Value>) {
+        self.merge(&joins, &leaves);
+        if let Some(early) = &mut self.early {
+            early.push((joins, leaves));
+        }
     }
 
     /// Когда можно отметиться снова.
@@ -186,7 +208,10 @@ impl Worker {
     /// Запоминает желаемое; возвращает канал, с которого надо выйти.
     fn remember(&mut self, order: Order) -> Option<(String, String)> {
         match order {
-            Order::Join { topic, key } => self.topics.entry(topic).or_default().key = key,
+            Order::Join { topic, key } => {
+                let fresh = || Topic { early: Some(Vec::new()), ..Topic::default() };
+                self.topics.entry(topic).or_insert_with(fresh).key = key;
+            }
             Order::Track { topic, state } => {
                 if let Some(topic) = self.topics.get_mut(&topic)
                     && topic.state.as_ref() != Some(&state)
@@ -382,14 +407,13 @@ impl Worker {
                 topic: name,
             },
             "presence_state" => {
-                topic.people.clear();
-                topic.merge(payload.as_object().unwrap_or(&Map::new()), &Map::new());
+                topic.listed(payload.as_object().unwrap_or(&Map::new()));
                 News::Presence { topic: name, people: topic.presence() }
             }
             "presence_diff" => {
                 let empty = Map::new();
                 let part = |name: &str| payload[name].as_object().unwrap_or(&empty).clone();
-                topic.merge(&part("joins"), &part("leaves"));
+                topic.changed(part("joins"), part("leaves"));
                 News::Presence { topic: name, people: topic.presence() }
             }
             _ => return Ok(()),
@@ -437,6 +461,20 @@ mod tests {
         assert_eq!(topic.presence()["a"]["n"], "3");
         topic.merge(&Map::new(), &metas(&[("a", "3", None)]));
         assert_eq!(topic.presence().keys().collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test]
+    fn a_change_that_overtook_the_list_is_not_lost() {
+        let mut topic = Topic { early: Some(Vec::new()), ..Topic::default() };
+        topic.changed(metas(&[("late", "3", None)]), Map::new());
+        topic.changed(Map::new(), metas(&[("gone", "2", None)]));
+        assert_eq!(topic.presence().len(), 1);
+        topic.listed(&metas(&[("a", "1", None), ("gone", "2", None)]));
+        assert_eq!(topic.presence().keys().collect::<Vec<_>>(), ["a", "late"]);
+        // Следующий полный список уже окончательный.
+        topic.changed(Map::new(), metas(&[("late", "3", None)]));
+        topic.listed(&metas(&[("a", "1", None)]));
+        assert_eq!(topic.presence().keys().collect::<Vec<_>>(), ["a"]);
     }
 
     #[test]

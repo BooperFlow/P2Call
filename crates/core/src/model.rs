@@ -114,6 +114,7 @@ pub enum Stage {
     Locked,
     /// Нужен код подключения.
     Connect,
+    /// Базы есть, но ни в одну не выполнен вход.
     Login,
     Main,
 }
@@ -123,20 +124,39 @@ pub enum Stage {
 pub struct State {
     pub stage: Stage,
     pub problem: Option<String>,
-    pub host: Option<String>,
     pub guard: Option<Guard>,
-    pub online: bool,
-    pub me: Profile,
-    pub chats: Vec<ChatView>,
-    pub servers: Vec<ServerView>,
+    pub bases: Vec<BaseView>,
     pub call: Option<CallView>,
-    pub incoming: Option<Profile>,
+    pub incoming: Option<Caller>,
     /// Разговор, который идёт на другом своём устройстве: его можно продолжить здесь.
     pub elsewhere: Option<Elsewhere>,
 }
 
+/// Подключённая база: у каждой свой аккаунт, свои знакомые и серверы.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BaseView {
+    /// Адрес базы; им же её называют в просьбах.
+    pub id: String,
+    pub title: Option<String>,
+    /// Выполнен ли вход.
+    pub signed: bool,
+    pub online: bool,
+    pub me: Profile,
+    pub chats: Vec<ChatView>,
+    pub servers: Vec<ServerView>,
+}
+
+/// Кто звонит и в какой базе.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Caller {
+    pub base: String,
+    #[serde(flatten)]
+    pub person: Profile,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Elsewhere {
+    pub base: String,
     pub user: Option<String>,
     pub server: Option<String>,
     pub channel: Option<String>,
@@ -184,6 +204,7 @@ pub struct Speaker {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct CallView {
+    pub base: String,
     /// Собеседник; пусто — это канал сервера.
     pub user: Option<Profile>,
     pub server: Option<String>,
@@ -231,6 +252,7 @@ pub struct CallPerson {
 pub enum Event {
     State(Box<State>),
     Message {
+        base: String,
         chat: String,
         message: Message,
     },
@@ -246,11 +268,12 @@ pub enum Event {
     /// Стоит показать уведомление.
     Alert(Alert),
     /// Начался или закончился входящий вызов.
-    Ringing(Option<Profile>),
+    Ringing(Option<Caller>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Alert {
+    pub base: String,
     pub chat: String,
     pub title: String,
     pub text: String,

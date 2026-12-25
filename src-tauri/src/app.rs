@@ -98,14 +98,14 @@ impl App {
             Event::State(state) => self.on_state(&state),
             Event::Alert(alert) => {
                 if self.core.settings().notify {
-                    let note =
-                        Note { key: alert.chat, title: alert.title, text: alert.text, ring: false };
+                    let key = format!("{}/{}", alert.base, alert.chat);
+                    let note = Note { key, title: alert.title, text: alert.text, ring: false };
                     spawn("уведомление", async move { notify::show(note).await });
                 }
             }
-            Event::Ringing(Some(person)) => {
+            Event::Ringing(Some(caller)) => {
                 let text = "Входящий звонок".to_owned();
-                let note = Note { key: RING.into(), title: person.name, text, ring: true };
+                let note = Note { key: RING.into(), title: caller.person.name, text, ring: true };
                 spawn("звонок", async move { notify::show(note).await });
             }
             Event::Ringing(None) => spawn("звонок", notify::hide(RING.into())),
@@ -114,10 +114,15 @@ impl App {
     }
 
     fn on_state(&self, state: &State) {
-        let chats = state.chats.iter().map(|chat| (format!("dm:{}", chat.person.id), chat.unread));
-        let channels = state.servers.iter().flat_map(|server| &server.channels);
-        let channels = channels.map(|view| (format!("ch:{}", view.channel.id), view.unread));
-        let all: Vec<(String, u32)> = chats.chain(channels).collect();
+        let mut all: Vec<(String, u32)> = Vec::new();
+        for base in &state.bases {
+            // Тем же именем разговор называют страница и уведомления.
+            let name = |chat: String| format!("{}/{chat}", base.id);
+            let chats = base.chats.iter();
+            all.extend(chats.map(|c| (name(format!("dm:{}", c.person.id)), c.unread)));
+            let channels = base.servers.iter().flat_map(|server| &server.channels);
+            all.extend(channels.map(|c| (name(format!("ch:{}", c.channel.id)), c.unread)));
+        }
         let _unread: u32 = all.iter().map(|(_, unread)| unread).sum();
         let read = all.into_iter().filter(|(_, unread)| *unread == 0).map(|(chat, _)| chat);
         spawn("уведомления", notify::keep(read.collect()));

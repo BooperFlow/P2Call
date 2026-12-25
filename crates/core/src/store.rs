@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use p2c_crypto::{Identity, PublicKey, Sealer};
-use p2c_net::Session;
+use p2c_net::{Connection, Session};
 use p2c_shared::{AudioSettings, StreamQuality};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -21,12 +21,50 @@ const LABEL: &str = "vault/1";
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
-    /// Код подключения к серверу.
-    pub server: Option<String>,
-    pub session: Option<Session>,
+    /// Подключённые базы в том порядке, в каком их добавляли.
+    pub bases: Vec<Base>,
+    /// До версии 0.2 база была одна и лежала здесь.
+    #[serde(skip_serializing)]
+    server: Option<String>,
+    #[serde(skip_serializing)]
+    session: Option<Session>,
     /// Свои ключи и знакомые у каждого аккаунта отдельные.
     pub accounts: BTreeMap<String, Account>,
     pub settings: Settings,
+}
+
+/// База Supabase и вход в неё.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Base {
+    /// Адрес без протокола: он же имя базы внутри приложения.
+    pub id: String,
+    /// Как человек назвал её у себя.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Код подключения.
+    pub code: String,
+    #[serde(default)]
+    pub session: Option<Session>,
+}
+
+impl Saved {
+    pub fn base(&self, id: &str) -> Option<&Base> {
+        self.bases.iter().find(|base| base.id == id)
+    }
+
+    pub fn base_mut(&mut self, id: &str) -> Option<&mut Base> {
+        self.bases.iter_mut().find(|base| base.id == id)
+    }
+
+    /// Переносит единственную базу из хранилища прежних версий.
+    fn upgrade(&mut self) {
+        let (code, session) = (self.server.take(), self.session.take());
+        let Some(code) = code.filter(|_| self.bases.is_empty()) else { return };
+        if let Ok(connection) = Connection::parse(&code) {
+            let id = connection.host().to_owned();
+            self.bases.push(Base { id, title: None, code, session });
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -188,13 +226,14 @@ impl Store {
         files::folder(dir)?;
         let (sealer, guard) = keys::unlock(dir, guard)?;
         let path = dir.join(FILE);
-        let saved = match files::read(&path)? {
+        let mut saved: Saved = match files::read(&path)? {
             Some(sealed) => {
                 let data = sealer.open(LABEL, &sealed).context("Хранилище не открывается")?;
                 serde_json::from_slice(&data).context("Хранилище повреждено")?
             }
             None => Saved::default(),
         };
+        saved.upgrade();
         Ok(Self { path, sealer, guard, saved: Mutex::new(saved) })
     }
 
@@ -269,17 +308,35 @@ mod tests {
     }
 
     #[test]
+    fn the_only_base_of_an_old_vault_is_kept() {
+        let code = Connection::new("https://old.supabase.co", "sb_publishable_x").unwrap().code();
+        let old = serde_json::json!({ "server": code, "accounts": { "old.supabase.co/1": {} } });
+        let mut saved: Saved = serde_json::from_value(old).unwrap();
+        saved.upgrade();
+        assert_eq!(saved.base("old.supabase.co").unwrap().code, code);
+        // В новом виде хранилище читается так же, и база не раздваивается.
+        let mut again: Saved =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        again.upgrade();
+        assert_eq!((again.bases.len(), again.accounts.len()), (1, 1));
+    }
+
+    #[test]
     fn vault_keeps_the_identity_and_hides_everything() {
         let dir = files::tests::folder();
         let store = Store::open(&dir, Guard::File).unwrap();
         let first = store.change(|saved| {
-            saved.server = Some("p2call1.secret".into());
+            let code = "p2call1.secret".to_owned();
+            saved.bases.push(Base { id: "secret".into(), title: None, code, session: None });
             saved.accounts.entry("me".into()).or_default().identity().unwrap().public
         });
         drop(store);
 
         let store = Store::open(&dir, Guard::File).unwrap();
-        assert_eq!(store.read(|saved| saved.server.clone()).unwrap(), "p2call1.secret");
+        assert_eq!(
+            store.read(|saved| saved.base("secret").unwrap().code.clone()),
+            "p2call1.secret"
+        );
         let again = store.change(|s| s.accounts.get_mut("me").unwrap().identity().unwrap().public);
         assert_eq!(first, again);
         let raw = std::fs::read(dir.join(FILE)).unwrap();

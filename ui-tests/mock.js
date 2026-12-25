@@ -10,23 +10,29 @@
   const state = {
     stage: query.get("stage") ?? "main",
     problem: query.get("stage") === "locked" ? "Связка ключей закрыта" : null,
-    host: "example.supabase.co",
     guard: "system",
-    online: true,
-    me,
-    chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
+    bases: [{ id: "example.supabase.co", title: null, signed: true, online: true, me, chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
     servers: [{
       id: "s1", name: "Друзья", mine: true, owner: "me", invite: "abcd-efgh-jkmn", here: ["anna"], members: [me, anna, boris, vera],
       channels: [
         { id: "general", name: "общий", kind: "text", unread: 0, people: [] },
         { id: "room", name: "Гостиная", kind: "voice", unread: 1, people: [{ device: "da", user: "anna", live: true }] },
       ],
-    }],
+    }] }],
     call: null,
     incoming: null,
     elsewhere: null,
   };
-  if (query.has("empty")) Object.assign(state, { chats: [], servers: [] });
+  const [base] = state.bases;
+  if (query.has("empty")) Object.assign(base, { chats: [], servers: [] });
+  if (state.stage === "login") base.signed = false;
+  if (state.stage === "connect") state.bases = [];
+  const other = {
+    id: "second.supabase.co", title: "Работа", signed: !query.get("bases")?.includes("out"), online: true, me: person("work", "Александра"),
+    chats: [chat(person("anna", "Анна Петровна"), { unread: 1 })],
+    servers: [{ id: "s1", name: "Отдел", mine: false, owner: "anna", invite: "work", here: [], members: [person("work", "Александра"), person("anna", "Анна Петровна")], channels: [{ id: "room", name: "Планёрка", kind: "voice", unread: 0, people: [] }] }],
+  };
+  if (query.has("bases")) state.bases.push(other);
 
   const say = (from, text, minutes) => ({ id: crypto.randomUUID(), from, at: now - minutes * 60000, body: { kind: "text", text } });
   const history = {
@@ -45,7 +51,7 @@
     camera: null, quality: "P720F30", stream_sound: true, notify: true, notify_text: false, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
   };
   const device = (id, name) => ({ id, name, is_default: true });
-  const callWith = (more) => ({ user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: false, stream: false, viewers: 0, people: [], ...more });
+  const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: false, stream: false, viewers: 0, people: [], ...more });
   const inCall = (who, more = {}) => ({ device: `d${who.id[0]}`, person: who, linked: true, failed: false, muted: false, camera: null, live: false, stream: null, watching: false, ...more });
   const change = (more) => { Object.assign(state, more); emit("event", { event: "state", data: structuredClone(state) }); };
   const changeCall = (more) => change({ call: state.call && { ...state.call, ...more } });
@@ -53,17 +59,18 @@
   const PAGE = 50;
   const answers = {
     start: () => ({ state, platform: query.get("os") ?? "linux", version: "0.1.0", visible: true, chat: query.get("chat"), update: { state: "none" } }),
-    history: ({ chat, before }) => {
+    history: ({ base: home, chat, before }) => {
+      if (home !== base.id) return { start: 0, messages: [say("anna", "Отчёт готов?", 3)] };
       const all = history[chat] ?? [];
       const end = before ?? all.length;
       const start = Math.max(0, end - PAGE);
       return { start, messages: all.slice(start, end) };
     },
-    send: ({ chat, text }) => {
+    send: ({ base: home, chat, text }) => {
       if (text === "сбой") throw "Нет связи с сервером";
       const message = say("me", text, 0);
       (history[chat] ??= []).push(message);
-      emit("event", { event: "message", data: { chat, message } });
+      emit("event", { event: "message", data: { base: home, chat, message } });
     },
     add_contact: ({ login }) => {
       if (login !== "vera") throw "Такого человека нет";
@@ -82,7 +89,7 @@
     background: () => false,
     video_sources: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], cameras: [{ id: "cam", name: "Камера" }], problem: null }),
     safety: () => ({ code: "12345 67890 12345 67890 12345 67890", devices: 1, trust: "changed" }),
-    call: ({ user }) => change({ call: callWith({ user: state.chats.find((one) => one.id === user), server: null, channel: null, title: "Анна", phase: "calling", since: null }) }),
+    call: ({ user }) => change({ call: callWith({ user: base.chats.find((one) => one.id === user), server: null, channel: null, title: "Анна", phase: "calling", since: null }) }),
     join: () => change({ call: callWith({ people: [inCall(anna, { live: true }), inCall(boris, { linked: false, muted: true })] }) }),
     accept: () => change({ incoming: null, call: callWith({ user: anna, server: null, channel: null, title: "Анна", people: [inCall(anna)] }) }),
     resume: () => change({ elsewhere: null, call: callWith({ user: anna, server: null, channel: null, title: "Анна", people: [inCall(anna)] }) }),
@@ -93,11 +100,20 @@
     camera: ({ device }) => changeCall({ camera: Boolean(device) }),
     stream: ({ request }) => changeCall({ stream: Boolean(request) }),
     watch: ({ on }) => changeCall({ people: state.call.people.map((one) => (one.device === "da" ? { ...one, watching: on, stream: on ? "v1" : null } : one)) }),
-    server_code: () => "p2call1.test",
+    base_code: () => "p2call1.test",
     renew_invite: () => "new1-new2-new3",
     check_update: () => ({ state: "none" }),
-    sign_in: ({ password }) => { if (password !== "верный пароль") throw "Неверный логин или пароль"; change({ stage: "main" }); },
-    set_server: ({ code }) => { if (!code.startsWith("p2call1.")) throw "Это не код подключения"; change({ stage: "login" }); },
+    sign_in: ({ base: home, password }) => {
+      if (password !== "верный пароль") throw "Неверный логин или пароль";
+      change({ stage: "main", bases: state.bases.map((one) => (one.id === home ? { ...one, signed: true } : one)) });
+    },
+    add_base: ({ code }) => {
+      if (!code.startsWith("p2call1.")) throw "Это не код подключения";
+      const fresh = state.bases.length ? { ...other, signed: false } : { ...base, signed: false };
+      change({ stage: state.stage === "main" ? "main" : "login", bases: [...state.bases, fresh] });
+      return fresh.id;
+    },
+    forget_base: ({ base: gone }) => change({ bases: state.bases.filter((one) => one.id !== gone) }),
   };
 
   let number = 0;
@@ -113,7 +129,7 @@
   const listeners = new Map();
   const emit = (name, payload) => listeners.get(name)?.forEach((listener) => listener({ payload }));
   window.mock = {
-    calls: [], state, change, changeCall, emit, callWith, inCall, anna, say,
+    calls: [], state, change, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
     ready: () => Boolean(document.querySelector("#app")?.childElementCount),
   };

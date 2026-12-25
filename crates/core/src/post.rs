@@ -7,7 +7,7 @@ use p2c_crypto::encode;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::core::{Core, Online};
+use crate::core::Online;
 
 /// Адреса и описания соединений идут пачками: одним запросом быстрее и дешевле.
 const GATHER: Duration = Duration::from_millis(60);
@@ -22,17 +22,15 @@ pub(crate) enum Post {
     Other(Value),
 }
 
-impl Core {
-    pub(crate) fn post(&self, device: &str, post: Post) {
-        let Ok(online) = self.online() else { return };
-        let mut posts = online.posts.lock();
-        let queue = posts.entry(device.to_owned()).or_insert_with(|| {
-            let (queue, waiting) = mpsc::unbounded_channel();
-            tokio::spawn(deliver(Arc::downgrade(&online), device.to_owned(), waiting));
-            queue
-        });
-        let _ = queue.send(post);
-    }
+/// Ставит сигнал в очередь к устройству.
+pub(crate) fn post(online: &Arc<Online>, device: &str, post: Post) {
+    let mut posts = online.posts.lock();
+    let queue = posts.entry(device.to_owned()).or_insert_with(|| {
+        let (queue, waiting) = mpsc::unbounded_channel();
+        tokio::spawn(deliver(Arc::downgrade(online), device.to_owned(), waiting));
+        queue
+    });
+    let _ = queue.send(post);
 }
 
 async fn deliver(

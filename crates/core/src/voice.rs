@@ -27,7 +27,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::core::Core;
+use crate::core::{Core, Online};
 use crate::model::*;
 use crate::video::VideoHub;
 
@@ -49,6 +49,7 @@ pub struct Voice {
     shown: Mutex<Shown>,
     targets: RwLock<Targets>,
     level: Mutex<MicLevel>,
+    /// Общедоступные STUN-серверы: для баз, владелец которых не задал своих.
     servers: RwLock<Vec<IceServer>>,
 }
 
@@ -60,8 +61,9 @@ struct Inbox {
 #[derive(Default)]
 struct Shown {
     call: Option<CallView>,
-    incoming: Option<Profile>,
-    place: Option<(String, String)>,
+    incoming: Option<Caller>,
+    /// База, сервер и канал.
+    place: Option<(String, String, String)>,
     live: bool,
     elsewhere: Option<Elsewhere>,
 }
@@ -93,17 +95,21 @@ pub struct StreamRequest {
 type Done = oneshot::Sender<Result<()>>;
 
 enum Order {
-    Call(String),
+    Call {
+        online: Arc<Online>,
+        user: String,
+    },
     Accept,
     Decline,
     Join {
+        online: Arc<Online>,
         server: String,
         channel: String,
     },
     /// Продолжить здесь разговор, который идёт на другом своём устройстве.
-    Resume,
+    Resume(Arc<Online>),
     /// Спросить свои устройства, нет ли там разговора.
-    LookElsewhere,
+    LookElsewhere(Arc<Online>),
     Leave,
     Mute(bool),
     Deafen(bool),
@@ -116,6 +122,7 @@ enum Order {
     /// Человек ответил на просьбу системы: захват начался или нет.
     Captured(Capture, Result<()>),
     Signal {
+        online: Arc<Online>,
         user: String,
         device: String,
         key: PublicKey,
@@ -126,7 +133,8 @@ enum Order {
     Places,
     Volumes,
     Tick,
-    Reset,
+    /// Из этой базы вышли: всё, что с ней связано, окончено.
+    Reset(Arc<Online>),
     /// Просьба человека, который ждёт результата.
     Asked(Box<Order>, Done),
 }
@@ -242,9 +250,7 @@ impl Voice {
         let voice = Arc::downgrade(self);
         tokio::spawn(async move {
             let servers = resolve(STUN.iter().map(|host| (*host).to_owned()).collect()).await;
-            if let Some(voice) = voice.upgrade()
-                && voice.servers.read().is_empty()
-            {
+            if let Some(voice) = voice.upgrade() {
                 *voice.servers.write() = servers;
             }
         });
@@ -267,12 +273,17 @@ impl Voice {
 
     // ---------------------------------------------------------------- просьбы человека
 
-    pub async fn call(&self, user: &str) -> Result<()> {
+    fn online(&self, base: &str) -> Result<Arc<Online>> {
+        self.core.upgrade().context("приложение закрывается")?.online(base)
+    }
+
+    pub async fn call(&self, base: &str, user: &str) -> Result<()> {
         request_permission("microphone", "Без доступа к микрофону не позвонить").await?;
         // Свежие ключи: у собеседника могло появиться новое устройство.
         let core = self.core.upgrade().context("приложение закрывается")?;
-        core.learn(&*core.online()?, &[user.to_owned()], true).await?;
-        self.ask(Order::Call(user.to_owned())).await
+        let online = core.online(base)?;
+        core.learn(&online, &[user.to_owned()], true).await?;
+        self.ask(Order::Call { online, user: user.to_owned() }).await
     }
 
     pub async fn accept(&self) -> Result<()> {
@@ -284,19 +295,25 @@ impl Voice {
         self.ask(Order::Decline).await
     }
 
-    pub async fn join(&self, server: &str, channel: &str) -> Result<()> {
+    pub async fn join(&self, base: &str, server: &str, channel: &str) -> Result<()> {
         request_permission("microphone", "Без доступа к микрофону в канал не войти").await?;
-        self.ask(Order::Join { server: server.to_owned(), channel: channel.to_owned() }).await
+        let (server, channel) = (server.to_owned(), channel.to_owned());
+        self.ask(Order::Join { online: self.online(base)?, server, channel }).await
     }
 
     /// Переносит сюда разговор с другого своего устройства.
-    pub async fn resume(&self) -> Result<()> {
+    pub async fn resume(&self, base: &str) -> Result<()> {
         request_permission("microphone", "Без доступа к микрофону не поговорить").await?;
-        self.ask(Order::Resume).await
+        self.ask(Order::Resume(self.online(base)?)).await
     }
 
     pub async fn hang_up(&self) {
         let _ = self.ask(Order::Leave).await;
+    }
+
+    /// Заканчивает разговор, только если он идёт в этой базе.
+    pub(crate) async fn quit(&self, online: &Arc<Online>) {
+        let _ = self.ask(Order::Reset(online.clone())).await;
     }
 
     pub async fn mute(&self, muted: bool) -> Result<()> {
@@ -345,16 +362,23 @@ impl Voice {
 
     // ---------------------------------------------------------------- новости от приложения
 
-    pub(crate) fn signal(&self, user: String, device: String, key: PublicKey, body: Value) {
-        self.tell(Order::Signal { user, device, key, body });
+    pub(crate) fn signal(
+        &self,
+        online: Arc<Online>,
+        user: String,
+        device: String,
+        key: PublicKey,
+        body: Value,
+    ) {
+        self.tell(Order::Signal { online, user, device, key, body });
     }
 
     pub(crate) fn places_changed(&self) {
         self.tell(Order::Places);
     }
 
-    pub(crate) fn look_elsewhere(&self) {
-        self.tell(Order::LookElsewhere);
+    pub(crate) fn look_elsewhere(&self, online: Arc<Online>) {
+        self.tell(Order::LookElsewhere(online));
     }
 
     pub(crate) fn volumes_changed(&self) {
@@ -362,53 +386,46 @@ impl Voice {
     }
 
     /// Вышли из аккаунта: разговор окончен.
-    pub(crate) fn reset(&self) {
-        self.tell(Order::Reset);
+    pub(crate) fn reset(&self, online: Arc<Online>) {
+        self.tell(Order::Reset(online));
     }
 
-    pub(crate) fn view(&self) -> (Option<CallView>, Option<Profile>, Option<Elsewhere>) {
+    pub(crate) fn view(&self) -> (Option<CallView>, Option<Caller>, Option<Elsewhere>) {
         let shown = self.shown.lock();
         (shown.call.clone(), shown.incoming.clone(), shown.elsewhere.clone())
     }
 
     /// Что сообщить о себе на этом сервере.
-    pub(crate) fn whereabouts(&self, server: &str) -> Whereabouts {
+    pub(crate) fn whereabouts(&self, base: &str, server: &str) -> Whereabouts {
         let shown = self.shown.lock();
         match &shown.place {
-            Some((known, channel)) if known == server => {
+            Some((home, known, channel)) if home == base && known == server => {
                 Whereabouts { channel: Some(channel.clone()), live: shown.live }
             }
             _ => Whereabouts::default(),
         }
     }
+}
 
-    /// Свои STUN- и TURN-серверы владельца; пустой список оставляет общедоступные.
-    pub(crate) fn set_servers(self: &Arc<Self>, list: Vec<Value>) {
-        if list.is_empty() {
-            return;
+/// Свои STUN- и TURN-серверы владельца базы. Пропуск к ним годится только для её разговоров.
+pub(crate) fn set_servers(online: &Arc<Online>, list: Vec<Value>) {
+    let online = Arc::downgrade(online);
+    tokio::spawn(async move {
+        let mut servers = Vec::new();
+        for entry in list {
+            let text = |name: &str| entry[name].as_str().map(str::to_owned);
+            let Some(host) = text("host") else { continue };
+            let login = text("username").zip(text("password"));
+            let tcp = entry["tcp"].as_bool().unwrap_or(false);
+            let found = resolve(vec![host]).await.into_iter();
+            servers.extend(found.map(|server| IceServer { login: login.clone(), tcp, ..server }));
         }
-        let voice = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let mut servers = Vec::new();
-            for entry in list {
-                let text = |name: &str| entry[name].as_str().map(str::to_owned);
-                let Some(host) = text("host") else { continue };
-                let login = text("username").zip(text("password"));
-                let tcp = entry["tcp"].as_bool().unwrap_or(false);
-                let found = resolve(vec![host]).await.into_iter();
-                servers.extend(found.map(|server| IceServer {
-                    login: login.clone(),
-                    tcp,
-                    ..server
-                }));
-            }
-            if let Some(voice) = voice.upgrade()
-                && !servers.is_empty()
-            {
-                *voice.servers.write() = servers;
-            }
-        });
-    }
+        if let Some(online) = online.upgrade()
+            && !servers.is_empty()
+        {
+            *online.ice.write() = servers;
+        }
+    });
 }
 
 /// Библиотеке нужны адреса, а не имена.

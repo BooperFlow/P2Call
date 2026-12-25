@@ -3,6 +3,8 @@
 const inside = "document.documentElement.scrollWidth <= innerWidth";
 const phone = [390, 780];
 
+const base = "example.supabase.co";
+
 export default {
   "вход: код подключения, ошибка и логин": async (page, assert) => {
     await page.open("?stage=connect");
@@ -21,7 +23,7 @@ export default {
     await page.type("input[name=password]", "верный пароль");
     await page.click("button", "Войти");
     await page.until("!!document.querySelector('.frame')");
-    assert.deepEqual((await page.called("sign_in")).at(-1), { login: "sasha", password: "верный пароль" });
+    assert.deepEqual((await page.called("sign_in")).at(-1), { base, login: "sasha", password: "верный пароль" });
   },
 
   "вход: свой проект и регистрация с разными паролями": async (page, assert) => {
@@ -30,8 +32,8 @@ export default {
     await page.until("!document.querySelector('input').required");
     await page.run("void document.querySelectorAll('input').forEach((e, i) => (e.value = ['', 'https://x.supabase.co', 'sb_publishable_x'][i]))");
     await page.click("button", "Подключиться");
-    await page.until("window.mock.calls.some(([n]) => n === 'set_project')");
-    assert.deepEqual(await page.called("set_project"), [{ url: "https://x.supabase.co", key: "sb_publishable_x" }]);
+    await page.until("window.mock.calls.some(([n]) => n === 'add_project')");
+    assert.deepEqual(await page.called("add_project"), [{ url: "https://x.supabase.co", key: "sb_publishable_x" }]);
     await page.open("?stage=login");
     await page.click("button", "Создать аккаунт");
     await page.run("void document.querySelectorAll('input').forEach((e, i) => (e.value = ['sasha', '12345678', '87654321'][i]))");
@@ -44,16 +46,16 @@ export default {
     for (const size of [undefined, phone]) {
       await page.open("", size);
       assert.equal(await page.run("document.querySelector('.live-bar').hidden"), true);
-      await page.run("void mock.change({ elsewhere: { user: 'anna', server: null, channel: null, title: 'Анна' } })");
+      await page.run("void mock.change({ elsewhere: { base: mock.base, user: 'anna', server: null, channel: null, title: 'Анна' } })");
       await page.until("!document.querySelector('.live-bar').hidden");
       assert.match(await page.text(".live-bar"), /Разговор на другом устройстве\s+Анна/);
       assert.ok(await page.run(inside));
       await page.shot(size ? "elsewhere-phone" : "elsewhere");
       await page.click(".live-bar button", "Продолжить здесь");
       await page.until("!!document.querySelector('.stage:not([hidden]) .tile')", "разговор на экране");
-      assert.deepEqual([await page.called("resume"), await page.called("open_chat")], [[{}], [{ user: "anna" }]]);
+      assert.deepEqual([await page.called("resume"), await page.called("open_chat")], [[{ base }], [{ base, user: "anna" }]]);
       assert.equal(await page.run("document.querySelector('.live-bar').hidden"), true);
-      await page.run("void mock.change({ call: null, elsewhere: { user: null, server: 's1', channel: 'room', title: 'Гостиная' } })");
+      await page.run("void mock.change({ call: null, elsewhere: { base: mock.base, user: null, server: 's1', channel: 'room', title: 'Гостиная' } })");
       await page.until("document.querySelector('.live-bar').innerText.includes('Гостиная')");
       await page.run("void mock.change({ elsewhere: null })");
       await page.until("document.querySelector('.live-bar').hidden");
@@ -103,7 +105,7 @@ export default {
   },
 
   "чат: отправка, черновик и возврат неотправленного": async (page, assert) => {
-    await page.open("?chat=dm:anna");
+    await page.open(`?chat=${base}/dm:anna`);
     await page.until("document.querySelectorAll('.message').length > 30");
     await page.type("textarea", "первая");
     await page.key("textarea", "Enter");
@@ -122,17 +124,17 @@ export default {
   },
 
   "чат: входящее в открытый разговор и просмотр": async (page, assert) => {
-    await page.open("?chat=dm:anna");
+    await page.open(`?chat=${base}/dm:anna`);
     await page.until("document.querySelectorAll('.message').length > 30");
-    assert.deepEqual((await page.called("view")).at(-1), { chat: "dm:anna" });
-    await page.run("void window.mock.event('message', { chat: 'dm:anna', message: window.mock.say('anna', 'свежее', 0) })");
-    await page.run("void window.mock.event('message', { chat: 'dm:boris', message: window.mock.say('boris', 'чужое', 0) })");
+    assert.deepEqual((await page.called("view")).at(-1), { base, chat: "dm:anna" });
+    await page.run("void window.mock.event('message', { base: mock.base, chat: 'dm:anna', message: window.mock.say('anna', 'свежее', 0) })");
+    await page.run("void window.mock.event('message', { base: mock.base, chat: 'dm:boris', message: window.mock.say('boris', 'чужое', 0) })");
     await page.until("document.querySelector('.messages').textContent.includes('свежее')");
     assert.ok(!(await page.text(".messages")).includes("чужое"));
     await page.run("void window.mock.emit('visible', false)");
     await page.run("void window.mock.emit('visible', true)");
     await page.until("window.mock.calls.filter(([n]) => n === 'view').length >= 2");
-    assert.deepEqual((await page.called("view")).at(-1), { chat: "dm:anna" });
+    assert.deepEqual((await page.called("view")).at(-1), { base, chat: "dm:anna" });
   },
 
   "новое устройство: предупреждение и сверка кода": async (page, assert) => {
@@ -144,7 +146,7 @@ export default {
     await page.shot("safety");
     await page.click("dialog button", "Коды совпали");
     await page.until("window.mock.calls.some(([n]) => n === 'trust')");
-    assert.deepEqual(await page.called("trust"), [{ user: "boris", verified: true }]);
+    assert.deepEqual(await page.called("trust"), [{ base, user: "boris", verified: true }]);
     await page.until("!document.querySelector('dialog')");
   },
 
@@ -152,7 +154,7 @@ export default {
     await page.open();
     await page.click(".item", "Гостиная");
     await page.until("document.querySelectorAll('.tile').length === 4");
-    assert.deepEqual(await page.called("join"), [{ server: "s1", channel: "room" }]);
+    assert.deepEqual(await page.called("join"), [{ base, server: "s1", channel: "room" }]);
     assert.ok(await page.run("document.querySelector('.composer').getBoundingClientRect().width > 200"), "чат виден рядом со звонком");
     await page.shot("voice");
     await page.click(".tile button", "Смотреть");
@@ -200,12 +202,12 @@ export default {
 
   "входящий звонок: ответить и отклонить": async (page, assert) => {
     await page.open();
-    await page.run("void window.mock.change({ incoming: window.mock.anna })");
+    await page.run("void window.mock.change({ incoming: { ...mock.anna, base: mock.base } })");
     await page.until("!!document.querySelector('dialog.ring')");
     await page.shot("ring");
     await page.click("dialog.ring button", "Отклонить");
     await page.until("!document.querySelector('dialog.ring')");
-    await page.run("void window.mock.change({ incoming: window.mock.anna })");
+    await page.run("void window.mock.change({ incoming: { ...mock.anna, base: mock.base } })");
     await page.click("dialog.ring button", "Ответить");
     await page.until("!document.querySelector('.stage').hidden && document.querySelector('.head h2').textContent === 'Анна'");
     assert.equal((await page.called("decline")).length, 1);
@@ -223,13 +225,78 @@ export default {
     await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
     const { settings } = (await page.called("set_settings")).at(-1);
     assert.equal(settings.audio.processing.noise, "maximum");
-    await page.click("dialog button", "Отвязать");
-    await page.until("window.mock.calls.some(([n]) => n === 'remove_device')");
     await page.click("dialog button", "Послушать себя");
     await page.until("window.mock.calls.some(([n]) => n === 'mic_test')");
     await page.click("dialog button[aria-label='Закрыть']");
     await page.until("window.mock.calls.filter(([n]) => n === 'mic_test').length === 2");
     assert.deepEqual((await page.called("mic_test")).at(-1), { on: false });
+  },
+
+  "две базы сразу: одинаковые номера людей не путаются": async (page, assert) => {
+    await page.open("?bases=2");
+    await page.until("document.querySelectorAll('.base').length === 2");
+    await page.shot("two-bases");
+    assert.ok(await page.run(inside));
+    await page.click(".item", "Анна Петровна");
+    await page.until("document.querySelector('.messages').textContent.includes('Отчёт готов?')");
+    assert.equal(await page.text(".head h2"), "Анна Петровна");
+    assert.match(await page.text(".bar"), /Александра\s+@work, Работа/);
+    assert.equal(await page.run("document.querySelectorAll('.item.open').length"), 1);
+    // Сообщение от «той же» Анны из другой базы сюда не попадает.
+    await page.run("void mock.event('message', { base: mock.base, chat: 'dm:anna', message: mock.say('anna', 'из первой', 0) })");
+    await page.run("void mock.event('message', { base: 'second.supabase.co', chat: 'dm:anna', message: mock.say('anna', 'из второй', 0) })");
+    await page.until("document.querySelector('.messages').textContent.includes('из второй')");
+    assert.ok(!(await page.text(".messages")).includes("из первой"));
+    await page.type("textarea", "готов");
+    await page.key("textarea", "Enter");
+    await page.until("window.mock.calls.some(([n]) => n === 'send')");
+    assert.deepEqual(await page.called("send"), [{ base: "second.supabase.co", chat: "dm:anna", text: "готов" }]);
+    // Канал с тем же номером, но в другой базе: разговор показан только в своём.
+    await page.click(".item", "Гостиная");
+    await page.until("!document.querySelector('.stage').hidden");
+    await page.click(".item", "Планёрка");
+    await page.until("window.mock.calls.filter(([n]) => n === 'join').length === 2");
+    assert.deepEqual((await page.called("join")).map((one) => one.base), [base, "second.supabase.co"]);
+    await page.run("void mock.change({ call: null, incoming: { ...mock.anna, base: 'second.supabase.co' } })");
+    await page.until("document.querySelector('dialog.ring')?.textContent.includes('Работа')");
+    await page.open("?bases=2", phone);
+    await page.shot("two-bases-phone");
+    assert.ok(await page.run(inside));
+  },
+
+  "вторая база: подключить, войти, отключить": async (page, assert) => {
+    await page.open();
+    assert.equal(await page.run("document.querySelectorAll('.base').length"), 0);
+    await page.click(".item", "Подключить ещё одну базу");
+    await page.type("dialog input", "p2call1.abc");
+    await page.click("dialog button", "Подключиться");
+    await page.until("!!document.querySelector('dialog input[name=username]')");
+    await page.shot("second-login");
+    await page.type("dialog input[name=username]", "work");
+    await page.type("dialog input[name=password]", "верный пароль");
+    await page.click("dialog button[type=submit]");
+    await page.until("!document.querySelector('dialog') && document.querySelectorAll('.base .group').length > 5");
+    assert.deepEqual(await page.called("sign_in"), [{ base: "second.supabase.co", login: "work", password: "верный пароль" }]);
+    await page.click("button[aria-label='База Работа']");
+    await page.until("!!document.querySelector('dialog .code, dialog form')");
+    await page.shot("base-card");
+    await page.click("dialog button", "Отвязать");
+    await page.until("window.mock.calls.some(([n]) => n === 'remove_device')");
+    assert.deepEqual(await page.called("remove_device"), [{ base: "second.supabase.co", device: "d2" }]);
+    await page.click("dialog button", "Отключить базу");
+    await page.click("dialog button.danger", "Отключить");
+    await page.until("document.querySelectorAll('.base').length === 0");
+    assert.deepEqual(await page.called("forget_base"), [{ base: "second.supabase.co" }]);
+    // Базы есть, но входа нет ни в одну: на экране входа можно выбрать.
+    await page.open("?stage=login&bases=out");
+    await page.until("document.querySelectorAll('select option').length === 2");
+    await page.shot("login-two");
+    await page.run("(() => { const s = document.querySelector('select'); s.value = mock.base; s.dispatchEvent(new Event('change')); })()");
+    await page.type("input[name=username]", "sasha");
+    await page.type("input[name=password]", "верный пароль");
+    await page.click("button[type=submit]");
+    await page.until("!!document.querySelector('.frame')");
+    assert.equal((await page.called("sign_in"))[0].base, base);
   },
 
   "сервер: приглашение, исключение, канал": async (page, assert) => {
@@ -247,7 +314,7 @@ export default {
     await page.run("void (document.querySelector('dialog select').value = 'voice')");
     await page.click("dialog button", "Создать канал");
     await page.until("!document.querySelector('dialog')");
-    assert.deepEqual(await page.called("create_channel"), [{ server: "s1", title: "Кино", kind: "voice" }]);
+    assert.deepEqual(await page.called("create_channel"), [{ base, server: "s1", title: "Кино", kind: "voice" }]);
   },
 
   "новый человек: ошибка и успех": async (page) => {
@@ -287,7 +354,7 @@ export default {
   "пустой список, пропала связь, готово обновление": async (page) => {
     await page.open("?empty");
     await page.until("document.querySelector('.list').textContent.includes('Добавьте человека по логину')");
-    await page.run("void window.mock.change({ online: false })");
+    await page.run("void window.mock.changeBase({ online: false })");
     await page.until("!document.querySelector('.offline').hidden");
     await page.run("void window.mock.event('update', { state: 'ready', version: '0.2.0' })");
     await page.click(".bar button", "Обновить");

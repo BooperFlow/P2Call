@@ -16,7 +16,7 @@ use crate::model::*;
 use crate::store::{Account, Chat, Person, Trust};
 
 /// Сколько верить тому, что сервер сказал о ключах: новое устройство должно получать письма.
-const FRESH: Duration = Duration::from_secs(20);
+pub(crate) const FRESH: Duration = Duration::from_secs(20);
 const PAGE: usize = 60;
 /// Сколько конвертов отправлять одним запросом.
 const PARCEL: usize = 100;
@@ -44,13 +44,15 @@ impl Core {
 
     // ---------------------------------------------------------------- знакомства
 
+    /// О ключах этого человека сервер спрашивали только что.
+    pub(crate) fn is_fresh(&self, online: &Online, user: &str) -> bool {
+        online.met.lock().get(user).is_some_and(|at| at.elapsed() < FRESH)
+    }
+
     /// Спрашивает у сервера имена и ключи. `force` — даже если спрашивали только что.
     pub(crate) async fn learn(&self, online: &Online, users: &[String], force: bool) -> Result<()> {
-        let stale: Vec<&String> = {
-            let met = online.met.lock();
-            let fresh = |user: &String| met.get(user).is_some_and(|at| at.elapsed() < FRESH);
-            users.iter().filter(|user| force || !fresh(user)).collect()
-        };
+        let stale = users.iter().filter(|user| force || !self.is_fresh(online, user));
+        let stale: Vec<&String> = stale.collect();
         for part in stale.chunks(200) {
             let cards: Vec<Card> = online.client.call("people", json!({ "p_users": part })).await?;
             let mut changed = Vec::new();
@@ -117,8 +119,8 @@ impl Core {
         None
     }
 
-    pub async fn add_contact(&self, login: &str) -> Result<String> {
-        let online = self.online()?;
+    pub async fn add_contact(&self, base: &str, login: &str) -> Result<String> {
+        let online = self.online(base)?;
         let login = login.trim().trim_start_matches('@').to_lowercase();
         let found: Option<Profile> =
             online.client.call("find_user", json!({ "p_login": login })).await?;
@@ -126,13 +128,13 @@ impl Core {
         if found.id == online.user {
             bail!("Это вы");
         }
-        self.open_chat(&found.id).await?;
+        self.open_chat(base, &found.id).await?;
         Ok(found.id)
     }
 
     /// Заводит личную переписку с человеком, например, с сервера.
-    pub async fn open_chat(&self, user: &str) -> Result<()> {
-        let online = self.online()?;
+    pub async fn open_chat(&self, base: &str, user: &str) -> Result<()> {
+        let online = self.online(base)?;
         if user == online.user {
             bail!("Это вы");
         }
@@ -142,20 +144,20 @@ impl Core {
             let chat = account.chats.entry(dm(user)).or_default();
             chat.last = chat.last.max(now());
         })?;
-        self.contacts.notify_one();
+        online.contacts.notify_one();
         Ok(())
     }
 
     /// Убирает человека из списка вместе с перепиской на этом устройстве.
-    pub fn remove_contact(&self, user: &str) -> Result<()> {
-        let online = self.online()?;
-        self.forget_history(&dm(user))?;
+    pub fn remove_contact(&self, base: &str, user: &str) -> Result<()> {
+        let online = self.online(base)?;
+        self.forget_history(base, &dm(user))?;
         self.change_account(&online, |account| {
             if account.people.contains_key(user) {
                 account.set_contact(user, false);
             }
         })?;
-        self.contacts.notify_one();
+        online.contacts.notify_one();
         Ok(())
     }
 
@@ -184,8 +186,8 @@ impl Core {
         self.change_account(online, |account| account.adopt_contacts(known))
     }
 
-    pub async fn set_blocked(&self, user: &str, blocked: bool) -> Result<()> {
-        let online = self.online()?;
+    pub async fn set_blocked(&self, base: &str, user: &str, blocked: bool) -> Result<()> {
+        let online = self.online(base)?;
         let arguments = json!({ "p_user": user, "p_blocked": blocked });
         online.client.call::<()>("set_blocked", arguments).await?;
         self.change_account(&online, |account| {
@@ -194,8 +196,8 @@ impl Core {
     }
 
     /// Код безопасности: если он одинаковый у обоих, ключи никто не подменил.
-    pub async fn safety(&self, user: &str) -> Result<Safety> {
-        let online = self.online()?;
+    pub async fn safety(&self, base: &str, user: &str) -> Result<Safety> {
+        let online = self.online(base)?;
         let people = [user.to_owned(), online.user.clone()];
         self.learn(&online, &people, true).await?;
         let (person, mut own) = self.account(&online, |account| {
@@ -211,8 +213,8 @@ impl Core {
     }
 
     /// `verified` — код сверили; иначе — просто согласились на новые ключи.
-    pub fn trust(&self, user: &str, verified: bool) -> Result<()> {
-        let online = self.online()?;
+    pub fn trust(&self, base: &str, user: &str, verified: bool) -> Result<()> {
+        let online = self.online(base)?;
         self.change_account(&online, |account| {
             let person = account.people.entry(user.to_owned()).or_default();
             person.trust = if verified { Trust::Verified } else { Trust::Unchecked };
@@ -264,25 +266,25 @@ impl Core {
         if !self.vault()?.history.lock().add(&file, &message)? {
             return Ok(false);
         }
-        let unread = unread && !self.is_viewing(chat);
+        let unread = unread && !self.is_viewing(online, chat);
         self.change_account(online, |account| {
             let known: &mut Chat = account.chats.entry(chat.to_owned()).or_default();
             known.last = known.last.max(message.at);
             known.unread += u32::from(unread);
         })?;
-        self.emit(Event::Message { chat: chat.to_owned(), message });
+        self.emit(Event::Message { base: online.base.clone(), chat: chat.to_owned(), message });
         Ok(true)
     }
 
-    pub fn history(&self, chat: &str, before: Option<usize>) -> Result<Page> {
-        let online = self.online()?;
+    pub fn history(&self, base: &str, chat: &str, before: Option<usize>) -> Result<Page> {
+        let online = self.online(base)?;
         let file = self.chat_file(&online, chat)?;
         self.vault()?.history.lock().page(&file, before, PAGE)
     }
 
     /// Стирает переписку на этом устройстве; у собеседника она остаётся.
-    pub fn forget_history(&self, chat: &str) -> Result<()> {
-        let online = self.online()?;
+    pub fn forget_history(&self, base: &str, chat: &str) -> Result<()> {
+        let online = self.online(base)?;
         let removed = self.change_account(&online, |account| account.chats.remove(chat))?;
         match removed {
             Some(chat) => self.vault()?.history.lock().forget(&chat.file),
@@ -290,7 +292,7 @@ impl Core {
         }
     }
 
-    pub async fn send(&self, chat: &str, text: &str) -> Result<()> {
+    pub async fn send(&self, base: &str, chat: &str, text: &str) -> Result<()> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(());
@@ -298,7 +300,7 @@ impl Core {
         if text.len() > 8000 {
             bail!("Сообщение слишком длинное: разделите его на части");
         }
-        let online = self.online()?;
+        let online = self.online(base)?;
         let id = Uuid::new_v4();
         self.mail(&online, chat, id, &Letter::Text { text: text.to_owned() }).await?;
         let body = Body::Text { text: text.to_owned() };
@@ -393,7 +395,11 @@ impl Core {
     }
 
     /// Читает письма и отпускает их с сервера. `false` — отпустить не вышло.
-    pub(crate) async fn receive(self: &Arc<Self>, online: &Online, letters: Vec<Envelope>) -> bool {
+    pub(crate) async fn receive(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        letters: Vec<Envelope>,
+    ) -> bool {
         let Some(device) = online.device() else { return false };
         let mut done = Vec::new();
         for letter in letters.into_iter().filter(|letter| letter.to == device) {
@@ -417,7 +423,12 @@ impl Core {
         }
     }
 
-    async fn read(self: &Arc<Self>, online: &Online, device: &str, letter: Envelope) -> Result<()> {
+    async fn read(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        device: &str,
+        letter: Envelope,
+    ) -> Result<()> {
         if letter.from == online.user {
             return Ok(());
         }
@@ -434,10 +445,8 @@ impl Core {
                     })
                 };
                 // Канал или участник могли появиться только что.
-                if !known()
-                    && let Ok(session) = self.online()
-                {
-                    self.refresh_servers(&session).await;
+                if !known() {
+                    self.refresh_servers(online).await;
                 }
                 if !known() {
                     tracing::info!("письмо в чужой канал отброшено");
@@ -472,11 +481,11 @@ impl Core {
         };
         if letter.channel.is_none() && !person.contact {
             self.change_account(online, |account| account.set_contact(&letter.from, true))?;
-            self.contacts.notify_one();
+            online.contacts.notify_one();
         }
         let alert = self.alert(online, &chat, &letter.from, &body);
         let message = Message { id: letter.id, from: letter.from, at: letter.at, body };
-        if self.record(online, &chat, message, true)? && !self.is_viewing(&chat) {
+        if self.record(online, &chat, message, true)? && !self.is_viewing(online, &chat) {
             self.emit(Event::Alert(alert));
         }
         Ok(())
@@ -497,13 +506,13 @@ impl Core {
             Body::Call { .. } => "Пропущенный звонок".to_owned(),
             _ => "Новое сообщение".to_owned(),
         };
-        Alert { chat: chat.to_owned(), title, text }
+        Alert { base: online.base.clone(), chat: chat.to_owned(), title, text }
     }
 
     // ---------------------------------------------------------------- сигналы
 
     /// Сигнал звонка. Отправителя подставил сервер, а подлинность проверит само рукопожатие.
-    pub(crate) async fn on_signal(&self, online: &Online, mut signal: Value) {
+    pub(crate) async fn on_signal(&self, online: &Arc<Online>, mut signal: Value) {
         let text = |name: &str| signal[name].as_str().unwrap_or_default().to_owned();
         let (to, user, device) = (text("to"), text("from"), text("device"));
         if Some(&to) != online.device().as_ref() || Some(&device) == online.device().as_ref() {
@@ -514,7 +523,7 @@ impl Core {
             return;
         };
         if !self.person(online, &user).is_some_and(|person| person.blocked) {
-            self.voice.signal(user, device, key, signal["body"].take());
+            self.voice.signal(online.clone(), user, device, key, signal["body"].take());
         }
     }
 

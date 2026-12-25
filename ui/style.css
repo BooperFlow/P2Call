@@ -93,6 +93,10 @@ label.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
 .count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--mint); color: var(--on-mint); font: 600 12px/20px system-ui; text-align: center; }
 .inside { padding: 0 0 4px 30px; }
 .inside .item { min-height: 32px; font-size: 14px; }
+.base + .base { border-top: 1px solid var(--line); padding-top: 8px; }
+.base > header { display: flex; align-items: center; gap: 4px; min-height: 44px; padding-left: 8px; margin-bottom: 4px; }
+.base > header h2 { font-size: 15px; color: var(--mint); }
+.warm { color: var(--warm); }
 .hint { padding: 4px 8px 8px; color: var(--soft); font-size: 13px; }
 
 .face { --size: 32px; position: relative; width: var(--size); height: var(--size); border-radius: 50%; flex: none; display: grid; place-items: center; color: #10241f; font-weight: 650; font-size: calc(var(--size) * 0.42); }
@@ -114,6 +118,7 @@ label.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
 .head { min-height: 56px; padding: 8px 10px 8px 16px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .head .back { display: none; }
 .empty { flex: 1; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
+.empty .brand { width: 88px; height: 88px; }
 .empty p { max-width: 44ch; color: var(--soft); }
 .caution { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 16px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 14px; }
 .caution .icon { color: var(--warm); }

@@ -1,6 +1,6 @@
 //! Разговор глазами интерфейса.
 
-use super::room::{Kind, Place, Room, Stage};
+use super::room::{Kind, Place, Room, Stage, Talk};
 use super::*;
 
 /// После стольких неудач пора честно сказать, что напрямую не выходит.
@@ -23,15 +23,17 @@ impl Room {
             targets.speakers = voices.into_iter().collect();
         }
 
-        let call = core.online().ok().and_then(|online| self.describe(&core, &online));
-        let incoming = match (&self.incoming, core.online()) {
-            (Some(incoming), Ok(online)) => Some(core.profile(&online, &incoming.user)),
-            _ => None,
-        };
+        let call = self.describe(&core);
+        let incoming = self.incoming.as_ref().map(|incoming| Caller {
+            base: incoming.online.base.clone(),
+            person: core.profile(&incoming.online, &incoming.user),
+        });
         self.remind_own();
-        let elsewhere = core.online().ok().and_then(|online| self.away(&core, &online));
-        let place = match self.talk.as_ref().map(|talk| &talk.place) {
-            Some(Place::Channel { server, channel }) => Some((server.clone(), channel.clone())),
+        let elsewhere = self.away(&core);
+        let place = match &self.talk {
+            Some(Talk { online, place: Place::Channel { server, channel }, .. }) => {
+                Some((online.base.clone(), server.clone(), channel.clone()))
+            }
             _ => None,
         };
         let live = self.stream.is_some();
@@ -57,8 +59,9 @@ impl Room {
         }
     }
 
-    fn describe(&self, core: &Core, online: &crate::core::Online) -> Option<CallView> {
+    fn describe(&self, core: &Core) -> Option<CallView> {
         let talk = self.talk.as_ref()?;
+        let online = &talk.online;
         let (user, server, channel, title) = match &talk.place {
             Place::Dm { user, .. } => {
                 let profile = core.profile(online, user);
@@ -90,6 +93,7 @@ impl Room {
         });
         let people: Vec<_> = people.collect();
         Some(CallView {
+            base: online.base.clone(),
             user,
             server,
             channel,
