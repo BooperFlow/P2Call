@@ -355,7 +355,7 @@ mod tests {
         let code = safety_code(a, b);
         assert_eq!(code, safety_code(b, a));
         assert_eq!(code.len(), 71, "{code}");
-        assert_ne!(code, safety_code(a, ("u2", &[eve.public.clone()])));
+        assert_ne!(code, safety_code(a, ("u2", std::slice::from_ref(&eve.public))));
         let both = [bob.public.clone(), eve.public.clone()];
         let swapped = [eve.public.clone(), bob.public.clone()];
         assert_eq!(safety_code(a, ("u2", &both)), safety_code(a, ("u2", &swapped)));
