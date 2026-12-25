@@ -114,8 +114,8 @@
             android:name=".UpdateReceiver"
             android:exported="false" />
 
-        <!-- Библиотека эмодзи обращалась бы к службе Google, и вместе с её сбоем система закрывала
-             бы приложение. Весь текст рисует страница, ей это не нужно. -->
+        <!-- Библиотека эмодзи просила бы шрифт у службы Google. Весь текст рисует страница, ей это
+             не нужно. -->
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"

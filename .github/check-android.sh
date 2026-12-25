@@ -4,7 +4,9 @@ set -euo pipefail
 apk="$1"
 package=app.p2call.debug
 tools="$ANDROID_HOME"
-image="system-images;android-34;google_apis;x86_64"
+# Без служб Google: они после первой загрузки обновляют сами себя, и вместе с ними система
+# закрывает всякое приложение, где есть WebView.
+image="system-images;android-34;default;x86_64"
 mkdir -p android-shots "$HOME/.android/avd"
 # Иначе эмулятор и avdmanager ищут устройство в разных папках.
 export ANDROID_AVD_HOME="$HOME/.android/avd"
