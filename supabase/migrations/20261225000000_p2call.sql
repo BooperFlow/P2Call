@@ -361,8 +361,8 @@ begin
   end if;
   perform p2call.spend('mail', jsonb_array_length(p_items), 3000, 60);
   if p_channel is not null then
-    select c.server_id into server from p2call.channels c
-    where c.id = p_channel and c.kind = 'text';
+    -- Чат есть у любого канала: у голосового он открыт рядом с разговором.
+    select c.server_id into server from p2call.channels c where c.id = p_channel;
     if server is null or not p2call.is_member(server, who) then
       raise exception 'not_member' using errcode = '42501';
     end if;

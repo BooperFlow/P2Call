@@ -34,9 +34,8 @@ impl Core {
         }
         let id = chat.strip_prefix("ch:").context("неизвестный разговор")?;
         let server = self.account(online, |account| {
-            let known = account.servers.iter().find(|s| {
-                s.channels.iter().any(|c| c.id == id && c.kind == ChannelKind::Text)
-            });
+let mut servers = account.servers.iter();
+            let known = servers.find(|s| s.channels.iter().any(|c| c.id == id));
             known.map(|server| server.id.clone())
         });
         let server = server.context("Этого канала больше нет")?;

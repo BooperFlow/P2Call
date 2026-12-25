@@ -146,7 +146,7 @@ check(
   ])) === 1,
 );
 await fails('не участник пишет', () => send(c, dc, txt, [{ id: mid, to: da, body: 'q' }]), 'not_member');
-await fails('в голосовой', () => send(a, da, vox, [{ id: mid, to: db1, body: 'q' }]), 'not_member');
+check('чат голосового канала', (await send(a, da, vox, [{ id: mid, to: db1, body: 'q' }])) === 1);
 for (const [n, q, args] of [
   ['rename', 'select rename_server($1,$2)', [s, 'x']],
   ['invite', 'select renew_invite($1)', [s]],
@@ -256,5 +256,10 @@ check('имя', (await one(a, 'select me()')).name === 'Алиса');
 await fails('пустое имя', () => as(a, `select set_name('  ')`));
 await as(a, 'select delete_account()');
 check('аккаунт удалён', (await db.query('select count(*)::int n from p2call.servers')).rows[0].n === 0);
+// Тот же запрос, которым настройку проверяет агент по docs/SUPABASE_AGENT.md.
+const guide = readFileSync(new URL('../../docs/SUPABASE_AGENT.md', import.meta.url), 'utf8');
+const report = (await db.query(/```sql\n([\s\S]*?)```/.exec(guide)[1])).rows;
+for (const row of report) check('инструкция: ' + row.check, row.ok);
+check('инструкция проверяет всё', report.length === 7);
 console.log({ ok, bad });
 process.exit(bad ? 1 : 0);

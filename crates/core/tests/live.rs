@@ -253,6 +253,10 @@ async fn server_with_text_and_voice_channels() {
     b.message(&chat, is("всем привет")).await;
     b.core.send(&chat, "ага").await.unwrap();
     a.message(&chat, is("ага")).await;
+    // У голосового канала чат тоже есть.
+    let beside = format!("ch:{voice}");
+    a.core.send(&beside, "рядом").await.unwrap();
+    b.message(&beside, is("рядом")).await;
 
     // Трое в голосовом канале: каждый соединён с каждым.
     for app in [&a, &b, &c] {
