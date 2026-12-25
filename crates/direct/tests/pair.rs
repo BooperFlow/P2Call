@@ -90,6 +90,7 @@ async fn every_message_arrives_once_over_a_bad_network() {
                 }
                 Event::Delivered(tag) => assert!(delivered.insert(tag), "две расписки"),
                 Event::Up => {}
+                Event::Wish(wish) => panic!("файлов никто не просил: {wish:?}"),
                 Event::Down { .. } => panic!("соединение оборвалось"),
             }
         }
