@@ -1,0 +1,138 @@
+//! Окно, трей, уведомления и обновления. Вся логика — в `p2c-core`.
+
+mod app;
+mod commands;
+#[cfg(target_os = "android")]
+mod java;
+#[cfg(target_os = "android")]
+mod logcat;
+mod notify;
+#[cfg(not(target_os = "android"))]
+mod tray;
+mod update;
+
+use std::sync::Once;
+
+use tauri::Manager;
+
+use crate::app::App;
+
+fn start_logging() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "warn,p2call_lib=info,p2c_core=info,p2c_audio=info".into());
+        let log = tracing_subscriber::fmt().with_env_filter(filter);
+        #[cfg(not(target_os = "android"))]
+        log.with_writer(std::io::stderr).init();
+        // Время и цвет logcat добавит сам.
+        #[cfg(target_os = "android")]
+        log.with_writer(|| logcat::Line).without_time().with_ansi(false).init();
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+        // Второй экземпляр испортил бы хранилище, поэтому просто показываем первый.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| tray::reveal(app)))
+        .plugin(tauri_plugin_autostart::Builder::new().args([tray::AUTOSTART]).build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    start_logging();
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "android"))]
+    let builder = desktop_plugins(builder);
+
+    let running = builder
+        .plugin(tauri_plugin_opener::init())
+        .setup(|handle| {
+            let app = App::boot(handle.path().app_data_dir()?)?;
+            app.attach(handle.handle().clone());
+            #[cfg(not(target_os = "android"))]
+            {
+                let window = handle.handle();
+                if let Err(error) = tray::start(window, &app) {
+                    tracing::warn!("значок у часов: {error:#}");
+                }
+                let by_system = std::env::args().any(|arg| arg == tray::AUTOSTART);
+                let settings = app.core.settings();
+                if by_system && settings.start_hidden && settings.tray {
+                    tray::start_hidden(window);
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // На Android окно приходит и уходит, а приложение остаётся на связи.
+            if cfg!(target_os = "android") {
+                return;
+            }
+            match event {
+                #[cfg(not(target_os = "android"))]
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let Some(app) = App::get() else { return };
+                    if app.core.settings().tray && tray::has_host() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        app.seen(false);
+                    }
+                }
+                tauri::WindowEvent::Focused(focused) => {
+                    if let Some(app) = App::get() {
+                        app.seen(*focused);
+                    }
+                }
+                _ => {}
+            }
+            let _ = window;
+        })
+        .invoke_handler(tauri::generate_handler![commands::ask, commands::frame])
+        .build(tauri::generate_context!())
+        .expect("не удалось запустить P2Call");
+    #[cfg(target_os = "android")]
+    let mut reopened = 0;
+    running.run(move |_handle, event| match event {
+        // Окно закрыли, а связь и уведомления остаются; окно появится, когда его откроют.
+        #[cfg(target_os = "android")]
+        tauri::RunEvent::ExitRequested { api, code: None, .. } => {
+            api.prevent_exit();
+        }
+        #[cfg(target_os = "android")]
+        tauri::RunEvent::ActivityRequested { activity_id, .. } => {
+            reopened += 1;
+            reopen(_handle, activity_id, reopened);
+        }
+        tauri::RunEvent::Exit => {
+            // Кладём трубку сами, иначе собеседники ещё долго ждали бы нас.
+            let Some(app) = App::get() else { return };
+            tauri::async_runtime::block_on(async {
+                let bye = async {
+                    app.core.voice().hang_up().await;
+                    // Прощание уходит отдельной очередью: даём ей мгновение.
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                };
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), bye).await;
+            });
+        }
+        _ => {}
+    });
+}
+
+/// Показывает интерфейс в новом окне Android: прошлое закрыли, а программа продолжала работать.
+///
+/// Имя у каждого окна своё. Система бывает открывает новое раньше, чем закроет прошлое, а wry
+/// при закрытии снимает обработчики по имени: у тёзки пропала бы и сама страница.
+#[cfg(target_os = "android")]
+fn reopen(app: &tauri::AppHandle, activity: i32, number: u32) {
+    let mut window = app.config().app.windows[0].clone();
+    window.label = format!("{}-{number}", window.label);
+    let built = tauri::WebviewWindowBuilder::from_config(app, &window)
+        .and_then(|window| window.activity_id(activity).build());
+    if let Err(error) = built {
+        tracing::error!("новое окно: {error}");
+    }
+}

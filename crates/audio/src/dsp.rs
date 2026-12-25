@@ -7,12 +7,12 @@
 use std::time::Instant;
 
 use nnnoiseless::DenoiseState;
+use p2c_shared::{MicLevel, NoiseSuppression, VoiceProcessing};
 use sonora::config::{
     AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, NoiseSuppression as ApmNoise,
     NoiseSuppressionLevel,
 };
 use sonora::{AudioProcessing, Config, StreamConfig};
-use p2c_shared::{MicLevel, NoiseSuppression, VoiceProcessing};
 
 use crate::deep_filter::DeepFilter;
 use crate::speech::SpeechGate;

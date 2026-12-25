@@ -1,0 +1,50 @@
+[package]
+name = "p2call"
+description = "Лёгкие P2P-звонки, стримы и переписка со сквозным шифрованием"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "p2call_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+p2c-core.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# ksni рисует значок у часов в Linux сам, без библиотеки appindicator. Версия взята из общего
+# списка намеренно: иначе сборщик пакетов увидит здесь tray-icon и потребует appindicator.
+tauri = { workspace = true, features = ["tray-icon", "linux-ksni"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
+gtk = "0.19"
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[features]
+# Включается самим Tauri CLI для сборок с вшитым интерфейсом.
+custom-protocol = ["tauri/custom-protocol"]

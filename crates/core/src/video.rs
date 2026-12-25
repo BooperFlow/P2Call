@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use parking_lot::Mutex;
 use p2c_calls::{FrameSource, VideoFrame};
 use p2c_shared::{FRAME_HEADER, i420_len};
+use parking_lot::Mutex;
 
 #[derive(Default)]
 pub struct VideoHub {

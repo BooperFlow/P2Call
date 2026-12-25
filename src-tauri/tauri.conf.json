@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "P2Call",
+  "identifier": "app.p2call",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "P2Call",
+        "width": 1080,
+        "height": 720,
+        "minWidth": 340,
+        "minHeight": 460,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "img-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage", "nsis"],
+    "category": "SocialNetworking",
+    "shortDescription": "P2P-звонки и стримы со сквозным шифрованием",
+    "licenseFile": "../LICENSE",
+    "linux": {
+      "deb": { "depends": ["libasound2t64 | libasound2"] },
+      "rpm": { "depends": ["alsa-lib"] }
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser", "languages": ["Russian", "English"] }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": { "minSdkVersion": 26, "debugApplicationIdSuffix": ".debug" }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/BooperFlow/P2Call/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk1RTg3OTI5NjkyQ0I1MjMKUldRanRTeHBLWG5vbFQvd2dsdEtiOTJhZmZpc2xsbStVNVJHZExBNWJHV1pENTJtM29oYXNSQ1QK",
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

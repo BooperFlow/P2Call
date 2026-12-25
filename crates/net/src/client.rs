@@ -82,7 +82,11 @@ fn now() -> u64 {
 
 impl Client {
     /// `on_session` зовётся при каждой перемене входа: его надо сохранить.
-    pub fn new(server: Connection, session: Option<Session>, on_session: OnSession) -> Result<Arc<Self>> {
+    pub fn new(
+        server: Connection,
+        session: Option<Session>,
+        on_session: OnSession,
+    ) -> Result<Arc<Self>> {
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured((**TLS).clone())
             .https_only(server.url.starts_with("https://"))
@@ -234,7 +238,8 @@ async fn answer<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
     let body = response.bytes().await.map_err(reqwest::Error::without_url)?;
     if status.is_success() {
         // У функций без результата ответ пустой.
-        let body = if status == StatusCode::NO_CONTENT || body.is_empty() { &b"null"[..] } else { &body };
+        let body =
+            if status == StatusCode::NO_CONTENT || body.is_empty() { &b"null"[..] } else { &body };
         return serde_json::from_slice(body).context("непонятный ответ сервера");
     }
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();

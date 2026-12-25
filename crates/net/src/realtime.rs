@@ -28,10 +28,19 @@ pub type Presence = BTreeMap<String, Value>;
 #[derive(Debug)]
 pub enum News {
     /// Связь установлена, и канал готов: то, что пришло без нас, пора забрать.
-    Ready { topic: String },
+    Ready {
+        topic: String,
+    },
     Lost,
-    Event { topic: String, event: String, payload: Value },
-    Presence { topic: String, people: Presence },
+    Event {
+        topic: String,
+        event: String,
+        payload: Value,
+    },
+    Presence {
+        topic: String,
+        people: Presence,
+    },
 }
 
 enum Order {
@@ -337,7 +346,8 @@ impl Worker {
     }
 
     fn receive(&mut self, mut message: Value) -> Result<()> {
-        let Some(name) = message["topic"].as_str().and_then(|topic| topic.strip_prefix("realtime:"))
+        let Some(name) =
+            message["topic"].as_str().and_then(|topic| topic.strip_prefix("realtime:"))
         else {
             return Ok(());
         };

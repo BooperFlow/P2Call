@@ -1,0 +1,101 @@
+// Мелочи для построения страницы. Чужой текст попадает в неё только как текст, не как разметка.
+
+/** h("button.main", { onclick }, "Войти") */
+export function h(what, ...parts) {
+  const [tag, ...classes] = what.split(".");
+  const element = document.createElement(tag || "div");
+  element.classList.add(...classes);
+  add(element, parts);
+  return element;
+}
+
+function add(element, parts) {
+  for (const part of parts.flat(3)) {
+    if (part === null || part === undefined || part === false) continue;
+    if (part instanceof Node || typeof part !== "object") element.append(part);
+    else set(element, part);
+  }
+}
+
+function set(element, options) {
+  for (const [name, value] of Object.entries(options)) {
+    if (value === undefined || value === null) continue;
+    if (name === "class") element.classList.add(...String(value).split(" ").filter(Boolean));
+    else if (name === "data") Object.assign(element.dataset, value);
+    else if (name in element) element[name] = value;
+    else if (value !== false) element.setAttribute(name, value === true ? "" : value);
+  }
+}
+
+const PATHS = {
+  back: "M15 5l-7 7 7 7",
+  plus: "M12 5v14M5 12h14",
+  close: "M6 6l12 12M18 6L6 18",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  gear: "M12 9a3 3 0 100 6 3 3 0 000-6zM19 12a7 7 0 00-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 00-2.1-1.2L14 3h-4l-.5 2.7a7 7 0 00-2.1 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 000 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 002.1 1.2L10 21h4l.5-2.7a7 7 0 002.1-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z",
+  mic: "M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v3",
+  micOff: "M4 4l16 16M9 9v2a3 3 0 004.5 2.6M15 11V6a3 3 0 00-5.8-1M5 11a7 7 0 0010.5 6M19 11a7 7 0 01-.8 3.2M12 18v3",
+  ear: "M4 14v-2a8 8 0 0116 0v2M4 14h3v6H5a1 1 0 01-1-1zM20 14h-3v6h2a1 1 0 001-1z",
+  earOff: "M4 4l16 16M4 14v-2a8 8 0 012-5.3M10 4.3A8 8 0 0120 12v2M4 14h3v6H5a1 1 0 01-1-1zM17 14h3v3",
+  camera: "M4 7h10a1 1 0 011 1v8a1 1 0 01-1 1H4a1 1 0 01-1-1V8a1 1 0 011-1zM15 11l6-3v8l-6-3",
+  screen: "M4 5h16a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zM9 20h6M12 16v4",
+  phone: "M6 3h3l2 5-2.5 1.5a11 11 0 006 6L16 13l5 2v3a3 3 0 01-3 3A15 15 0 013 6a3 3 0 013-3z",
+  hangUp: "M3 14c0-3 4-5 9-5s9 2 9 5v2l-5 1v-3c-2.5-.8-5.5-.8-8 0v3l-5-1z",
+  voice: "M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11",
+  chat: "M5 5h14a1 1 0 011 1v10a1 1 0 01-1 1h-8l-5 4v-4H5a1 1 0 01-1-1V6a1 1 0 011-1z",
+  hash: "M9 4L7 20M17 4l-2 16M4 9h16M3 15h16",
+  shield: "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z",
+  shieldOk: "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4",
+  send: "M4 12l16-8-5 16-3-6z",
+  full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  people: "M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.5a3.5 3.5 0 010 6.3M18 14.5a6.5 6.5 0 013.5 5.5",
+};
+
+export function icon(name) {
+  const space = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(space, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("icon", `icon-${name}`);
+  const path = document.createElementNS(space, "path");
+  path.setAttribute("d", PATHS[name]);
+  svg.append(path);
+  return svg;
+}
+
+/** Кнопка-значок: подпись читают вслух и видят при наведении. */
+export function tool(name, label, onclick, extra = "") {
+  return h("button.tool", { type: "button", title: label, "aria-label": label, onclick, class: extra }, icon(name));
+}
+
+export function face(person, extra = "") {
+  const tint = [...person.id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7) % 6;
+  const letter = [...(person.name || "?")][0].toUpperCase();
+  return h("span.face", { class: `t${tint} ${extra}`, "aria-hidden": "true" }, letter);
+}
+
+/** Текст, в котором адреса сайтов стали ссылками. */
+export function linked(text, open) {
+  const parts = [];
+  let from = 0;
+  for (const found of text.matchAll(/https?:\/\/[^\s<>"']+/g)) {
+    const url = found[0].replace(/[.,;:!?)\]]+$/, "");
+    parts.push(text.slice(from, found.index));
+    parts.push(h("a", { href: url, onclick: (event) => { event.preventDefault(); open(url); } }, url));
+    from = found.index + url.length;
+  }
+  return [...parts, text.slice(from)];
+}
+
+export async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Не каждый WebView умеет Clipboard API.
+    const area = h("textarea", { value: text });
+    (document.querySelector("dialog[open]") ?? document.body).append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+}

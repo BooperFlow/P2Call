@@ -71,7 +71,9 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Letter {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// Звонил, но не дозвонился.
     Missed,
 }
@@ -209,11 +211,17 @@ pub struct CallPerson {
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
 pub enum Event {
     State(Box<State>),
-    Message { chat: String, message: Message },
+    Message {
+        chat: String,
+        message: Message,
+    },
     /// Устройства тех, кто сейчас говорит.
     Speaking(Vec<String>),
     Level(MicLevel),
-    Notice { error: bool, text: String },
+    Notice {
+        error: bool,
+        text: String,
+    },
     DevicesChanged,
     Update(UpdateState),
     /// Стоит показать уведомление.

@@ -104,7 +104,11 @@ impl Room {
             deafened: self.deafened,
             camera: self.camera.is_some(),
             stream: self.stream.is_some(),
-            viewers: self.links.values().filter(|link| link.kind == Kind::Show && link.up()).count(),
+            viewers: self
+                .links
+                .values()
+                .filter(|link| link.kind == Kind::Show && link.up())
+                .count(),
             people,
         })
     }

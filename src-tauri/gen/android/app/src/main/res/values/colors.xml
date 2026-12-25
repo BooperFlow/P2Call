@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Те же цвета, что в ui/style.css. -->
+    <color name="background">#F8F7F1</color>
+    <color name="accent">#0B7F5A</color>
+</resources>

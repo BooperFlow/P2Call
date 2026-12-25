@@ -95,16 +95,27 @@ enum Order {
     Call(String),
     Accept,
     Decline,
-    Join { server: String, channel: String },
+    Join {
+        server: String,
+        channel: String,
+    },
     Leave,
     Mute(bool),
     Deafen(bool),
     Camera(Option<String>),
     Stream(Option<StreamRequest>),
-    Watch { device: String, on: bool },
+    Watch {
+        device: String,
+        on: bool,
+    },
     /// Человек ответил на просьбу системы: захват начался или нет.
     Captured(Capture, Result<()>),
-    Signal { user: String, device: String, key: PublicKey, body: Value },
+    Signal {
+        user: String,
+        device: String,
+        key: PublicKey,
+        body: Value,
+    },
     Engine(EngineEvent),
     /// Кто-то вошёл, вышел или исчез с сервера.
     Places,
@@ -196,8 +207,18 @@ impl Voice {
         self.calls.set(calls.clone()).ok().context("движок уже создан")?;
 
         tokio::spawn(send_sound(Arc::downgrade(self), calls.clone(), inbox.sound));
-        tokio::spawn(send_frames(Arc::downgrade(self), calls.clone(), camera_frames, Capture::Camera));
-        tokio::spawn(send_frames(Arc::downgrade(self), calls.clone(), screen_frames, Capture::Screen));
+        tokio::spawn(send_frames(
+            Arc::downgrade(self),
+            calls.clone(),
+            camera_frames,
+            Capture::Camera,
+        ));
+        tokio::spawn(send_frames(
+            Arc::downgrade(self),
+            calls.clone(),
+            screen_frames,
+            Capture::Screen,
+        ));
         tokio::spawn(room::run(Arc::downgrade(self), calls, inbox.orders));
         tokio::spawn(view::watch_levels(Arc::downgrade(self)));
 
@@ -355,7 +376,11 @@ impl Voice {
                 let login = text("username").zip(text("password"));
                 let tcp = entry["tcp"].as_bool().unwrap_or(false);
                 let found = resolve(vec![host]).await.into_iter();
-                servers.extend(found.map(|server| IceServer { login: login.clone(), tcp, ..server }));
+                servers.extend(found.map(|server| IceServer {
+                    login: login.clone(),
+                    tcp,
+                    ..server
+                }));
             }
             if let Some(voice) = voice.upgrade()
                 && !servers.is_empty()
@@ -378,7 +403,8 @@ async fn resolve(hosts: Vec<String>) -> Vec<IceServer> {
             }
         };
         let address = |v4: bool| {
-            let mut fitting = found.iter().map(|address| address.ip()).filter(|ip| ip.is_ipv4() == v4);
+            let mut fitting =
+                found.iter().map(|address| address.ip()).filter(|ip| ip.is_ipv4() == v4);
             fitting.next().map(|ip: IpAddr| ip.to_string()).unwrap_or_default()
         };
         Some(IceServer {

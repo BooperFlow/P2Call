@@ -1,0 +1,220 @@
+package app.p2call
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.concurrent.thread
+
+/**
+ * Уведомления о сообщениях и звонках. Что и когда показать, решает Rust (`src-tauri/src/notify`);
+ * имена и сигнатуры методов здесь и там должны совпадать.
+ */
+object Notifier {
+    private const val TAG = "P2Call.Notifier"
+    private const val MESSAGES = "messages"
+    private const val RINGS = "rings"
+    private const val NOTIFICATION = 3
+
+    private const val EXTRA_KEY = "key"
+    private const val EXTRA_ACCEPT = "accept"
+    private const val CHOICE_OPEN = 0
+    private const val CHOICE_ACCEPT = 1
+    private const val CHOICE_DECLINE = 2
+
+    private lateinit var app: Context
+
+    /**
+     * Окно может открыть любое приложение, а «Ответить» включает микрофон. Поэтому такое
+     * намерение принимается только со словом, которое знает лишь этот запуск.
+     */
+    private val secret = UUID.randomUUID().toString()
+
+    /** Первым делом поднимает связь, и всё остальное ждёт её в этой очереди. */
+    private val worker = Executors.newSingleThreadExecutor()
+
+    internal fun start(context: Context) {
+        app = context.applicationContext
+        val rings = NotificationChannel(
+            RINGS, app.getString(R.string.ring_channel), NotificationManager.IMPORTANCE_HIGH,
+        )
+        rings.setSound(
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build(),
+        )
+        rings.enableVibration(true)
+        rings.vibrationPattern = longArrayOf(0, 700, 700, 700, 700)
+        val messages = NotificationChannel(
+            MESSAGES, app.getString(R.string.messages_channel), NotificationManager.IMPORTANCE_HIGH,
+        )
+        manager().createNotificationChannels(listOf(rings, messages))
+        nativeInit()
+        // Эту же папку Tauri выдаёт как app_data_dir.
+        worker.execute { nativeBoot(app.dataDir.path) }
+        watchNetwork()
+    }
+
+    /** Сменилась сеть — старые соединения мертвы, и ждать, пока они сами это заметят, долго. */
+    private fun watchNetwork() {
+        val changes = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = worker.execute { nativeNetwork() }
+        }
+        runCatching {
+            app.getSystemService(ConnectivityManager::class.java)
+                .registerDefaultNetworkCallback(changes)
+        }.onFailure { warn("смена сети: $it") }
+    }
+
+    private fun manager() = app.getSystemService(NotificationManager::class.java)
+
+    // -------------------------------------------------------------- вызывает Rust
+
+    @JvmStatic
+    fun show(key: String, title: String, text: String, ring: Boolean) {
+        val notification = if (ring) ringing(key, title, text) else message(key, title, text)
+        manager().notify(key, NOTIFICATION, notification)
+    }
+
+    @JvmStatic
+    fun hide(key: String) = manager().cancel(key, NOTIFICATION)
+
+    @JvmStatic
+    fun stayConnected(stay: Boolean) {
+        LinkService.keep(app, stay)
+        if (!stay || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        // Спрашиваем один раз: отказ — тоже ответ, передумать можно в настройках телефона.
+        val memory = app.getSharedPreferences("notifier", Context.MODE_PRIVATE)
+        val name = Manifest.permission.POST_NOTIFICATIONS
+        if (Prompts.granted(app, name) || memory.getBoolean("asked", false)) return
+        if (MainActivity.current?.get() == null) return
+        memory.edit().putBoolean("asked", true).apply()
+        thread { Prompts.request(app, "notifications") }
+    }
+
+    @JvmStatic
+    fun backgroundAllowed(): Boolean = app.getSystemService(PowerManager::class.java)
+        .isIgnoringBatteryOptimizations(app.packageName)
+
+    @JvmStatic
+    fun allowBackground(): Boolean {
+        if (!backgroundAllowed()) {
+            Prompts.openSettings(app, Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        }
+        return backgroundAllowed()
+    }
+
+    // -------------------------------------------------------------- вызывает приложение
+
+    internal fun visible(visible: Boolean) = worker.execute { nativeVisible(visible) }
+
+    /** Открыли приложение нажатием на уведомление. */
+    internal fun open(intent: Intent?) {
+        val key = intent?.getStringExtra(EXTRA_KEY) ?: return
+        val accept = intent.getStringExtra(EXTRA_ACCEPT) == secret
+        // Повторный запуск с тем же намерением не должен снова прыгать в этот чат.
+        intent.removeExtra(EXTRA_KEY)
+        worker.execute { nativeChosen(key, if (accept) CHOICE_ACCEPT else CHOICE_OPEN) }
+    }
+
+    internal fun decline(intent: Intent, done: () -> Unit) {
+        val key = intent.getStringExtra(EXTRA_KEY) ?: return done()
+        worker.execute {
+            nativeChosen(key, CHOICE_DECLINE)
+            done()
+        }
+    }
+
+    // -------------------------------------------------------------- вид уведомления
+
+    private fun message(key: String, title: String, text: String): Notification =
+        NotificationCompat.Builder(app, MESSAGES)
+            .setSmallIcon(R.drawable.ic_message)
+            .setColor(app.getColor(R.color.accent))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent(key, false))
+            .build()
+
+    private fun ringing(key: String, title: String, text: String): Notification {
+        val caller = Person.Builder().setName(title).setImportant(true).build()
+        val open = openIntent(key, false)
+        val decline = PendingIntent.getBroadcast(
+            app, key.hashCode(),
+            Intent(app, NotifyReceiver::class.java).putExtra(EXTRA_KEY, key),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val style = NotificationCompat.CallStyle
+            .forIncomingCall(caller, decline, openIntent(key, true))
+        return NotificationCompat.Builder(app, RINGS)
+            .setSmallIcon(R.drawable.ic_voice)
+            .setColor(app.getColor(R.color.accent))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setContentText(text)
+            .setStyle(style)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .setFullScreenIntent(open, true)
+            .build()
+            // Мелодия повторяется, пока на звонок не ответят.
+            .apply { flags = flags or Notification.FLAG_INSISTENT }
+    }
+
+    /** Действие у каждого намерения своё: иначе система сочтёт их одинаковыми. */
+    private fun openIntent(key: String, accept: Boolean): PendingIntent {
+        val intent = Intent(app, MainActivity::class.java)
+            .setAction("app.p2call.${if (accept) "ACCEPT" else "OPEN"}:$key")
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_KEY, key)
+        if (accept) intent.putExtra(EXTRA_ACCEPT, secret)
+        return PendingIntent.getActivity(
+            app, key.hashCode(), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    internal fun warn(text: String) = Log.w(TAG, text)
+
+    @JvmStatic
+    private external fun nativeInit()
+
+    @JvmStatic
+    private external fun nativeBoot(data: String)
+
+    @JvmStatic
+    private external fun nativeVisible(visible: Boolean)
+
+    @JvmStatic
+    private external fun nativeNetwork()
+
+    @JvmStatic
+    private external fun nativeChosen(key: String, choice: Int)
+}
+
+/** Кнопка «Отклонить». Работает, даже если окно закрыто. */
+class NotifyReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val pending = goAsync()
+        Notifier.decline(intent) { pending.finish() }
+    }
+}

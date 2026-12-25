@@ -16,7 +16,9 @@ const SCHEMA: u32 = 1;
 fn check_login(login: &str) -> Result<String> {
     let login = login.trim().to_lowercase();
     let good = (3..=24).contains(&login.len())
-        && login.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.".contains(&b));
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.".contains(&b));
     if !good {
         bail!("Логин — от 3 до 24 знаков: латинские буквы, цифры, точка и подчёркивание");
     }
@@ -63,7 +65,11 @@ impl Core {
         let probe = Client::new(connection.clone(), None, Box::new(|_| {}))?;
         let version = probe.version().await?;
         if version != SCHEMA {
-            let newer = if version > SCHEMA { "приложение" } else { "базу на сервере" };
+            let newer = if version > SCHEMA {
+                "приложение"
+            } else {
+                "базу на сервере"
+            };
             bail!("Версии не совпадают: обновите {newer}");
         }
         self.vault()?.store.change(|saved| {

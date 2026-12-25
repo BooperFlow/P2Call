@@ -392,7 +392,12 @@ impl Room {
         let (_, core, online) = self.context()?;
         let from = if mine { online.user.clone() } else { user.to_owned() };
         let body = Body::Call { mine, seconds };
-        core.record(&online, &dm(user), Message { id: Uuid::new_v4(), from, at: now(), body }, false)?;
+        core.record(
+            &online,
+            &dm(user),
+            Message { id: Uuid::new_v4(), from, at: now(), body },
+            false,
+        )?;
         Ok(())
     }
 
@@ -444,7 +449,8 @@ impl Room {
         self.next += 1;
         let device = device.to_owned();
         let since = Instant::now();
-        self.links.insert(id, Link { name, device, kind, stage, since, muted: false, video: false });
+        self.links
+            .insert(id, Link { name, device, kind, stage, since, muted: false, video: false });
         id
     }
 
@@ -956,7 +962,8 @@ impl Room {
             return Ok(());
         };
         if let Err(error) = result {
-            let what = if capture == Capture::Camera { "Камера" } else { "Показ экрана" };
+            let what =
+                if capture == Capture::Camera { "Камера" } else { "Показ экрана" };
             self.notice(true, &format!("{what}: {error:#}"));
             return Ok(());
         }
@@ -1131,7 +1138,9 @@ impl Room {
             let linked: HashSet<&String> = self
                 .links
                 .values()
-                .filter(|link| link.kind == Kind::Voice && !matches!(link.stage, Stage::Offered { .. }))
+                .filter(|link| {
+                    link.kind == Kind::Voice && !matches!(link.stage, Stage::Offered { .. })
+                })
                 .map(|link| &link.device)
                 .collect();
             let leaving = talk.peers.keys().filter(|device| {

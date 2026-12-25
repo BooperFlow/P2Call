@@ -1,0 +1,178 @@
+//! Приложение вокруг ядра: события в окно, уведомления и значок.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
+
+use anyhow::{Context, Result};
+use p2c_core::{Core, Event, Guard, Options, State};
+use parking_lot::Mutex;
+use tauri::{AppHandle, Emitter};
+
+use crate::notify::{self, Note};
+use crate::update::{self, Updates};
+
+/// Ключ уведомления о звонке: он бывает один.
+const RING: &str = "ring";
+
+pub struct App {
+    pub core: Arc<Core>,
+    pub updates: Updates,
+    handle: Mutex<Option<AppHandle>>,
+    visible: AtomicBool,
+    /// Разговор, который попросили открыть, пока окна ещё не было.
+    requested: Mutex<Option<String>>,
+    #[cfg(target_os = "android")]
+    staying: Mutex<Option<bool>>,
+}
+
+static APP: OnceLock<Arc<App>> = OnceLock::new();
+
+/// Что человек выбрал в уведомлении.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Open,
+    Accept,
+    Decline,
+}
+
+impl App {
+    pub fn get() -> Option<&'static Arc<Self>> {
+        APP.get()
+    }
+
+    /// Поднимает всё, кроме окна. На Android это делает само приложение ещё до окна, поэтому
+    /// второй вызов возвращает уже готовое.
+    pub fn boot(dir: PathBuf) -> Result<Arc<Self>> {
+        static BOOT: Mutex<()> = Mutex::new(());
+        let _guard = BOOT.lock();
+        if let Some(app) = APP.get() {
+            return Ok(app.clone());
+        }
+        crate::start_logging();
+        let core = tauri::async_runtime::block_on(async {
+            let emit = Box::new(|event| {
+                if let Some(app) = App::get() {
+                    app.on_event(event);
+                }
+            });
+            Core::new(Options { dir, guard: Guard::System }, emit)
+        })?;
+        let app = Arc::new(Self {
+            core,
+            updates: Updates::default(),
+            handle: Mutex::default(),
+            visible: AtomicBool::new(false),
+            requested: Mutex::default(),
+            #[cfg(target_os = "android")]
+            staying: Mutex::default(),
+        });
+        let _ = APP.set(app.clone());
+        notify::start();
+        update::watch();
+        app.on_event(Event::State(Box::new(app.core.state())));
+        Ok(app)
+    }
+
+    pub fn attach(&self, handle: AppHandle) {
+        *self.handle.lock() = Some(handle);
+    }
+
+    pub fn handle(&self) -> Result<AppHandle> {
+        self.handle.lock().clone().context("окна ещё нет")
+    }
+
+    pub fn emit(&self, event: &Event) {
+        if let Ok(handle) = self.handle() {
+            let _ = handle.emit("event", event);
+        }
+    }
+
+    fn on_event(&self, event: Event) {
+        self.emit(&event);
+        match event {
+            Event::State(state) => self.on_state(&state),
+            Event::Alert(alert) => {
+                if self.core.settings().notify {
+                    let note =
+                        Note { key: alert.chat, title: alert.title, text: alert.text, ring: false };
+                    spawn("уведомление", async move { notify::show(note).await });
+                }
+            }
+            Event::Ringing(Some(person)) => {
+                let text = "Входящий звонок".to_owned();
+                let note = Note { key: RING.into(), title: person.name, text, ring: true };
+                spawn("звонок", async move { notify::show(note).await });
+            }
+            Event::Ringing(None) => spawn("звонок", notify::hide(RING.into())),
+            _ => {}
+        }
+    }
+
+    fn on_state(&self, state: &State) {
+        let chats = state.chats.iter().map(|chat| (format!("dm:{}", chat.person.id), chat.unread));
+        let channels = state.servers.iter().flat_map(|server| &server.channels);
+        let channels = channels.map(|view| (format!("ch:{}", view.channel.id), view.unread));
+        let all: Vec<(String, u32)> = chats.chain(channels).collect();
+        let _unread: u32 = all.iter().map(|(_, unread)| unread).sum();
+        let read = all.into_iter().filter(|(_, unread)| *unread == 0).map(|(chat, _)| chat);
+        spawn("уведомления", notify::keep(read.collect()));
+        #[cfg(not(target_os = "android"))]
+        if let Ok(handle) = self.handle() {
+            crate::tray::set_unread(&handle, _unread);
+        }
+        #[cfg(target_os = "android")]
+        {
+            let stay = state.stage == p2c_core::Stage::Main && self.core.settings().background;
+            // Состояние меняется часто, а служба — нет.
+            if self.staying.lock().replace(stay) != Some(stay) {
+                spawn("связь в фоне", notify::stay_connected(stay));
+            }
+        }
+    }
+
+    /// Окно на экране или нет: от этого зависит, считать ли сообщения прочитанными.
+    pub fn seen(&self, visible: bool) {
+        self.visible.store(visible, Relaxed);
+        if !visible {
+            let _ = self.core.view(None);
+        }
+        if let Ok(handle) = self.handle() {
+            let _ = handle.emit("visible", visible);
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(Relaxed)
+    }
+
+    /// Нажали на уведомление или кнопку в нём.
+    pub fn chosen(&self, key: String, choice: Choice) {
+        let core = self.core.clone();
+        match choice {
+            Choice::Accept => {
+                spawn("ответ на звонок", async move { core.voice().accept().await })
+            }
+            Choice::Decline => spawn("отказ", async move { core.voice().decline().await }),
+            Choice::Open if key != RING => {
+                *self.requested.lock() = Some(key.clone());
+                if let Ok(handle) = self.handle() {
+                    let _ = handle.emit("open", key);
+                }
+            }
+            Choice::Open => {}
+        }
+    }
+
+    pub fn take_requested(&self) -> Option<String> {
+        self.requested.lock().take()
+    }
+}
+
+fn spawn(what: &'static str, work: impl Future<Output = Result<()>> + Send + 'static) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = work.await {
+            tracing::warn!("{what}: {error:#}");
+        }
+    });
+}

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">P2Call</string>
+    <string name="main_activity_title">P2Call</string>
+    <string name="call_channel">Идущий разговор</string>
+    <string name="call_channel_about">Показывается, пока вы разговариваете</string>
+    <string name="ring_channel">Входящие звонки</string>
+    <string name="messages_channel">Сообщения</string>
+    <string name="link_channel">Связь в фоне</string>
+    <string name="link_channel_about">Нужна, чтобы звонки и сообщения приходили, когда приложение закрыто</string>
+    <string name="link_title">P2Call на связи</string>
+    <string name="link_text">Звонки и сообщения придут, даже если приложение закрыто</string>
+    <string name="mute">Выключить микрофон</string>
+    <string name="unmute">Включить микрофон</string>
+    <string name="calling">Звоним…</string>
+    <string name="microphone_off">Микрофон выключен</string>
+    <string name="sharing_screen">Идёт показ экрана</string>
+    <string name="phone_speaker">Динамик телефона</string>
+    <string name="phone_earpiece">Разговорный динамик (у уха)</string>
+    <string name="phone_microphone">Микрофон телефона</string>
+    <string name="wired_headset">Проводная гарнитура</string>
+    <string name="wired_headphones">Проводные наушники</string>
+    <string name="usb_device">USB: %s</string>
+    <string name="hdmi">HDMI</string>
+    <string name="music_quality">%s: чистый звук, микрофон телефона</string>
+    <string name="app_audio">Звук приложений</string>
+    <string name="phone_screen">Экран телефона</string>
+    <string name="front_camera">Передняя камера</string>
+    <string name="back_camera">Основная камера</string>
+    <string name="other_camera">Камера %s</string>
+</resources>

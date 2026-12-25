@@ -51,7 +51,8 @@ fn sides(delay: Duration) -> ([Side; 2], Arc<AtomicUsize>) {
 async fn wait<T>(side: &mut Side, mut check: impl FnMut(EngineEvent) -> Option<T>) -> T {
     let search = async {
         loop {
-            if let Some(found) = check(side.events.recv().await.expect("движок остановлен")) {
+            if let Some(found) = check(side.events.recv().await.expect("движок остановлен"))
+            {
                 return found;
             }
         }
@@ -173,7 +174,10 @@ async fn voice_and_stream_run_side_by_side() {
     hears(&mut b, VOICE).await;
 
     // Камера включается посреди разговора и выключается обратно.
-    b.engine.set_tracks(VOICE, Tracks { stereo: false, video: Some(Video::Frames(SIZE)) }).await.unwrap();
+    b.engine
+        .set_tracks(VOICE, Tracks { stereo: false, video: Some(Video::Frames(SIZE)) })
+        .await
+        .unwrap();
     let camera = show(b.engine.clone(), VOICE);
     sees(&mut a, VOICE).await;
     camera.abort();
@@ -231,10 +235,8 @@ async fn screen_is_captured_by_the_link_itself() {
     connect(&mut a, &mut b, STREAM, [5, 5], [stream, Tracks::default()]).await;
     sees(&mut b, STREAM).await;
     // Файл кончился через положенные десять секунд: значит, захват работал и без напарника.
-    wait(&mut a, |event| {
-        matches!(event, EngineEvent::CaptureEnded(Capture::Screen)).then_some(())
-    })
-    .await;
+    wait(&mut a, |event| matches!(event, EngineEvent::CaptureEnded(Capture::Screen)).then_some(()))
+        .await;
     let lasted = started.elapsed().as_secs_f32();
     assert!((9.0..13.0).contains(&lasted), "захват длился {lasted} с");
     a.engine.stop_capture(Capture::Screen).await;

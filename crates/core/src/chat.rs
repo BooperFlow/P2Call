@@ -34,7 +34,7 @@ impl Core {
         }
         let id = chat.strip_prefix("ch:").context("неизвестный разговор")?;
         let server = self.account(online, |account| {
-let mut servers = account.servers.iter();
+            let mut servers = account.servers.iter();
             let known = servers.find(|s| s.channels.iter().any(|c| c.id == id));
             known.map(|server| server.id.clone())
         });
@@ -52,8 +52,7 @@ let mut servers = account.servers.iter();
             users.iter().filter(|user| force || !fresh(user)).collect()
         };
         for part in stale.chunks(200) {
-            let cards: Vec<Card> =
-                online.client.call("people", json!({ "p_users": part })).await?;
+            let cards: Vec<Card> = online.client.call("people", json!({ "p_users": part })).await?;
             let mut changed = Vec::new();
             self.change_account(online, |account| {
                 for card in cards {
@@ -184,7 +183,11 @@ let mut servers = account.servers.iter();
     }
 
     /// Ключи, которым можно писать и звонить. После сверки новому устройству молча не доверяем.
-    pub(crate) fn trusted(&self, online: &Online, user: &str) -> Result<BTreeMap<String, PublicKey>> {
+    pub(crate) fn trusted(
+        &self,
+        online: &Online,
+        user: &str,
+    ) -> Result<BTreeMap<String, PublicKey>> {
         let person = self.person(online, user).unwrap_or_default();
         if person.trust == Trust::Changed {
             bail!(
@@ -262,7 +265,12 @@ let mut servers = account.servers.iter();
         let id = Uuid::new_v4();
         self.mail(&online, chat, id, &Letter::Text { text: text.to_owned() }).await?;
         let body = Body::Text { text: text.to_owned() };
-        self.record(&online, chat, Message { id, from: online.user.clone(), at: now(), body }, false)?;
+        self.record(
+            &online,
+            chat,
+            Message { id, from: online.user.clone(), at: now(), body },
+            false,
+        )?;
         Ok(())
     }
 
@@ -381,9 +389,10 @@ let mut servers = account.servers.iter();
             Some(id) => {
                 let known = || {
                     self.account(online, |account| {
-                        let server = account.servers.iter().find(|server| {
-                            server.channels.iter().any(|channel| channel.id == *id)
-                        });
+                        let server = account
+                            .servers
+                            .iter()
+                            .find(|server| server.channels.iter().any(|channel| channel.id == *id));
                         server.is_some_and(|s| s.members.iter().any(|m| m.id == letter.from))
                     })
                 };
@@ -481,7 +490,9 @@ let mut servers = account.servers.iter();
                 let mut members = account.servers.iter().flat_map(|server| &server.members);
                 members.any(|member| member.id == user)
             };
-            person.is_some_and(|p| !p.blocked && p.trust != Trust::Changed && (p.contact || neighbour()))
+            person.is_some_and(|p| {
+                !p.blocked && p.trust != Trust::Changed && (p.contact || neighbour())
+            })
         })
     }
 

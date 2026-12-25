@@ -153,7 +153,12 @@ impl Identity {
     }
 
     /// Читает предложение: что в нём и чем на него ответить.
-    pub fn receive(&self, from: &PublicKey, context: Binding, offer: &str) -> Result<(Received, Vec<u8>)> {
+    pub fn receive(
+        &self,
+        from: &PublicKey,
+        context: Binding,
+        offer: &str,
+    ) -> Result<(Received, Vec<u8>)> {
         let mut state = self.call(from, context)?.build_responder()?;
         let note = read(&mut state, &decode(offer)?)?;
         Ok((Received(state), note))
@@ -248,7 +253,7 @@ pub fn safety_code(one: (&str, &[PublicKey]), two: (&str, &[PublicKey])) -> Stri
     let mut hash = Sha512::new();
     sides.iter().for_each(|side| hash.update(side));
     let digest = hash.finalize();
-    let groups = digest.as_slice().chunks_exact(5).take(12).map(|bytes| {
+    let groups = digest.as_slice().as_chunks::<5>().0.iter().take(12).map(|bytes| {
         let number = bytes.iter().fold(0u64, |sum, byte| sum << 8 | u64::from(*byte));
         format!("{:05}", number % 100_000)
     });

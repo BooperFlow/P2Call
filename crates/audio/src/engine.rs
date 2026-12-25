@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use parking_lot::Mutex;
 use p2c_shared::{AudioDevices, AudioSettings, MicLevel, VoiceProcessing};
+use parking_lot::Mutex;
 
 use crate::{FRAME, Mixer, VoiceChain, list_devices, to_i16};
 

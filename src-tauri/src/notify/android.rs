@@ -1,0 +1,108 @@
+//! Уведомления Android. Рисует их `Notifier.kt`, а связь в фоне держит `LinkService.kt`.
+
+use anyhow::Result;
+use jni::JNIEnv;
+use jni::objects::{JClass, JString};
+use jni::sys::{jboolean, jint};
+
+use super::Note;
+use crate::app::{App, Choice};
+use crate::java::Bridge;
+
+static JAVA: Bridge = Bridge::new("уведомления Android");
+
+pub fn start() {}
+
+pub async fn show(note: &Note) -> Result<()> {
+    let (key, title, text, ring) =
+        (note.key.clone(), note.title.clone(), note.text.clone(), note.ring);
+    JAVA.call(move |env, class| {
+        let (key, title, text) =
+            (env.new_string(key)?, env.new_string(title)?, env.new_string(text)?);
+        let args = [(&key).into(), (&title).into(), (&text).into(), ring.into()];
+        let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V";
+        env.call_static_method(class, "show", signature, &args)?.v()
+    })
+    .await
+}
+
+pub async fn hide(key: &str) -> Result<()> {
+    let key = key.to_owned();
+    JAVA.call(move |env, class| {
+        let key = env.new_string(key)?;
+        env.call_static_method(class, "hide", "(Ljava/lang/String;)V", &[(&key).into()])?.v()
+    })
+    .await
+}
+
+pub async fn stay_connected(stay: bool) -> Result<()> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "stayConnected", "(Z)V", &[stay.into()])?.v()
+    })
+    .await
+}
+
+pub async fn background_allowed() -> Result<bool> {
+    JAVA.call(|env, class| env.call_static_method(class, "backgroundAllowed", "()Z", &[])?.z())
+        .await
+}
+
+/// Открывает системный вопрос и ждёт ответа.
+pub async fn allow_background() -> Result<bool> {
+    JAVA.call(|env, class| env.call_static_method(class, "allowBackground", "()Z", &[])?.z()).await
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_p2call_Notifier_nativeInit(env: JNIEnv, class: JClass) {
+    JAVA.init(&env, class);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_p2call_Notifier_nativeBoot(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: JString,
+) {
+    let booted = env
+        .get_string(&data)
+        .map_err(Into::into)
+        .and_then(|data| App::boot(String::from(data).into()));
+    if let Err(error) = booted {
+        tracing::error!("запуск без окна: {error:#}");
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_p2call_Notifier_nativeVisible(
+    _env: JNIEnv,
+    _class: JClass,
+    visible: jboolean,
+) {
+    if let Some(app) = App::get() {
+        app.seen(visible != 0);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_p2call_Notifier_nativeNetwork(_env: JNIEnv, _class: JClass) {
+    if let Some(app) = App::get() {
+        app.core.network_changed();
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_p2call_Notifier_nativeChosen(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    choice: jint,
+) {
+    let Some(app) = App::get() else { return };
+    let Ok(key) = env.get_string(&key).map(String::from) else { return };
+    let choice = match choice {
+        1 => Choice::Accept,
+        2 => Choice::Decline,
+        _ => Choice::Open,
+    };
+    app.chosen(key, choice);
+}

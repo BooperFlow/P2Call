@@ -73,7 +73,8 @@ impl Core {
     /// Узнаёт ключи тех, кто сидит в голосовых каналах: с ними, возможно, предстоит говорить.
     pub(crate) async fn get_acquainted(&self, online: &Online, server: &str, here: &Here) {
         let unknown = self.account(online, |account| {
-            let known = |device: &String| account.people.values().any(|p| p.devices.contains_key(device));
+            let known =
+                |device: &String| account.people.values().any(|p| p.devices.contains_key(device));
             let stranger = here.keys().any(|device| !known(device));
             let members = account.servers.iter().find(|s| s.id == server).map(|s| &s.members);
             let members = members.into_iter().flatten().map(|member| member.id.clone());

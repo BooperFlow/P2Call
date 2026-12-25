@@ -163,9 +163,9 @@ impl Core {
     pub(crate) fn account<T>(&self, online: &Online, look: impl FnOnce(&Account) -> T) -> T {
         let empty = Account::default();
         match self.vault.get() {
-            Some(vault) => {
-                vault.store.read(|saved| look(saved.accounts.get(&online.account).unwrap_or(&empty)))
-            }
+            Some(vault) => vault
+                .store
+                .read(|saved| look(saved.accounts.get(&online.account).unwrap_or(&empty))),
             None => look(&empty),
         }
     }
@@ -175,9 +175,10 @@ impl Core {
         online: &Online,
         edit: impl FnOnce(&mut Account) -> T,
     ) -> Result<T> {
-        let result = self.vault()?.store.change(|saved| {
-            edit(saved.accounts.entry(online.account.clone()).or_default())
-        });
+        let result = self
+            .vault()?
+            .store
+            .change(|saved| edit(saved.accounts.entry(online.account.clone()).or_default()));
         self.touch();
         Ok(result)
     }
@@ -326,7 +327,8 @@ impl Core {
             return State { problem: self.problem.lock().clone(), ..State::default() };
         };
         let (server, guard) = (vault.store.read(|saved| saved.server.clone()), vault.store.guard);
-        let host = server.and_then(|code| Some(p2c_net::Connection::parse(&code).ok()?.host().to_owned()));
+        let host =
+            server.and_then(|code| Some(p2c_net::Connection::parse(&code).ok()?.host().to_owned()));
         let base = State { guard: Some(guard), host, ..State::default() };
         let Some(online) = self.session.read().clone() else {
             let stage = if base.host.is_some() { Stage::Login } else { Stage::Connect };
@@ -354,9 +356,10 @@ impl Core {
                 })
                 .collect();
             chats.sort_by_key(|chat| (std::cmp::Reverse(chat.last), chat.person.name.clone()));
-            let servers = account.servers.iter().map(|server| {
-                self.server_view(&online, account, server, here.get(&server.id))
-            });
+            let servers = account
+                .servers
+                .iter()
+                .map(|server| self.server_view(&online, account, server, here.get(&server.id)));
             (account.me.clone().unwrap_or_default(), chats, servers.collect())
         });
         let (call, incoming) = self.voice.view();

@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow};
 use jni::objects::{GlobalRef, JByteBuffer, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong};
 use jni::{JNIEnv, JavaVM};
-use parking_lot::Mutex;
 use p2c_shared::AudioDevices;
+use parking_lot::Mutex;
 
 struct Java {
     vm: JavaVM,

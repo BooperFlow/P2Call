@@ -26,9 +26,14 @@ pub struct Message {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// Звонок: `seconds` пусто, если на него не ответили.
-    Call { mine: bool, seconds: Option<u32> },
+    Call {
+        mine: bool,
+        seconds: Option<u32>,
+    },
     /// У собеседника появилось новое устройство.
     NewDevice,
     /// Письмо пришло, но не расшифровалось.
@@ -122,8 +127,8 @@ impl History {
         let end = before.unwrap_or(usize::MAX).min(index.starts.len());
         let start = end.saturating_sub(count);
         let mut messages = Vec::with_capacity(end - start);
-        for number in start..end {
-            let Some(rest) = data.get(index.starts[number]..) else { break };
+        for (number, from) in index.starts[..end].iter().enumerate().skip(start) {
+            let Some(rest) = data.get(*from..) else { break };
             let Some((id, length)) = record(rest) else { break };
             let sealed = &rest[HEADER..HEADER + length];
             let text = sealer.open(&Self::label(file, number, id), sealed)?;

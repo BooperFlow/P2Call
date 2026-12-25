@@ -91,7 +91,9 @@ fn is(text: &'static str) -> impl Fn(&Body) -> bool {
 
 fn talking(state: &State) -> bool {
     state.call.as_ref().is_some_and(|call| {
-        call.phase == Phase::Connected && !call.people.is_empty() && call.people.iter().all(|p| p.linked)
+        call.phase == Phase::Connected
+            && !call.people.is_empty()
+            && call.people.iter().all(|p| p.linked)
     })
 }
 
@@ -191,7 +193,10 @@ async fn private_call_with_a_stream() {
     println!("соединились за {:?}", started.elapsed());
 
     b.core.voice().mute(true).await.unwrap();
-    a.until("микрофон выключен", |s| s.call.as_ref().is_some_and(|c| c.people[0].muted)).await;
+    a.until("микрофон выключен", |s| {
+        s.call.as_ref().is_some_and(|c| c.people[0].muted)
+    })
+    .await;
 
     // Вместо экрана — кадры из файла: настоящего экрана на сервере проверок нет.
     let file = a.dir.join("frames.yuv");
@@ -213,7 +218,10 @@ async fn private_call_with_a_stream() {
     }
     a.until("зритель", |s| s.call.as_ref().is_some_and(|c| c.viewers == 1)).await;
     a.core.voice().stream(None).await.unwrap();
-    b.until("конец стрима", |s| s.call.as_ref().is_some_and(|c| c.people[0].stream.is_none())).await;
+    b.until("конец стрима", |s| {
+        s.call.as_ref().is_some_and(|c| c.people[0].stream.is_none())
+    })
+    .await;
 
     a.core.voice().hang_up().await;
     b.until("конец разговора", |state| state.call.is_none()).await;
@@ -264,9 +272,8 @@ async fn server_with_text_and_voice_channels() {
     }
     let full = |state: &State| talking(state) && state.call.as_ref().unwrap().people.len() == 2;
     tokio::join!(a.until("трое", full), b.until("трое", full), c.until("трое", full));
-    let seen = |state: &State| {
-        state.servers[0].channels.iter().any(|channel| channel.people.len() == 3)
-    };
+    let seen =
+        |state: &State| state.servers[0].channels.iter().any(|channel| channel.people.len() == 3);
     a.until("трое в списке", seen).await;
 
     c.core.voice().hang_up().await;

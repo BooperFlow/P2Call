@@ -2,9 +2,9 @@
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait};
+use p2c_shared::{AudioDevice, AudioDevices};
 #[cfg(target_os = "linux")]
 use parking_lot::Mutex;
-use p2c_shared::{AudioDevice, AudioDevices};
 
 /// Лучший доступный звуковой сервер: на Linux — PulseAudio/PipeWire (понятные имена
 /// устройств и мониторы), иначе то, что cpal считает системным.

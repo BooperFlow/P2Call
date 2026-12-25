@@ -213,7 +213,8 @@ impl CallEngine {
         tracks: Tracks,
     ) -> Result<()> {
         let chat = i64::from(link);
-        let servers: Vec<_> = (1..).zip(servers).map(|(id, server)| rtc_server(id, server)).collect();
+        let servers: Vec<_> =
+            (1..).zip(servers).map(|(id, server)| rtc_server(id, server)).collect();
         Portable(self.calls.create_p2p_call(chat)).await?;
         let opened = async {
             Portable(self.calls.skip_exchange(chat, key, outgoing)).await?;
@@ -257,7 +258,8 @@ impl CallEngine {
             }),
             screen: None,
         };
-        Ok(Portable(self.calls.set_stream_sources(link.into(), StreamMode::Capture, &media)).await?)
+        Ok(Portable(self.calls.set_stream_sources(link.into(), StreamMode::Capture, &media))
+            .await?)
     }
 
     pub async fn set_muted(&self, link: LinkId, muted: bool) -> Result<()> {
@@ -280,7 +282,8 @@ impl CallEngine {
             keyframe: false,
         };
         let data = pcm_to_bytes(samples);
-        let send = self.calls.send_external_frame(link.into(), StreamDevice::Microphone, &data, &info);
+        let send =
+            self.calls.send_external_frame(link.into(), StreamDevice::Microphone, &data, &info);
         Ok(Portable(send).await?)
     }
 
@@ -298,7 +301,8 @@ impl CallEngine {
             codec: Codec::I420,
             keyframe: false,
         };
-        let send = self.calls.send_external_frame(link.into(), StreamDevice::Camera, &frame.data, &info);
+        let send =
+            self.calls.send_external_frame(link.into(), StreamDevice::Camera, &frame.data, &info);
         Ok(Portable(send).await?)
     }
 
@@ -328,7 +332,9 @@ impl CallEngine {
         let guard = VideoSize { width: 320, height: 180, fps: 5 };
         let video = match capture {
             Capture::Camera => captured_video(capture, input),
-            Capture::Screen => captured_video(capture, &VideoInput { size: guard, ..input.clone() }),
+            Capture::Screen => {
+                captured_video(capture, &VideoInput { size: guard, ..input.clone() })
+            }
         };
         let (camera, screen) = match capture {
             Capture::Camera => (Some(video), None),

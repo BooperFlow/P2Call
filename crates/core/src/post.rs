@@ -15,7 +15,10 @@ const BATCH: usize = 40;
 
 pub(crate) enum Post {
     /// Данные WebRTC-движка для одного соединения.
-    Signal { link: String, data: Vec<u8> },
+    Signal {
+        link: String,
+        data: Vec<u8>,
+    },
     Other(Value),
 }
 

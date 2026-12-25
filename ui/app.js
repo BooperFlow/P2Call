@@ -1,0 +1,727 @@
+// Интерфейс P2Call. Приложение присылает состояние целиком, а страница его рисует.
+
+import { copy, face, h, icon, linked, tool } from "./dom.js";
+import { confirmed, newChannel, newPerson, newServer, personCard, safety, serverCard, settings, startStream } from "./dialogs.js";
+import { playVideo } from "./video.js";
+
+const tauri = window.__TAURI__;
+const root = document.getElementById("app");
+
+export const app = {
+  state: null,
+  platform: "linux",
+  version: "",
+  visible: true,
+  update: { state: "none" },
+  /** Открытый разговор: «dm:…» или «ch:…». */
+  chat: null,
+  speaking: new Set(),
+};
+
+export const ask = (name, args) => tauri.core.invoke("ask", { ask: args ? { name, args } : { name } });
+
+/** Просьба, об ошибке которой достаточно сказать. */
+export async function please(name, args) {
+  try {
+    return { value: await ask(name, args) };
+  } catch (error) {
+    notice(String(error), true);
+    return null;
+  }
+}
+
+export function notice(text, error = false) {
+  const note = h("div.notice", { class: error ? "error" : "", onclick: () => note.remove() }, text);
+  const host = document.getElementById("notices");
+  while (host.children.length > 2) host.firstChild.remove();
+  host.append(note);
+  setTimeout(() => note.remove(), error ? 8000 : 4500);
+}
+
+export async function copied(text) {
+  await copy(text);
+  notice("Скопировано");
+}
+
+const narrow = matchMedia("(max-width: 720px)");
+
+// ------------------------------------------------------------------ вход
+
+/** Форма, которая сама показывает ошибку и не даёт нажать дважды. */
+function gate(title, about, fields, submit, onsubmit, ...rest) {
+  const problem = h("p.bad", { role: "alert", hidden: true });
+  const button = h("button.button.main", { type: "submit" }, submit);
+  const form = h("form.stack", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      problem.hidden = true;
+      try {
+        await onsubmit();
+      } catch (error) {
+        problem.textContent = String(error);
+        problem.hidden = false;
+      }
+      button.disabled = false;
+    },
+  }, brand(), h("h1", title), about && h("p.soft", about), fields, problem, button, rest);
+  return h("main.gate", form);
+}
+
+function brand() {
+  const space = "http://www.w3.org/2000/svg";
+  const make = (tag, values) => {
+    const element = document.createElementNS(space, tag);
+    Object.entries(values).forEach(([name, value]) => element.setAttribute(name, value));
+    return element;
+  };
+  const svg = make("svg", { viewBox: "0 0 1024 1024", class: "brand", "aria-hidden": "true" });
+  svg.append(
+    make("rect", { width: 1024, height: 1024, rx: 232, class: "plate" }),
+    make("path", { d: "M348 676 676 348", stroke: "#5fe0b0", "stroke-width": 64, "stroke-linecap": "round" }),
+    make("circle", { cx: 330, cy: 694, r: 118, fill: "#f4f1e8" }),
+    make("circle", { cx: 694, cy: 330, r: 118, fill: "#5fe0b0" }),
+    make("path", { d: "M250 440a240 240 0 0 1 190-190M774 584a240 240 0 0 1-190 190", fill: "none", stroke: "#f4f1e8", "stroke-width": 52, "stroke-linecap": "round" }),
+  );
+  return svg;
+}
+
+const field = (label, options) => h("label.field", label, h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: false, required: true, ...options }));
+
+function lockedScreen() {
+  return gate("Хранилище не открылось", app.state.problem, null, "Попробовать снова", () => ask("unlock"));
+}
+
+function connectScreen() {
+  const code = field("Код подключения", { placeholder: "p2call1.…" });
+  const url = field("Адрес проекта", { placeholder: "https://….supabase.co", required: false });
+  const key = field("Публичный ключ", { placeholder: "sb_publishable_…", required: false });
+  const own = h("details.stack", {
+    ontoggle: () => {
+      code.querySelector("input").required = !own.open;
+      [url, key].forEach((part) => (part.querySelector("input").required = own.open));
+    },
+  }, h("summary", "У меня свой проект Supabase"), url, key);
+  const value = (part) => part.querySelector("input").value;
+  return gate(
+    "Подключение к серверу",
+    "Вставьте код, который дал владелец сервера. Он хранится только на этом устройстве.",
+    [code, own],
+    "Подключиться",
+    () => (own.open ? ask("set_project", { url: value(url), key: value(key) }) : ask("set_server", { code: value(code) })),
+  );
+}
+
+function loginScreen(fresh = false) {
+  const login = field("Логин", { name: "username", maxLength: 24, autocomplete: "username" });
+  const password = field("Пароль", { type: "password", name: "password", autocomplete: fresh ? "new-password" : "current-password" });
+  const again = fresh && field("Пароль ещё раз", { type: "password", autocomplete: "new-password" });
+  const value = (part) => part.querySelector("input").value;
+  const swap = () => root.replaceChildren(loginScreen(!fresh));
+  return gate(
+    fresh ? "Новый аккаунт" : "Вход",
+    fresh ? "Почта и телефон не нужны. Забытый пароль восстановить нельзя, поэтому сохраните его." : null,
+    [login, password, again],
+    fresh ? "Создать аккаунт" : "Войти",
+    () => {
+      if (fresh && value(password) !== value(again)) throw "Пароли не совпадают";
+      return ask(fresh ? "sign_up" : "sign_in", { login: value(login), password: value(password) });
+    },
+    h("button.button", { type: "button", onclick: swap }, fresh ? "У меня уже есть аккаунт" : "Создать аккаунт"),
+    h("p.soft.small", `Сервер: ${app.state.host ?? "не выбран"}. `, h("button", { type: "button", class: "link", onclick: () => please("forget_server") }, h("u", "Сменить"))),
+  );
+}
+
+// ------------------------------------------------------------------ каркас
+
+let frame = null;
+let screen = "";
+
+function buildFrame() {
+  const parts = {
+    list: h("nav.list", { "aria-label": "Разговоры" }),
+    offline: h("div.offline", { hidden: true }, "Нет связи с сервером, подключаемся…"),
+    live: h("div.live-bar", { hidden: true }),
+    me: h("div.bar.row"),
+    head: h("header.head"),
+    caution: h("div.caution", { hidden: true }),
+    stage: h("section.stage", { hidden: true, "aria-label": "Разговор" }),
+    tiles: h("div.tiles"),
+    controls: h("div.controls"),
+    messages: h("div.messages", { role: "log", "aria-label": "Сообщения" }),
+    empty: h("div.empty"),
+  };
+  parts.stage.append(parts.tiles, parts.controls);
+  parts.input = h("textarea", {
+    rows: 1,
+    placeholder: "Сообщение",
+    "aria-label": "Сообщение",
+    maxLength: 4000,
+    oninput: fitInput,
+    onkeydown: (event) => {
+      // На телефоне Enter переводит строку: для отправки там есть кнопка.
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && app.platform !== "android") {
+        event.preventDefault();
+        send();
+      }
+    },
+  });
+  parts.talk = h("section.talk", { "aria-label": "Чат" }, parts.messages,
+    h("form.composer", { onsubmit: (event) => { event.preventDefault(); send(); } }, parts.input,
+      h("button.send", { type: "submit", "aria-label": "Отправить", title: "Отправить" }, icon("send"))));
+  parts.body = h("div.body", parts.stage, parts.talk);
+  parts.main = h("main.main", parts.head, parts.caution, parts.body, parts.empty);
+  parts.root = h("div.frame", h("aside.side", parts.offline, parts.list, parts.live, parts.me), parts.main);
+  parts.messages.addEventListener("scroll", () => {
+    if (parts.messages.scrollTop < 200) loadOlder();
+  }, { passive: true });
+  // Клавиатура телефона не должна закрывать последние сообщения.
+  let height = 0;
+  new ResizeObserver(() => {
+    const { scrollHeight, scrollTop, clientHeight } = parts.messages;
+    if (height && scrollHeight - scrollTop - height < 60) parts.messages.scrollTop = scrollHeight;
+    height = clientHeight;
+  }).observe(parts.messages);
+  return parts;
+}
+
+function render() {
+  const { state } = app;
+  if (state.stage !== "main") {
+    const now = `${state.stage}/${state.host}/${state.problem}`;
+    if (screen !== now) {
+      screen = now;
+      frame = null;
+      stopTiles();
+      ring(null);
+      app.chat = null;
+      document.querySelectorAll("dialog").forEach((dialog) => dialog.close());
+      root.replaceChildren({ locked: lockedScreen, connect: connectScreen, login: () => loginScreen() }[state.stage]());
+    }
+    return;
+  }
+  if (!frame) {
+    screen = "main";
+    frame = buildFrame();
+    root.replaceChildren(frame.root);
+    showChat();
+  }
+  if (app.chat && !place(app.chat)) openChat(null);
+  frame.offline.hidden = state.online;
+  renderList();
+  renderHead();
+  renderCall();
+  ring(state.incoming);
+}
+
+/** Что за разговор: человек или канал. */
+export function place(chat) {
+  const { state } = app;
+  if (chat?.startsWith("dm:")) {
+    const person = state.chats.find((known) => `dm:${known.id}` === chat);
+    return person && { person, title: person.name };
+  }
+  for (const server of state.servers) {
+    const channel = server.channels.find((known) => `ch:${known.id}` === chat);
+    if (channel) return { server, channel, title: channel.name };
+  }
+  return null;
+}
+
+function renderList() {
+  const { state } = app;
+  const top = frame.list.scrollTop;
+  const focus = frame.list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const count = (unread) => unread > 0 && h("span.count", { "aria-label": `Непрочитанных: ${unread}` }, unread > 99 ? "99+" : unread);
+  const item = (key, unread, onclick, ...parts) =>
+    h("button.item", { type: "button", data: { key }, class: `${app.chat === key ? "open" : ""} ${unread ? "fresh" : ""}`, onclick }, parts, count(unread));
+
+  const online = new Set(state.servers.flatMap((server) => server.here));
+  const people = h("section.group",
+    h("header", h("h2.grow", "Личные"), tool("plus", "Написать человеку", newPerson)),
+    state.chats.map((chat) => item(`dm:${chat.id}`, chat.unread, () => openChat(`dm:${chat.id}`),
+      face(chat, `small ${online.has(chat.id) ? "here" : ""}`), h("span.grow.cut", chat.name), chat.trust === "changed" && icon("shield"))),
+    !state.chats.length && h("p.hint", "Добавьте человека по логину, чтобы написать ему или позвонить."));
+
+  const servers = state.servers.map((server) => h("section.group",
+    h("header", h("h2.grow.cut", server.name),
+      server.mine && tool("plus", "Новый канал", () => newChannel(server)),
+      tool("people", "Участники и приглашение", () => serverCard(server.id))),
+    server.channels.map((channel) => {
+      const key = `ch:${channel.id}`;
+      if (channel.kind === "text") return item(key, channel.unread, () => openChat(key), icon("hash"), h("span.grow.cut", channel.name));
+      const row = item(key, channel.unread, () => { openChat(key); please("join", { server: server.id, channel: channel.id }); }, icon("voice"), h("span.grow.cut", channel.name));
+      if (channel.people.length) row.classList.add("busy");
+      return [row, channel.people.length > 0 && h("div.inside", channel.people.map((sitting) => {
+        const person = server.members.find((member) => member.id === sitting.user);
+        const speaker = sitting.user === state.me.id ? "me" : sitting.device;
+        return person && h("button.item", { type: "button", data: { speaker }, onclick: () => personCard(person, sitting.device) },
+          face(person, "small"), h("span.grow.cut", person.name), sitting.live && [icon("screen"), h("span.small", "стрим")]);
+      }))];
+    })));
+
+  frame.list.replaceChildren(people, ...servers,
+    h("section.group", h("button.item", { type: "button", data: { key: "server" }, onclick: newServer }, icon("plus"), "Создать сервер или войти")));
+  frame.list.scrollTop = top;
+  if (focus) frame.list.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+
+  frame.me.replaceChildren(...[face(state.me), h("div.grow", h("div.cut", state.me.name), h("div.soft.small.cut", `@${state.me.username}`)),
+    app.update.state === "ready" && h("button.button.main", { type: "button", onclick: () => please("install_update") }, "Обновить"),
+    tool("gear", "Настройки", () => settings())].filter(Boolean));
+  markSpeaking();
+}
+
+function renderHead() {
+  const here = place(app.chat);
+  frame.body.hidden = !here && !app.state.call;
+  frame.empty.hidden = !frame.body.hidden;
+  frame.root.classList.toggle("inside-chat", Boolean(here || app.stageOpen));
+  if (!here) {
+    frame.caution.hidden = true;
+    const { call } = app.state;
+    frame.head.hidden = !call;
+    frame.head.replaceChildren(tool("back", "К списку", goBack, "back"), h("h2.grow.cut", call?.title ?? ""));
+    if (!frame.empty.childElementCount) {
+      frame.empty.append(brand(), h("h1", "С кем поговорим?"), h("p", "Выберите человека или канал слева. Сообщения и звонки зашифрованы: прочитать и услышать их можете только вы и собеседники."));
+    }
+    return;
+  }
+  frame.head.hidden = false;
+  const { person, channel, server } = here;
+  const calling = sameCall(here);
+  frame.head.replaceChildren(
+    tool("back", "К списку", goBack, "back"),
+    person ? face(person, "small") : icon(channel.kind === "voice" ? "voice" : "hash"),
+    h("div.grow", h("h2.cut", here.title), h("div.soft.small.cut", person ? `@${person.username}` : server.name)),
+    ...(person ? [
+      tool(person.trust === "verified" ? "shieldOk" : "shield", "Проверить шифрование", () => safety(person)),
+      !calling && tool("phone", "Позвонить", () => please("call", { user: person.id })),
+      tool("more", "О человеке", () => personCard(person)),
+    ] : [
+      channel.kind === "voice" && !calling && h("button.button.main", { type: "button", onclick: () => please("join", { server: server.id, channel: channel.id }) }, "Войти"),
+      server.mine && tool("more", "Канал", () => channelCard(server, channel)),
+    ]).filter(Boolean),
+  );
+  const warn = person?.trust === "changed" || person?.blocked;
+  frame.caution.hidden = !warn;
+  if (warn) {
+    frame.caution.replaceChildren(icon("shield"), person.blocked
+      ? h("span.grow", "Вы заблокировали этого человека.")
+      : h("span.grow", "У собеседника новое устройство. Сообщения и звонки остановлены, пока вы не подтвердите ключ."),
+    h("button.button", { type: "button", onclick: () => (person.blocked ? please("set_blocked", { user: person.id, blocked: false }) : safety(person)) }, person.blocked ? "Разблокировать" : "Проверить"));
+  }
+}
+
+async function channelCard(server, channel) {
+  const text = "Вместе с каналом исчезнут недоставленные сообщения. Те, что уже получены, останутся на устройствах участников.";
+  if (await confirmed(`Удалить канал «${channel.name}»?`, text, "Удалить канал")) please("delete_channel", { channel: channel.id });
+}
+
+const sameCall = (here) => {
+  const { call } = app.state;
+  if (!call || !here) return false;
+  return here.person ? call.user?.id === here.person.id : call.channel === here.channel.id;
+};
+
+// ------------------------------------------------------------------ чат
+
+let page = { start: 0, busy: false };
+let lastShown = null;
+
+export function openChat(chat, user = true) {
+  if (app.chat === chat && chat) app.stageOpen = false;
+  const before = app.chat;
+  if (before && frame) drafts.set(before, frame.input.value);
+  app.chat = chat;
+  app.stageOpen = false;
+  // «Назад» на телефоне возвращает к списку.
+  if (user && chat && narrow.matches && !history.state?.chat) history.pushState({ chat: true }, "");
+  if (frame && before !== chat) showChat();
+  if (frame) render();
+}
+
+const drafts = new Map();
+
+function goBack() {
+  // Запись в истории есть, только если чат открыли на узком экране.
+  if (history.state?.chat) history.back();
+  else openChat(null, false);
+}
+
+window.addEventListener("popstate", () => openChat(null, false));
+
+export const callName = (call) => (call.user ? `dm:${call.user.id}` : `ch:${call.channel}`);
+
+async function showChat() {
+  const { chat } = app;
+  view();
+  frame.messages.replaceChildren();
+  frame.input.value = drafts.get(chat) ?? "";
+  fitInput();
+  lastShown = null;
+  page = { start: 0, busy: true };
+  if (!chat) return;
+  const got = await please("history", { chat, before: null });
+  if (!got || app.chat !== chat) return;
+  page = { start: got.value.start, busy: false };
+  frame.messages.replaceChildren(...drawMessages(got.value.messages));
+  lastShown = got.value.messages.at(-1) ?? null;
+  frame.messages.scrollTop = frame.messages.scrollHeight;
+  if (!narrow.matches) frame.input.focus();
+}
+
+async function loadOlder() {
+  if (page.busy || page.start === 0) return;
+  page.busy = true;
+  const { chat } = app;
+  const got = await please("history", { chat, before: page.start });
+  if (!got || app.chat !== chat) return;
+  const height = frame.messages.scrollHeight;
+  frame.messages.prepend(...drawMessages(got.value.messages));
+  frame.messages.scrollTop += frame.messages.scrollHeight - height;
+  page = { start: got.value.start, busy: false };
+}
+
+const view = () => ask("view", { chat: app.visible && !document.hidden ? app.chat : null }).catch(() => {});
+
+function onMessage({ chat, message }) {
+  if (chat !== app.chat || !frame || page.busy) {
+    if (chat === app.chat && frame) showChat();
+    return;
+  }
+  const list = frame.messages;
+  const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+  list.append(...drawMessages([message], lastShown));
+  lastShown = message;
+  if (near || message.from === app.state.me.id) list.scrollTop = list.scrollHeight;
+}
+
+const dayOf = (at) => new Date(at).toDateString();
+const clock = (at) => new Date(at).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
+
+export function who(id) {
+  const { state } = app;
+  if (id === state.me.id) return state.me;
+  const known = state.chats.find((chat) => chat.id === id) ?? state.servers.flatMap((server) => server.members).find((member) => member.id === id);
+  return known ?? { id, name: "Бывший участник", username: "" };
+}
+
+function drawMessages(messages, previous = null) {
+  const drawn = [];
+  for (const message of messages) {
+    const { from, at, body } = message;
+    const newDay = !previous || dayOf(previous.at) !== dayOf(at);
+    if (newDay) {
+      drawn.push(h("div.day", new Date(at).toLocaleDateString("ru", { day: "numeric", month: "long", year: new Date(at).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })));
+    }
+    const event = eventText(message);
+    if (event) {
+      drawn.push(h("div.event", `${event}, ${clock(at)}`));
+    } else {
+      const talk = previous && ["text", "unreadable"].includes(previous.body.kind);
+      const first = newDay || !talk || previous.from !== from || at - previous.at > 5 * 60 * 1000;
+      const person = who(from);
+      const odd = body.kind === "unreadable";
+      drawn.push(h("article.message", { class: first ? "first" : "", title: first ? "" : clock(at) },
+        first && [face(person), h("header", h("strong.cut", person.name), h("time", clock(at)))],
+        h("div.text", { class: odd ? "odd" : "" }, odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })))));
+    }
+    previous = message;
+  }
+  return drawn;
+}
+
+function eventText({ body }) {
+  if (body.kind === "new_device") return "У собеседника новое устройство. Чтобы убедиться, что это правда он, сверьте код безопасности";
+  if (body.kind !== "call") return null;
+  if (body.seconds === null) return body.mine ? "Звонок без ответа" : "Пропущенный звонок";
+  return `Разговор ${length(body.seconds)}`;
+}
+
+function length(seconds) {
+  const [hours, minutes, rest] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  const two = (number) => String(number).padStart(2, "0");
+  return hours ? `${hours}:${two(minutes)}:${two(rest)}` : `${minutes}:${two(rest)}`;
+}
+
+function fitInput() {
+  const { input } = frame;
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight + 2, 160)}px`;
+}
+
+let sending = Promise.resolve();
+
+function send() {
+  const { chat } = app;
+  const text = frame.input.value.trim();
+  if (!text || !chat) return;
+  frame.input.value = "";
+  fitInput();
+  // Сообщения уходят по одному, иначе короткое обогнало бы длинное.
+  sending = sending.then(async () => {
+    if ((await please("send", { chat, text })) || !frame) return;
+    // Не ушло — текст возвращается, чтобы его не пришлось набирать заново.
+    if (app.chat === chat) {
+      frame.input.value = [text, frame.input.value].filter(Boolean).join("\n");
+      fitInput();
+    } else drafts.set(chat, text);
+  });
+}
+
+// ------------------------------------------------------------------ разговор
+
+const tiles = new Map();
+let big = null;
+let hidden = false;
+
+function stopTiles() {
+  tiles.forEach((tile) => tile.stop());
+  tiles.clear();
+}
+
+function renderCall() {
+  const { call } = app.state;
+  const here = place(app.chat);
+  const mine = sameCall(here);
+  const show = Boolean(call && (mine || (!here && app.stageOpen) || (!here && !narrow.matches)));
+  frame.stage.hidden = !show;
+  frame.body.classList.toggle("calling", show);
+  frame.body.classList.toggle("no-chat", show && (!here || hidden));
+  frame.live.hidden = !call || show;
+  tone(call?.phase === "calling" && !app.state.incoming ? "calling" : app.state.incoming && app.platform === "linux" ? "ringing" : null);
+  if (!call) {
+    stopTiles();
+    [big, hidden, app.stageOpen] = [null, false, false];
+    frame.stage.classList.remove("full");
+    return;
+  }
+  const phase = { calling: "Звоним…", connecting: "Соединяем…", connected: "Идёт разговор" }[call.phase];
+  if (!show) {
+    stopTiles();
+    const back = () => {
+      if (place(callName(call))) return openChat(callName(call));
+      openChat(null, false);
+      app.stageOpen = true;
+      render();
+    };
+    frame.live.replaceChildren(h("button.grow", { type: "button", onclick: back }, h("strong", phase), h("span.small.cut", call.title)),
+      tool(call.muted ? "micOff" : "mic", call.muted ? "Включить микрофон" : "Выключить микрофон", () => please("mute", { on: !call.muted }), call.muted ? "off" : ""),
+      tool("hangUp", "Выйти", () => please("leave"), "off"));
+    return;
+  }
+  renderTiles(call);
+  const round = (name, label, onclick, extra) => h("button.round", { type: "button", title: label, "aria-label": label, class: extra, onclick }, icon(name));
+  const focus = frame.controls.contains(document.activeElement) ? [...frame.controls.children].indexOf(document.activeElement) : -1;
+  frame.controls.replaceChildren(
+    h("span.clock", { data: { since: call.since ?? "" } }, call.since ? length(Math.max(0, Math.floor((Date.now() - call.since) / 1000))) : phase),
+    round(call.muted ? "micOff" : "mic", call.muted ? "Включить микрофон" : "Выключить микрофон", () => please("mute", { on: !call.muted }), call.muted ? "off" : ""),
+    round(call.deafened ? "earOff" : "ear", call.deafened ? "Включить звук" : "Выключить звук", () => please("deafen", { on: !call.deafened }), call.deafened ? "off" : ""),
+    round("camera", call.camera ? "Выключить камеру" : "Включить камеру", () => toggleCamera(call), call.camera ? "on" : ""),
+    round("screen", call.stream ? "Остановить стрим" : "Показать экран", () => (call.stream ? please("stream", { request: null }) : startStream()), call.stream ? "on" : ""),
+    ...(here ? [round("chat", hidden ? "Показать чат" : "Скрыть чат", () => { hidden = !hidden; renderCall(); }, hidden ? "" : "on")] : []),
+    round("full", "Во всё окно", () => frame.stage.classList.toggle("full"), ""),
+    round("hangUp", "Выйти", () => please("leave"), "end"),
+  );
+  if (focus >= 0) frame.controls.children[focus]?.focus();
+  markSpeaking();
+}
+
+async function toggleCamera(call) {
+  if (call.camera) return please("camera", { device: null });
+  const [found, known] = await Promise.all([please("video_sources"), please("settings")]);
+  if (!found || !known) return;
+  const { cameras, problem } = found.value;
+  if (!cameras.length) return notice(problem ?? "Камера не найдена", true);
+  const camera = cameras.find((one) => one.id === known.value.camera) ?? cameras[0];
+  please("camera", { device: camera.id });
+}
+
+/** Что показать: люди, их камеры и стримы. Плитки с видео переживают перерисовку. */
+function renderTiles(call) {
+  const { me } = app.state;
+  const wanted = [];
+  const mutedMark = (muted) => muted && icon("micOff");
+  wanted.push({ id: "me", speaker: "me", video: call.camera ? "camera" : null, person: me, tag: [mutedMark(call.muted), "Вы"] });
+  if (call.stream) {
+    const viewers = call.viewers === 0 ? "Пока никто не смотрит" : `Зрителей: ${call.viewers}`;
+    wanted.push({ id: "my-screen", video: app.platform === "android" ? "screen" : null, note: ["Ваш экран показан", viewers], tag: ["Ваш стрим"] });
+  }
+  for (const one of call.people) {
+    const status = one.linked ? null : one.failed ? "Напрямую соединиться не выходит, пробуем ещё" : "Соединяем…";
+    wanted.push({ id: one.device, speaker: one.device, video: one.camera, person: one.person, tag: [mutedMark(one.muted), one.person.name], status, menu: () => personCard(one.person, one.device) });
+    if (one.live) {
+      const watch = () => please("watch", { device: one.device, on: true });
+      const note = one.watching ? ["Подключаем стрим…"] : [`${one.person.name} показывает экран`, h("button.button", { type: "button", onclick: (event) => { event.stopPropagation(); watch(); } }, "Смотреть")];
+      wanted.push({ id: `${one.device}/screen`, video: one.stream, note, tag: [`Стрим: ${one.person.name}`], stop: one.stream && (() => please("watch", { device: one.device, on: false })) });
+    }
+  }
+  if (call.phase === "calling") wanted.push({ id: "callee", person: call.user, tag: [call.user.name], status: "Звоним…" });
+
+  const ids = new Set(wanted.map((tile) => tile.id));
+  for (const [id, tile] of tiles) {
+    if (ids.has(id)) continue;
+    tile.stop();
+    tile.element.remove();
+    tiles.delete(id);
+  }
+  if (big && !ids.has(big)) big = null;
+  wanted.forEach((want, index) => {
+    let tile = tiles.get(want.id);
+    if (!tile) {
+      const element = h("div.tile", { tabIndex: 0, role: "group", onclick: () => { big = big === want.id ? null : want.id; renderCall(); }, onkeydown: (event) => { if (event.target === element && event.key === "Enter") element.click(); } });
+      if (want.speaker) element.dataset.speaker = want.speaker;
+      tile = { element, video: null, stop: () => {} };
+      tiles.set(want.id, tile);
+    }
+    const { element } = tile;
+    if (tile.video !== want.video || (want.video && !tile.canvas)) {
+      tile.stop();
+      tile.canvas?.remove();
+      tile.video = want.video;
+      tile.canvas = want.video ? h("canvas") : null;
+      if (tile.canvas) {
+        element.prepend(tile.canvas);
+        tile.stop = playVideo(tile.canvas, want.video);
+      } else tile.stop = () => {};
+    }
+    [...element.children].filter((child) => child !== tile.canvas).forEach((child) => child.remove());
+    if (!want.video) {
+      element.append(h("div.note", want.person && face(want.person), want.status && h("span", want.status), (want.note ?? []).map((part) => (part instanceof Node ? part : h("span", part)))));
+    }
+    const extra = want.menu ? tool("more", "О человеке", (event) => { event.stopPropagation(); want.menu(); }) : want.stop && tool("close", "Не смотреть", (event) => { event.stopPropagation(); want.stop(); });
+    element.append(h("div.tag", want.tag.map((part) => (typeof part === "string" ? h("span.cut", part) : part))));
+    if (extra) {
+      extra.classList.add("corner");
+      element.append(extra);
+    }
+    element.setAttribute("aria-label", want.tag.filter((part) => typeof part === "string").join(" "));
+    element.classList.toggle("big", big === want.id);
+    if (frame.tiles.children[index] !== element) frame.tiles.insertBefore(element, frame.tiles.children[index] ?? null);
+  });
+  frame.tiles.classList.toggle("focused", Boolean(big));
+}
+
+function markSpeaking() {
+  document.querySelectorAll("[data-speaker]").forEach((element) => element.classList.toggle("speaking", app.speaking.has(element.dataset.speaker)));
+}
+
+setInterval(() => {
+  const element = document.querySelector(".clock");
+  const since = Number(element?.dataset.since);
+  if (since) element.textContent = length(Math.max(0, Math.floor((Date.now() - since) / 1000)));
+}, 1000);
+
+// ------------------------------------------------------------------ звонок
+
+let ringing = null;
+
+function ring(person) {
+  if (ringing?.id === person?.id) return;
+  ringing?.dialog.close();
+  ringing = null;
+  if (!person) return;
+  const answer = (name) => async () => {
+    const chat = `dm:${person.id}`;
+    if ((await please(name)) && name === "accept") {
+      await please("open_chat", { user: person.id });
+      openChat(chat);
+    }
+  };
+  const dialog = h("dialog.ring", { "aria-label": "Входящий звонок", oncancel: (event) => event.preventDefault() },
+    h("div.inner", h("p.soft", "Входящий звонок"), face(person), h("h1", person.name), h("p.soft", `@${person.username}`),
+      h("div.actions", h("button.button.danger", { type: "button", onclick: answer("decline") }, icon("hangUp"), "Отклонить"),
+        h("button.button.main", { type: "button", onclick: answer("accept") }, icon("phone"), "Ответить"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  ringing = { id: person.id, dialog };
+}
+
+/** Гудки и звонок без звуковых файлов. На Windows и Android о звонке звенит само уведомление. */
+let toneNow = null;
+let toneTimer = 0;
+let sound = null;
+
+function tone(kind) {
+  if (toneNow === kind) return;
+  toneNow = kind;
+  clearInterval(toneTimer);
+  if (!kind) {
+    sound?.suspend();
+    return;
+  }
+  try {
+    sound ??= new AudioContext();
+    sound.resume();
+  } catch {
+    return;
+  }
+  const beep = (frequency, from, long, volume) => {
+    const [wave, gain] = [sound.createOscillator(), sound.createGain()];
+    const start = sound.currentTime + from;
+    wave.frequency.value = frequency;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(volume, start + 0.03);
+    gain.gain.setValueAtTime(volume, start + long - 0.08);
+    gain.gain.linearRampToValueAtTime(0, start + long);
+    wave.connect(gain).connect(sound.destination);
+    wave.start(start);
+    wave.stop(start + long);
+  };
+  const play = kind === "calling" ? () => beep(425, 0, 1, 0.06) : () => [523, 659, 784, 659].forEach((note, index) => beep(note, index * 0.22, 0.2, 0.12));
+  play();
+  toneTimer = setInterval(play, kind === "calling" ? 4000 : 2400);
+}
+
+// ------------------------------------------------------------------ события
+
+const handlers = {
+  state(state) {
+    app.state = state;
+    render();
+  },
+  message: onMessage,
+  speaking(devices) {
+    app.speaking = new Set(devices);
+    markSpeaking();
+  },
+  level: (level) => document.dispatchEvent(new CustomEvent("level", { detail: level })),
+  notice: ({ error, text }) => notice(text, error),
+  devices_changed: () => document.dispatchEvent(new Event("devices")),
+  update(update) {
+    app.update = update;
+    document.dispatchEvent(new Event("update"));
+    if (frame) renderList();
+  },
+};
+
+// Кнопка «назад» телефона: сначала закрывает окошко, потом возвращает к списку.
+window.addEventListener("p2call-back", (event) => {
+  const dialog = [...document.querySelectorAll("dialog[open]:not(.ring)")].at(-1);
+  if (dialog) dialog.close();
+  else if (frame?.stage.classList.contains("full")) frame.stage.classList.remove("full");
+  else if (frame?.root.classList.contains("inside-chat") && narrow.matches) goBack();
+  else return;
+  event.preventDefault();
+});
+
+function requested(chat) {
+  if (chat && app.state.stage === "main") openChat(chat);
+}
+
+await tauri.event.listen("event", ({ payload }) => handlers[payload.event]?.(payload.data));
+await tauri.event.listen("visible", ({ payload }) => {
+  app.visible = payload;
+  if (payload) view();
+});
+await tauri.event.listen("open", ({ payload }) => requested(payload));
+document.addEventListener("visibilitychange", view);
+document.addEventListener("contextmenu", (event) => {
+  if (!event.target.closest("input, textarea, .messages, .code")) event.preventDefault();
+});
+
+const start = await ask("start");
+Object.assign(app, { state: start.state, platform: start.platform, version: start.version, visible: start.visible, update: start.update });
+render();
+requested(start.chat);
