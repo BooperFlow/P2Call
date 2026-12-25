@@ -269,6 +269,10 @@ async fn own_messages_reach_all_own_devices() {
     b.core.add_contact(&b.base, &a.login).await.unwrap();
     let mut phone = a.second().await;
     a.warned_of_new_device().await;
+    let known = |state: &View| state.chats.iter().any(|chat| chat.person.id == b_id);
+    phone.until("знакомый на телефоне", known).await;
+    // Телефон здоровается и с ним: без этого ответ в первые секунды прошёл бы мимо телефона.
+    sleep(Duration::from_secs(2)).await;
     assert_eq!(a.core.own_devices(&a.base).await.unwrap().len(), 2);
 
     a.core.send(&a.base, &to_b, "с компьютера").await.unwrap();

@@ -192,7 +192,7 @@ impl Core {
 
     /// Сверяет знакомых с сервером: на новом устройстве они должны быть те же. Переписку сервер
     /// не хранит, поэтому она остаётся там, где была.
-    pub(crate) async fn sync_contacts(&self, online: &Online) -> Result<()> {
+    pub(crate) async fn sync_contacts(self: &Arc<Self>, online: &Arc<Online>) -> Result<()> {
         let pending = self.change_account(online, |account| {
             if !std::mem::replace(&mut account.contacts_synced, true) {
                 let known = account.people.iter().filter(|(_, person)| person.contact);
@@ -212,7 +212,22 @@ impl Core {
             })?;
         }
         let known: Vec<Contact> = online.client()?.call("my_contacts", json!({})).await?;
-        self.change_account(online, |account| account.adopt_contacts(known))
+        self.change_account(online, |account| account.adopt_contacts(known))?;
+
+        // Здоровались раньше, чем узнали этих людей, и об этом устройстве они ещё не слышали.
+        let unmet = |online: &Online| -> Vec<String> {
+            self.account(online, |account| {
+                let people = account.people.iter().filter(|(_, person)| person.contact);
+                let people = people.filter(|(_, person)| person.devices.is_empty());
+                people.map(|(id, _)| id.clone()).collect()
+            })
+        };
+        let strangers = unmet(online);
+        self.learn(online, &strangers, true).await?;
+        if unmet(online).len() < strangers.len() {
+            self.greet(online, None);
+        }
+        Ok(())
     }
 
     pub async fn set_blocked(&self, base: &str, user: &str, blocked: bool) -> Result<()> {
