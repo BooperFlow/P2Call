@@ -149,10 +149,11 @@
   window.__TAURI__ = {
     core: {
       async invoke(command, args) {
+        const { name, args: inner = {} } = args.ask ?? {};
+        // Просьба записывается сразу, а ответ, как и в жизни, приходит чуть позже.
+        if (name) window.mock.calls.push([name, inner]);
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
         if (command === "frame") return frame(320, 180);
-        const { name, args: inner = {} } = args.ask;
-        window.mock.calls.push([name, inner]);
         return structuredClone(answers[name]?.(inner) ?? null);
       },
     },
