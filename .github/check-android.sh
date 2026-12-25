@@ -6,7 +6,10 @@ package=app.p2call.debug
 tools="$ANDROID_HOME"
 image="system-images;android-34;google_apis;x86_64"
 mkdir -p android-shots
-yes | "$tools/cmdline-tools/latest/bin/sdkmanager" --install "$image" emulator platform-tools >/dev/null
+sdk="$tools/cmdline-tools/latest/bin/sdkmanager"
+# `yes` обрывается, как только установщик дочитал ответы, и это не ошибка.
+(yes || true) | "$sdk" --licenses >/dev/null || true
+"$sdk" --install "$image" emulator platform-tools >/dev/null
 echo no | "$tools/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "$image" --force >/dev/null
 "$tools/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 >emulator.log 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
