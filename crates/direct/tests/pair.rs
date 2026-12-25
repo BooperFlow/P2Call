@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use p2c_crypto::CallKey;
-use p2c_direct::{Doors, Event, Link, Tunnel};
+use p2c_direct::{Doors, Event, Link, Plan, Tunnel};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
@@ -69,7 +69,10 @@ async fn bad_network(one: SocketAddr, two: SocketAddr) -> (SocketAddr, SocketAdd
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_message_arrives_once_over_a_bad_network() {
-    let (one, two) = (Doors::open(&[]).await.unwrap(), Doors::open(&[]).await.unwrap());
+    let (one, two) = (
+        Doors::open(&Plan::default()).await.unwrap(),
+        Doors::open(&Plan::default()).await.unwrap(),
+    );
     let (near_one, near_two) = bad_network(local(&one), local(&two)).await;
     let mut one = start(one, true, vec![near_one]);
     let mut two = start(two, false, vec![near_two]);
@@ -89,7 +92,7 @@ async fn every_message_arrives_once_over_a_bad_network() {
                     receipt.confirm();
                 }
                 Event::Delivered(tag) => assert!(delivered.insert(tag), "две расписки"),
-                Event::Up => {}
+                Event::Up | Event::Frame(_) => {}
                 Event::Wish(wish) => panic!("файлов никто не просил: {wish:?}"),
                 Event::Down { .. } => panic!("соединение оборвалось"),
             }
@@ -103,7 +106,10 @@ async fn every_message_arrives_once_over_a_bad_network() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unconfirmed_message_is_not_delivered() {
-    let (one, two) = (Doors::open(&[]).await.unwrap(), Doors::open(&[]).await.unwrap());
+    let (one, two) = (
+        Doors::open(&Plan::default()).await.unwrap(),
+        Doors::open(&Plan::default()).await.unwrap(),
+    );
     let (to_one, to_two) = (local(&one), local(&two));
     let mut one = start(one, true, vec![to_two]);
     let mut two = start(two, false, vec![to_one]);
@@ -123,7 +129,10 @@ async fn unconfirmed_message_is_not_delivered() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stranger_is_not_let_in_and_the_search_ends() {
-    let (one, two) = (Doors::open(&[]).await.unwrap(), Doors::open(&[]).await.unwrap());
+    let (one, two) = (
+        Doors::open(&Plan::default()).await.unwrap(),
+        Doors::open(&Plan::default()).await.unwrap(),
+    );
     let (to_one, to_two) = (local(&one), local(&two));
     let started = Instant::now();
     let mut one = start(one, true, vec![to_two]);

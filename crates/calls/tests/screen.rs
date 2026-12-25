@@ -56,8 +56,8 @@ async fn screen_is_compressed_once_for_all_viewers() {
     for link in 1..=3 {
         let input = VideoInput { device: format!("file:{}", file.display()), size: SIZE };
         let tracks = Tracks { stereo: true, video: Some(Video::Screen(input)) };
-        b.open(link, &[4; 256], false, &[], Tracks::default()).await.unwrap();
-        a.open(link, &[4; 256], true, &[], tracks).await.unwrap();
+        b.open(link, &[4; 256], false, Paths::default(), Tracks::default()).await.unwrap();
+        a.open(link, &[4; 256], true, Paths::default(), tracks).await.unwrap();
     }
     let (mut counts, mut before) = ([0; 3], None);
     let watch = async {

@@ -266,12 +266,12 @@ impl CallEngine {
         link: LinkId,
         key: &[u8],
         outgoing: bool,
-        servers: &[IceServer],
+        paths: Paths<'_>,
         tracks: Tracks,
     ) -> Result<()> {
         let chat = i64::from(link);
         let servers: Vec<_> =
-            (1..).zip(servers).map(|(id, server)| rtc_server(id, server)).collect();
+            (1..).zip(paths.servers).map(|(id, server)| rtc_server(id, server)).collect();
         Portable(self.calls.create_p2p_call(chat)).await?;
         let opened = async {
             Portable(self.calls.skip_exchange(chat, key, outgoing)).await?;
@@ -286,7 +286,7 @@ impl CallEngine {
             };
             Portable(self.calls.set_stream_sources(chat, StreamMode::Playback, &media)).await?;
             let versions = [PROTOCOL.to_owned()];
-            Portable(self.calls.connect_p2p(chat, &servers, &versions, true, None)).await?;
+            Portable(self.calls.connect_p2p(chat, &servers, &versions, paths.direct, None)).await?;
             anyhow::Ok(())
         }
         .await;

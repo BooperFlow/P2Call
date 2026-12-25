@@ -3,7 +3,7 @@
 //! Соединение начинает устройство с меньшим номером, второе вступает, только если первое
 //! промолчало. Поэтому двойных соединений не бывает, а потерянное восстанавливается само.
 
-use p2c_calls::{ConnectionState, PROCESSOR, Tracks, Video};
+use p2c_calls::{ConnectionState, PROCESSOR, Paths, Tracks, Video};
 use p2c_crypto::{Binding, CallKey, decode};
 use serde::Serialize;
 use serde_json::json;
@@ -43,6 +43,8 @@ pub(super) struct Room {
     /// Что и когда свои устройства слышали о нашем разговоре.
     told: Option<(Arc<Online>, Beacon, Instant)>,
     pub links: BTreeMap<LinkId, Link>,
+    /// Где проложены дороги для звонка.
+    roads: Option<Arc<Online>>,
     next: LinkId,
     /// Виденные предложения: повторно на них не отвечают.
     seen: VecDeque<String>,
@@ -210,6 +212,7 @@ pub(super) async fn run(
         elsewhere: Vec::new(),
         told: None,
         links: BTreeMap::new(),
+        roads: None,
         next: 1,
         seen: VecDeque::new(),
         seen_set: HashSet::new(),
@@ -231,6 +234,7 @@ pub(super) async fn run(
             order => (order, None),
         };
         let result = room.handle(order).await;
+        room.build_roads();
         room.publish();
         match done {
             Some(done) => drop(done.send(result)),
@@ -709,6 +713,30 @@ impl Room {
 
     // ---------------------------------------------------------------- соединения
 
+    /// Прокладывает дороги ко всем, с кем говорим, и к тем, кому звоним.
+    fn build_roads(&mut self) {
+        let Ok(core) = self.core() else { return };
+        let mut wanted = BTreeMap::new();
+        if let Some(talk) = &self.talk {
+            if let Place::Dm { user, .. } = &talk.place {
+                let ringing = self.links.values().map(|link| (link.device.clone(), user.clone()));
+                wanted.extend(ringing);
+            }
+            let peers = talk.peers.iter();
+            wanted.extend(peers.map(|(device, peer)| (device.clone(), peer.user.clone())));
+        }
+        let home = self.talk.as_ref().map(|talk| talk.online.clone());
+        if let Some(last) = self.roads.take()
+            && home.as_ref().is_none_or(|home| !Arc::ptr_eq(home, &last))
+        {
+            core.set_roads(&last, &BTreeMap::new());
+        }
+        if let Some(home) = home {
+            core.set_roads(&home, &wanted);
+            self.roads = Some(home);
+        }
+    }
+
     /// Имя разговора: по нему стороны понимают, что говорят об одном и том же.
     fn name(&self) -> Option<String> {
         Some(match &self.talk.as_ref()?.place {
@@ -786,14 +814,21 @@ impl Room {
         Tracks { stereo: kind == Kind::Show, video }
     }
 
-    async fn open(&self, id: LinkId, key: &CallKey, outgoing: bool) -> Result<()> {
+    async fn open(&mut self, id: LinkId, key: &CallKey, outgoing: bool) -> Result<()> {
+        // Мост нужен движку с самого начала: позже он новых путей не ищет.
+        self.build_roads();
         let voice = self.voice.upgrade().context("приложение закрывается")?;
         let link = self.links.get(&id).context("соединение уже закрыто")?;
-        let mut servers = self.home()?.ice.read().clone();
-        if servers.is_empty() {
-            servers.clone_from(&voice.servers.read());
+        let home = self.home()?;
+        let (mut servers, direct) = home.detours(&link.device);
+        if direct {
+            let own = home.ice.read();
+            let open = if own.is_empty() { &voice.servers.read() } else { &*own };
+            servers
+                .extend(open.iter().filter(|server| server.login.is_none() || server.tcp).cloned());
         }
-        self.calls.open(id, key, outgoing, &servers, self.tracks(link.kind)).await
+        let paths = Paths { servers: &servers, direct };
+        self.calls.open(id, key, outgoing, paths, self.tracks(link.kind)).await
     }
 
     /// Закрывает соединение; `why` — что сказать другой стороне.

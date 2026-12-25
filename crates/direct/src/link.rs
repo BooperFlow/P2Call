@@ -9,18 +9,29 @@ use p2c_crypto::Tunnel;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
-use crate::Doors;
 use crate::bulk::{Fetch, FileId, PIECE, Portion, Request, Wish};
+use crate::doors::{Doors, Way};
+use crate::swarm::Swarm;
 
 /// Сколько искать дорогу друг к другу.
 const KNOCKING: Duration = Duration::from_secs(12);
+/// То же, если порт приходится подбирать.
+const GUESSING: Duration = Duration::from_secs(26);
+/// Сначала пробуем по-простому.
+const PLAIN: Duration = Duration::from_millis(900);
+/// Сколько портов перебираем за один раз и как далеко от увиденных ищем в первую очередь.
+const GUESSES: usize = 16;
+const NEARBY: u16 = 64;
 const TICK: Duration = Duration::from_millis(150);
 /// Роутер забывает о соединении, если по нему долго ничего не идёт.
 const KEEP: Duration = Duration::from_secs(12);
 const SILENT: Duration = Duration::from_secs(40);
 /// Если сообщение в пути, а от собеседника столько ничего не слышно, дороги больше нет.
 const DEAF: Duration = Duration::from_secs(8);
-const IDLE: Duration = Duration::from_secs(300);
+/// Звонок ещё идёт, если его пакеты были так недавно.
+const LIVELY: Duration = Duration::from_secs(2);
+/// На телефоне соединение без дела бережёт не время, а батарею.
+const IDLE: Duration = Duration::from_secs(if cfg!(target_os = "android") { 300 } else { 3600 });
 /// Первый повтор; каждый следующий — вдвое позже.
 const REPEAT: Duration = Duration::from_millis(350);
 const LAST_REPEAT: Duration = Duration::from_millis(1200);
@@ -42,6 +53,8 @@ const HAVE: u8 = 5;
 const WISH: u8 = 6;
 const BIT: u8 = 7;
 const NONE: u8 = 8;
+/// Пакет звонка: как дошёл, так дошёл.
+const FRAME: u8 = 9;
 /// Сколько файлов получаем сразу.
 const FETCHES: usize = 4;
 
@@ -53,6 +66,8 @@ pub enum Event {
     Message(Vec<u8>, Receipt),
     /// Сообщение с этой меткой собеседник получил и сохранил.
     Delivered(u64),
+    /// Пакет звонка: см. [`Carrier`].
+    Frame(Vec<u8>),
     /// Собеседник просит куски файла: отвечают через [`Giver`].
     Wish(Wish),
     /// Соединения больше нет; `reached` — было ли оно вообще.
@@ -79,7 +94,16 @@ enum Order {
     Fetch(Request),
     Give(u32, u64, Vec<u8>),
     Refuse(u32),
+    Carry(Vec<u8>),
     Close,
+}
+
+/// Откуда пакет пришёл или через что уйдёт.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    Own,
+    Swarm(usize),
+    Relay,
 }
 
 /// Закрывается, когда его отпускают.
@@ -91,20 +115,26 @@ impl Link {
     pub fn start(
         doors: Doors,
         tunnel: Tunnel,
-        addresses: Vec<SocketAddr>,
+        way: impl Into<Way>,
         tell: impl Fn(Event) + Send + 'static,
     ) -> Self {
         let (orders, inbox) = mpsc::unbounded_channel();
-        let addresses =
-            addresses.into_iter().filter(reachable).take(MAX_ADDRESSES).collect::<Vec<_>>();
+        let Way { to, hard, relays } = way.into();
+        let addresses = to.into_iter().filter(reachable).take(MAX_ADDRESSES).collect::<Vec<_>>();
         let weak = orders.downgrade();
         tokio::spawn(async move {
             let now = Instant::now();
+            // Подбирать порт есть смысл, только если меняется он у одного: двое не встретятся.
+            let guess = hard.is_some_and(|hard| hard != doors.hard) && doors.direct;
             let mut work = Work {
+                guess: guess.then(|| Guess::new(&addresses, &relays)),
+                swarm: None,
                 doors,
                 tunnel,
                 addresses,
+                relays,
                 path: None,
+                carried: None,
                 up: false,
                 started: now,
                 heard: now,
@@ -143,9 +173,26 @@ impl Link {
         let _ = self.0.send(Order::Fetch(Request { file, size, from, sink }));
     }
 
+    /// То, чем отправляют пакеты звонка.
+    pub fn carrier(&self) -> Carrier {
+        Carrier(self.0.downgrade())
+    }
+
     /// То, чем отвечают на просьбы: его можно отдать другому потоку, пока он читает диск.
     pub fn giver(&self) -> Giver {
         Giver(self.0.downgrade())
+    }
+}
+
+/// Отправляет пакеты звонка: без повторов и расписок. Соединение собой не удерживает.
+#[derive(Clone)]
+pub struct Carrier(mpsc::WeakUnboundedSender<Order>);
+
+impl Carrier {
+    pub fn carry(&self, frame: Vec<u8>) {
+        if let Some(orders) = self.0.upgrade() {
+            let _ = orders.send(Order::Carry(frame));
+        }
     }
 }
 
@@ -185,6 +232,46 @@ fn reachable(address: &SocketAddr) -> bool {
     !odd && address.port() >= 1024
 }
 
+/// Адрес в интернете, а не в чьей-то домашней сети.
+fn is_far(address: &SocketAddr) -> bool {
+    matches!(address.ip(), IpAddr::V4(ip) if !ip.is_private() && !ip.is_loopback()
+        && !ip.is_link_local())
+}
+
+/// Подбор порта: собеседник или мы — в сети, которая меняет его для каждого адреса.
+struct Guess {
+    /// Внешние адреса собеседника.
+    places: Vec<SocketAddr>,
+    step: u16,
+}
+
+impl Guess {
+    fn new(addresses: &[SocketAddr], relays: &[SocketAddr]) -> Self {
+        let far = addresses.iter().filter(|a| is_far(a) && !relays.contains(a));
+        Self { places: far.take(2).copied().collect(), step: 0 }
+    }
+
+    /// Следующие порты: сначала рядом с увиденными — многие сети раздают их подряд.
+    fn next(&mut self) -> Result<Vec<SocketAddr>> {
+        let mut ports = Vec::new();
+        for index in 0..GUESSES {
+            let Some(place) = self.places.get(index % self.places.len().max(1)) else { break };
+            let port = if self.step < NEARBY * 4 {
+                let away = self.step / 4 + 1;
+                let up = (self.step / 2).is_multiple_of(2);
+                self.step += 1;
+                if up { place.port().checked_add(away) } else { place.port().checked_sub(away) }
+            } else {
+                Some(u16::from_le_bytes(p2c_crypto::random()?))
+            };
+            if let Some(port) = port.filter(|port| *port >= 1024) {
+                ports.push(SocketAddr::new(place.ip(), port));
+            }
+        }
+        Ok(ports)
+    }
+}
+
 struct Flying {
     tag: u64,
     data: Vec<u8>,
@@ -199,8 +286,14 @@ struct Work {
     doors: Doors,
     tunnel: Tunnel,
     addresses: Vec<SocketAddr>,
-    /// Адрес, с которого нам ответили.
-    path: Option<SocketAddr>,
+    /// Какие из них — у посредника собеседника.
+    relays: Vec<SocketAddr>,
+    guess: Option<Guess>,
+    swarm: Option<Swarm>,
+    /// Адрес, с которого нам ответили, и через что ему писать.
+    path: Option<(Via, SocketAddr)>,
+    /// Когда в последний раз шёл пакет звонка.
+    carried: Option<Instant>,
     up: bool,
     started: Instant,
     heard: Instant,
@@ -225,9 +318,14 @@ impl Work {
     async fn run(&mut self, mut inbox: mpsc::UnboundedReceiver<Order>) -> Result<()> {
         let mut tick = interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut buffers = [[0; 2048]; 2];
+        let mut buffers = [[0; 2048]; 3];
+        if let Some(relay) = &mut self.doors.relay {
+            for address in &self.addresses {
+                relay.permit(address.ip());
+            }
+        }
         loop {
-            let [one, two] = &mut buffers;
+            let [one, two, three] = &mut buffers;
             tokio::select! {
                 order = inbox.recv() => match order {
                     Some(Order::Send(tag, data)) => {
@@ -248,18 +346,39 @@ impl Work {
                         self.say(&packet(BIT, token, &head)).await?;
                     }
                     Some(Order::Refuse(token)) => self.say(&packet(NONE, token, &[])).await?,
+                    Some(Order::Carry(frame)) => {
+                        self.carried = Some(Instant::now());
+                        self.say(&[&[FRAME], frame.as_slice()].concat()).await?;
+                    }
                     Some(Order::Close) | None => {
                         self.part().await;
                         return Ok(());
                     }
                 },
-                got = self.doors.sockets[0].recv_from(one) => {
-                    if let Ok((length, from)) = got && !self.hear(&one[..length], from).await? {
+                got = self.doors.wires[0].recv_from(one) => {
+                    if let Ok((length, from)) = got
+                        && !self.hear(&one[..length], from, Via::Own).await?
+                    {
                         return Ok(());
                     }
                 }
-                got = second(&self.doors, two) => {
-                    if let Ok((length, from)) = got && !self.hear(&two[..length], from).await? {
+                // Второго сокета может не быть — тогда ждать на нём нечего.
+                Some(got) = maybe(self.doors.wires.get(1).map(|wire| wire.recv_from(two))) => {
+                    if let Ok((length, from)) = got
+                        && !self.hear(&two[..length], from, Via::Own).await?
+                    {
+                        return Ok(());
+                    }
+                }
+                Some(got) = maybe(self.doors.relay.as_mut().map(|relay| relay.recv(three))) => {
+                    if let Ok((length, from)) = got
+                        && !self.hear(&three[..length], from, Via::Relay).await?
+                    {
+                        return Ok(());
+                    }
+                }
+                Some((index, data, from)) = maybe(self.swarm.as_mut().map(Swarm::recv)) => {
+                    if !self.hear(&data, from, Via::Swarm(index)).await? {
                         return Ok(());
                     }
                 }
@@ -268,21 +387,26 @@ impl Work {
         }
     }
 
-    async fn send_to(&mut self, data: &[u8], to: SocketAddr) -> Result<()> {
+    async fn send_to(&mut self, data: &[u8], to: SocketAddr, via: Via) -> Result<()> {
         let sealed = self.tunnel.seal(data)?;
-        for socket in &self.doors.sockets {
-            if socket.local_addr()?.is_ipv4() == to.is_ipv4() {
-                // Сеть могла пропасть на время; решает не ошибка, а молчание.
-                let _ = socket.send_to(&sealed, to).await;
+        // Сеть могла пропасть на время; решает не ошибка, а молчание.
+        match (via, &self.swarm, &self.doors.relay) {
+            (Via::Own, ..) => {
+                for wire in self.doors.wires.iter().filter(|wire| wire.is_v4() == to.is_ipv4()) {
+                    let _ = wire.send_to(&sealed, to).await;
+                }
             }
+            (Via::Swarm(index), Some(swarm), _) => swarm.send(index, &sealed, to).await?,
+            (Via::Relay, _, Some(relay)) => relay.send(&sealed, to).await?,
+            _ => {}
         }
         Ok(())
     }
 
     async fn say(&mut self, data: &[u8]) -> Result<()> {
-        let Some(path) = self.path else { return Ok(()) };
+        let Some((via, path)) = self.path else { return Ok(()) };
         self.said = Instant::now();
-        self.send_to(data, path).await
+        self.send_to(data, path, via).await
     }
 
     /// Прощается. Ответа на это не бывает, а пакет может потеряться, поэтому говорит несколько раз.
@@ -294,19 +418,32 @@ impl Work {
 
     async fn beat(&mut self) -> Result<()> {
         let now = Instant::now();
+        if let Some(relay) = &mut self.doors.relay {
+            relay.beat(now).await?;
+        }
+        let patience = if self.guess.is_some() { GUESSING } else { KNOCKING };
+        let searching = now - self.started <= patience;
+        if searching && (!self.up || self.is_weak()) {
+            self.knock(now).await?;
+        }
         if !self.up {
-            if now - self.started > KNOCKING {
+            if !searching {
                 bail!("дорога не нашлась");
             }
-            for address in self.addresses.clone() {
-                self.send_to(&[PING], address).await?;
-            }
             return Ok(());
+        }
+        if !searching && let Some(swarm) = &mut self.swarm {
+            // Прямая дорога так и не нашлась, остаёмся на посреднике.
+            swarm.keep(match self.path {
+                Some((Via::Swarm(index), _)) => Some(index),
+                _ => None,
+            });
         }
         if now - self.heard > SILENT {
             bail!("собеседник пропал");
         }
-        let waiting = !self.flying.is_empty() || !self.fetches.is_empty();
+        let lively = self.carried.is_some_and(|when| now - when < LIVELY);
+        let waiting = !self.flying.is_empty() || !self.fetches.is_empty() || lively;
         if waiting && now - self.heard > DEAF
             || self.flying.values().any(|one| now - one.since.max(self.heard) > DEAF)
         {
@@ -332,6 +469,52 @@ impl Work {
             fetch.beat(now);
         }
         self.fetch().await
+    }
+
+    /// Дорога идёт через чужой или свой посредник: хорошо бы найти прямую.
+    fn is_weak(&self) -> bool {
+        self.path.is_some_and(|(via, to)| self.is_detour(via, to))
+    }
+
+    fn is_detour(&self, via: Via, to: SocketAddr) -> bool {
+        via == Via::Relay || self.relays.contains(&to)
+    }
+
+    /// Стучится всюду, где может быть собеседник.
+    async fn knock(&mut self, now: Instant) -> Result<()> {
+        for address in self.addresses.clone() {
+            if self.up && self.relays.contains(&address) {
+                continue;
+            }
+            if self.doors.direct {
+                self.send_to(&[PING], address, Via::Own).await?;
+            }
+            if self.doors.relay.is_some() && !self.up {
+                self.send_to(&[PING], address, Via::Relay).await?;
+            }
+        }
+        if self.guess.is_none() || now - self.started < PLAIN {
+            return Ok(());
+        }
+        if !self.doors.hard {
+            let guesses = self.guess.as_mut().map(Guess::next).transpose()?;
+            for address in guesses.unwrap_or_default() {
+                self.send_to(&[PING], address, Via::Own).await?;
+            }
+            return Ok(());
+        }
+        if self.swarm.is_none() {
+            let v4 = self.doors.wires.iter().find(|wire| wire.is_v4());
+            self.swarm = v4.and_then(Swarm::open);
+        }
+        let turn = self.swarm.as_mut().map(Swarm::some).unwrap_or_default();
+        let places = self.guess.as_ref().map(|guess| guess.places.clone()).unwrap_or_default();
+        for index in turn {
+            for place in &places {
+                self.send_to(&[PING], *place, Via::Swarm(index)).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Просит следующие куски файлов и начинает новые, если есть место.
@@ -387,32 +570,52 @@ impl Work {
     }
 
     /// `false` — собеседник попрощался.
-    async fn hear(&mut self, sealed: &[u8], from: SocketAddr) -> Result<bool> {
+    async fn hear(&mut self, sealed: &[u8], from: SocketAddr, via: Via) -> Result<bool> {
         // Чужие пакеты и опоздавшие ответы STUN просто не откроются.
         let Ok(data) = self.tunnel.open(sealed) else { return Ok(true) };
         let Some((kind, rest)) = data.split_first() else { return Ok(true) };
         self.heard = Instant::now();
         match *kind {
             PING => {
-                self.send_to(&[PONG], from).await?;
+                self.send_to(&[PONG], from, via).await?;
                 // Адрес за роутером заранее неизвестен: стучимся и туда, откуда пришли к нам.
-                if !self.up && !self.addresses.contains(&from) {
-                    if self.addresses.len() < 2 * MAX_ADDRESSES {
+                if !self.up || self.is_weak() && !self.is_detour(via, from) {
+                    if via == Via::Own
+                        && !self.addresses.contains(&from)
+                        && self.addresses.len() < 2 * MAX_ADDRESSES
+                    {
                         self.addresses.push(from);
                     }
-                    self.send_to(&[PING], from).await?;
+                    self.send_to(&[PING], from, via).await?;
                 }
             }
             PONG => {
                 // Ответ доказывает, что дорога работает в обе стороны.
+                let better = self.is_weak() && !self.is_detour(via, from);
+                if !self.up || better {
+                    self.path = Some((via, from));
+                    if !self.is_weak()
+                        && let Some(swarm) = &mut self.swarm
+                    {
+                        swarm.keep(match via {
+                            Via::Swarm(index) => Some(index),
+                            _ => None,
+                        });
+                    }
+                }
                 if !self.up {
-                    (self.up, self.path) = (true, Some(from));
+                    self.up = true;
                     self.busy = Instant::now();
                     (self.tell)(Event::Up);
                     self.launch().await?;
                 }
             }
-            DATA => self.collect(rest, from).await?,
+            FRAME => {
+                self.busy = Instant::now();
+                self.path.get_or_insert((via, from));
+                (self.tell)(Event::Frame(rest.to_vec()));
+            }
+            DATA => self.collect(rest, from, via).await?,
             GOT => {
                 if let Some(number) = number(rest)
                     && let Some(one) = self.flying.remove(&number)
@@ -463,7 +666,7 @@ impl Work {
         Ok(true)
     }
 
-    async fn collect(&mut self, rest: &[u8], from: SocketAddr) -> Result<()> {
+    async fn collect(&mut self, rest: &[u8], from: SocketAddr, via: Via) -> Result<()> {
         let Some(number) = number(rest) else { return Ok(()) };
         let [index, count, part @ ..] = &rest[4..] else { return Ok(()) };
         let (index, count) = (usize::from(*index), usize::from(*count));
@@ -471,7 +674,7 @@ impl Work {
             return Ok(());
         }
         // Собеседник уже нашёл дорогу, а его ответ на наш стук мог потеряться.
-        self.path.get_or_insert(from);
+        self.path.get_or_insert((via, from));
         if let Some(confirmed) = self.read.get(&number) {
             if *confirmed {
                 self.say(&packet(GOT, number, &[])).await?;
@@ -508,11 +711,10 @@ impl Work {
     }
 }
 
-/// Второго сокета может не быть — тогда ждать на нём нечего.
-async fn second(doors: &Doors, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-    match doors.sockets.get(1) {
-        Some(socket) => socket.recv_from(buffer).await,
-        None => std::future::pending().await,
+async fn maybe<T>(wait: Option<impl Future<Output = T>>) -> Option<T> {
+    match wait {
+        Some(wait) => Some(wait.await),
+        None => None,
     }
 }
 

@@ -100,8 +100,8 @@ object CallBridge {
     /** `servers` — JSON-список адресов STUN и TURN. */
     @JvmStatic
     fun open(
-        link: Long, key: ByteArray, outgoing: Boolean, servers: String, tracks: String,
-        protocol: String,
+        link: Long, key: ByteArray, outgoing: Boolean, direct: Boolean, servers: String,
+        tracks: String, protocol: String,
     ) {
         engine.createP2pCall(link)
         try {
@@ -119,7 +119,7 @@ object CallBridge {
                     username != null, username == null, server.getBoolean("tcp"),
                 )
             }
-            engine.connectP2p(link, list, listOf(protocol), true, null)
+            engine.connectP2p(link, list, listOf(protocol), direct, null)
         } catch (error: Exception) {
             close(link)
             throw error

@@ -789,6 +789,11 @@ impl Core {
             return;
         }
         let body = signal["body"].take();
+        if let Some(mark) = body["n"].as_str()
+            && !online.mail.lock().first_time(mark)
+        {
+            return;
+        }
         if online.open().is_some() && body["card"].is_object() {
             self.on_card(online, &user, &body["card"]);
         }

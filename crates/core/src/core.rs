@@ -21,6 +21,7 @@ use crate::keys::Guard;
 use crate::model::*;
 use crate::open::{OPEN, Rendezvous};
 use crate::post::Post;
+use crate::road::Media;
 use crate::shelf::{Disk, Folders, Shelf};
 use crate::store::{Account, Settings, Store};
 use crate::voice::Voice;
@@ -106,6 +107,10 @@ pub(crate) struct Online {
     pub shelf: Mutex<Shelf>,
     /// Пора разобрать файлы.
     pub lorry: Arc<Notify>,
+    /// Пора проложить дороги для звонка.
+    pub roads: Arc<Notify>,
+    /// Свой медиасервер.
+    pub media: Mutex<Media>,
     /// STUN- и TURN-серверы владельца базы; пусто — общедоступные.
     pub ice: RwLock<Vec<IceServer>>,
     /// Пора сверить знакомых с сервером.
@@ -141,6 +146,8 @@ impl Online {
             mailbox: Arc::default(),
             shelf: Mutex::default(),
             lorry: Arc::default(),
+            roads: Arc::default(),
+            media: Mutex::default(),
             ice: RwLock::default(),
             contacts: Arc::default(),
             servers: Arc::default(),
@@ -174,8 +181,19 @@ impl Online {
         }
     }
 
-    /// Передаёт устройству сигнал. Подлинность проверит получатель.
+    /// Передаёт устройству сигнал: напрямую, если соединение уже есть, и тогда сервер о нём не
+    /// узнает, а иначе через сервер. Подлинность проверит получатель.
     pub async fn signal(&self, from: &str, to: &str, body: &Value) -> Result<()> {
+        let mut body = body.clone();
+        // Подтверждение могло потеряться: по метке получатель узнает повтор.
+        body["n"] = json!(uuid::Uuid::new_v4());
+        let told = self.mail.lock().tell(to, &body);
+        if let Some(told) = told
+            && matches!(tokio::time::timeout(DIRECT, told).await, Ok(Ok(())))
+        {
+            return Ok(());
+        }
+        let body = &body;
         match &self.way {
             Way::Base { client, .. } => {
                 let arguments = json!({ "p_from": from, "p_to": to, "p_body": body });
@@ -193,6 +211,9 @@ impl Drop for Online {
         self.work.get_mut().iter().for_each(tokio::task::JoinHandle::abort);
     }
 }
+
+/// Сколько ждать, что сигнал дойдёт напрямую.
+const DIRECT: Duration = Duration::from_millis(1500);
 
 pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
@@ -399,6 +420,7 @@ impl Core {
             self.keep_contacts(&online),
             self.keep_mail(&online),
             self.keep_files(&online),
+            self.keep_roads(&online),
         ]);
         self.touch();
         Ok(())
@@ -602,6 +624,7 @@ impl Core {
         let Ok(online) = self.online(&view.id) else { return view };
         let here = online.here.lock().clone();
         let lost = |user: &str| online.mail.lock().is_lost(user);
+        let media = Self::media_view(&online);
         let (me, trust, chats, servers) = self.account(&online, |account| {
             let mut chats: Vec<ChatView> = account
                 .people
@@ -634,7 +657,7 @@ impl Core {
             (account.me.clone().unwrap_or_default(), trust, chats, servers.collect())
         });
         let connected = *online.connected.lock();
-        BaseView { signed: true, online: connected, me, trust, chats, servers, ..view }
+        BaseView { signed: true, online: connected, me, trust, chats, servers, media, ..view }
     }
 
     pub fn settings(&self) -> Settings {

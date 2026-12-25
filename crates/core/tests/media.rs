@@ -1,0 +1,128 @@
+//! Звонок по своей дороге и через свой медиасервер. Сервер настоящий:
+//! `P2CALL_TURN=адрес:порт`, логин и пароль — `p2call` и `test-password`.
+#![cfg(not(target_os = "android"))]
+
+mod home;
+mod relay;
+
+use std::time::Duration;
+
+use p2c_core::*;
+use tokio::time::sleep;
+
+use home::{App, befriend, talking};
+use relay::Relay;
+
+fn server(always: bool) -> Option<MediaServer> {
+    let Ok(place) = std::env::var("P2CALL_TURN") else {
+        eprintln!("пропущено: нет P2CALL_TURN");
+        return None;
+    };
+    let text = format!("turn:p2call:test-password@{place}");
+    Some(MediaServer::parse(&text, "", "", always).unwrap())
+}
+
+async fn call(one: &App, two: &App, to: &str) {
+    one.core.voice().call(OPEN, to).await.unwrap();
+    two.until_state("звонок", |state, _| state.incoming.is_some()).await;
+    two.core.voice().accept().await.unwrap();
+    let linked = |state: &State, _: &BaseView| talking(state);
+    tokio::join!(one.until_state("разговор", linked), two.until_state("разговор", linked));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn everything_can_go_through_the_own_server() {
+    let Some(always) = server(true) else { return };
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+    let relay = Relay::start().await;
+    let mut anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+
+    let wrong = MediaServer { password: "no".to_owned(), ..always.clone() };
+    let error = anna.core.set_media(OPEN, Some(wrong)).await.unwrap_err();
+    assert!(explain(&error).contains("логин или пароль"), "{error:#}");
+    assert!(anna.view().media.is_none(), "неподошедший сервер не запоминаем");
+
+    // У Анны всё идёт только через сервер, а Борис о нём и не знает.
+    anna.core.set_media(OPEN, Some(always.clone())).await.unwrap();
+    assert!(anna.view().media.is_some_and(|media| media.always && media.found));
+    anna.say(&boris_id, "через сервер").await;
+    boris.hears(&anna_id, "через сервер").await;
+    call(&anna, &boris, &boris_id).await;
+    anna.core.voice().hang_up().await;
+    boris.until_state("конец", |state, _| state.call.is_none()).await;
+
+    // Теперь через сервер ходят оба.
+    boris.core.set_media(OPEN, Some(always)).await.unwrap();
+    call(&boris, &anna, &anna_id).await;
+    boris.say(&anna_id, "и я").await;
+    anna.hears(&boris_id, "и я").await;
+    boris.core.voice().hang_up().await;
+    anna.until_state("конец", |state, _| state.call.is_none()).await;
+
+    // После перезапуска сервер на месте, а отключённый забыт.
+    boris.core.set_media(OPEN, None).await.unwrap();
+    let (dir, name, options) = anna.quit().await;
+    let mut anna = App::with(dir, &name, options);
+    anna.until("сервер на месте", |view| {
+        view.media.as_ref().is_some_and(|media| media.always && media.found)
+    })
+    .await;
+    assert!(boris.view().media.is_none());
+    boris.say(&anna_id, "после перезапуска").await;
+    anna.hears(&boris_id, "после перезапуска").await;
+    anna.close();
+    boris.close();
+}
+
+/// Сервер отвечал при проверке, а потом пропал: напрямую тайком не идём.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn address_is_not_shown_when_the_server_is_gone() {
+    let Some(always) = server(true) else { return };
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let boris = App::new("Борис", &[&relay]).await;
+    let (_, boris_id) = befriend(&anna, &boris).await;
+    anna.core.set_media(OPEN, Some(always)).await.unwrap();
+    anna.core.break_media(OPEN).unwrap();
+    anna.say(&boris_id, "жду сервер").await;
+    sleep(Duration::from_secs(6)).await;
+    assert_eq!(anna.waiting(&boris_id), 1, "ушло мимо сервера");
+    anna.close();
+    boris.close();
+}
+
+/// Обычный звонок без сервера: ничего не сломали.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ordinary_call_needs_no_server() {
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let boris = App::new("Борис", &[&relay]).await;
+    let (_, boris_id) = befriend(&anna, &boris).await;
+    call(&anna, &boris, &boris_id).await;
+    anna.core.voice().hang_up().await;
+    boris.until_state("конец", |state, _| state.call.is_none()).await;
+    anna.close();
+    boris.close();
+}
+
+/// Знакомство состоялось, соединение есть: дальше узел или база не нужны.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn call_goes_past_the_node() {
+    let mut relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+    anna.say(&boris_id, "привет").await;
+    boris.hears(&anna_id, "привет").await;
+    relay.stop().await;
+    sleep(Duration::from_secs(1)).await;
+    call(&anna, &boris, &boris_id).await;
+    boris.core.voice().hang_up().await;
+    anna.until_state("конец", |state, _| state.call.is_none()).await;
+    anna.close();
+    boris.close();
+}

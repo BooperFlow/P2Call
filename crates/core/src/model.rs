@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::history::Message;
 use crate::keys::Guard;
+use crate::road::MediaView;
 use crate::shelf::FileCard;
 use crate::store::Trust;
 
@@ -204,6 +205,8 @@ pub struct BaseView {
     pub servers: Vec<ServerView>,
     /// Это не база, а жизнь без аккаунта.
     pub open: Option<OpenView>,
+    /// Свой медиасервер.
+    pub media: Option<MediaView>,
 }
 
 /// Что показать тому, кто без аккаунта, сверх обычного.

@@ -1,53 +1,109 @@
 //! Адреса, по которым до нас можно достучаться.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
-use tokio::net::UdpSocket;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
+
+use crate::relay::{Relay, RelayServer};
+use crate::stun::{self, Reader, Writer};
+use crate::wire::Wire;
 
 /// Сколько ждать ответа STUN: свои адреса уже известны, а без внешнего часто можно обойтись.
 const STUN: Duration = Duration::from_millis(900);
 const REPEAT: Duration = Duration::from_millis(250);
-const BUFFER: usize = 4 << 20;
-const COOKIE: [u8; 4] = 0x2112_A442_u32.to_be_bytes();
+/// Сколько после первого ответа ждать второго: по двум видно, меняет ли сеть порт.
+const SECOND: Duration = Duration::from_millis(300);
+
+/// Как открывать двери.
+#[derive(Debug, Clone, Default)]
+pub struct Plan {
+    /// Серверы STUN: по их ответам узнаём свой внешний адрес.
+    pub stun: Vec<SocketAddr>,
+    /// Свой медиасервер на случай, когда напрямую не выйдет.
+    pub relay: Option<RelayServer>,
+    /// Ходить только через него: собеседник тогда не увидит нашего адреса.
+    pub only_relay: bool,
+}
+
+/// Что сказать собеседнику, чтобы он до нас достучался.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Way {
+    pub to: Vec<SocketAddr>,
+    /// Сеть меняет порт для каждого нового адреса. Версии до 0.6 об этом не говорят и сами
+    /// подбирать порт не умеют.
+    #[serde(default)]
+    pub hard: Option<bool>,
+    /// Какие из адресов `to` — у посредника: они на крайний случай.
+    #[serde(default)]
+    pub relays: Vec<SocketAddr>,
+}
+
+impl From<Vec<SocketAddr>> for Way {
+    fn from(to: Vec<SocketAddr>) -> Self {
+        Self { to, ..Self::default() }
+    }
+}
 
 /// Открытые сокеты и адреса, под которыми их видно снаружи.
+#[derive(Debug)]
 pub struct Doors {
-    pub(crate) sockets: Vec<UdpSocket>,
+    pub(crate) wires: Vec<Wire>,
+    pub(crate) relay: Option<Relay>,
+    pub(crate) hard: bool,
+    pub(crate) direct: bool,
     pub addresses: Vec<SocketAddr>,
 }
 
 impl Doors {
-    /// `servers` — серверы STUN: по ответу любого узнаём свой внешний адрес.
-    pub async fn open(servers: &[SocketAddr]) -> Result<Self> {
-        let mut doors = Self { sockets: Vec::new(), addresses: Vec::new() };
-        let any = [IpAddr::V4(Ipv4Addr::UNSPECIFIED), IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
-        for any in any {
-            // IPv6 есть не везде, и это не беда.
-            let Ok(socket) = UdpSocket::bind((any, 0)).await else { continue };
-            // Windows держит всего 64 КБ принятого: большой файл не помещался бы. Откажут — не беда.
-            let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(BUFFER);
-            let port = socket.local_addr()?.port();
-            if let Some(ip) = own_address(any).await {
-                doors.add(SocketAddr::new(ip, port));
-            }
-            doors.sockets.push(socket);
-        }
-        if doors.sockets.is_empty() {
+    pub async fn open(plan: &Plan) -> Result<Self> {
+        let mut wires: Vec<Wire> = Vec::new();
+        // IPv6 есть не везде, и это не беда.
+        wires.extend([true, false].into_iter().filter_map(|v4| Wire::new(v4).ok()));
+        if wires.is_empty() {
             bail!("система не дала открыть сокет");
         }
-        for socket in &doors.sockets {
-            let v4 = socket.local_addr()?.is_ipv4();
-            let fitting: Vec<_> = servers.iter().filter(|s| s.is_ipv4() == v4).copied().collect();
-            if let Some(address) = outside(socket, &fitting).await
-                && !doors.addresses.contains(&address)
-            {
-                doors.addresses.push(address);
-            }
+        let direct = !plan.only_relay;
+        let mut doors = Self { wires, relay: None, hard: false, direct, addresses: Vec::new() };
+        let relay = async {
+            let server = plan.relay.as_ref()?;
+            Relay::open(server).await.inspect_err(|error| tracing::info!("{error:#}")).ok()
+        };
+        if !direct {
+            doors.relay = relay.await;
+            let relay = doors.relay.as_ref().context("медиасервер недоступен")?;
+            doors.addresses.push(relay.address);
+            return Ok(doors);
         }
+        let own = |wire: &Wire| {
+            let port = wire.local().ok()?.port();
+            Some(SocketAddr::new(own_address(wire.is_v4())?, port))
+        };
+        let near: Vec<SocketAddr> = doors.wires.iter().filter_map(own).collect();
+        let outside = seen_outside(&doors.wires, &plan.stun);
+        let (relay, outside) = tokio::join!(relay, outside);
+        for address in near {
+            doors.add(address);
+        }
+        doors.hard = outside.iter().filter(|address| address.is_ipv4()).count() > 1;
+        for address in outside {
+            doors.add(address);
+        }
+        if let Some(relay) = &relay {
+            doors.add(relay.address);
+        }
+        doors.relay = relay;
         Ok(doors)
+    }
+
+    pub fn way(&self) -> Way {
+        Way {
+            to: self.addresses.clone(),
+            hard: Some(self.hard),
+            relays: self.relay.iter().map(|relay| relay.address).collect(),
+        }
     }
 
     fn add(&mut self, address: SocketAddr) {
@@ -57,91 +113,72 @@ impl Doors {
     }
 }
 
-/// С какого адреса система пошла бы в интернет. Пакетов при этом не отправляется.
-async fn own_address(any: IpAddr) -> Option<IpAddr> {
-    let probe = UdpSocket::bind((any, 0)).await.ok()?;
-    let far: IpAddr = match any {
-        IpAddr::V4(_) => Ipv4Addr::new(8, 8, 8, 8).into(),
-        IpAddr::V6(_) => Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888).into(),
+async fn seen_outside(wires: &[Wire], servers: &[SocketAddr]) -> Vec<SocketAddr> {
+    let ask = async |wire: Option<&Wire>| match wire {
+        Some(wire) => outside(wire, servers).await,
+        None => Vec::new(),
     };
-    let found = match probe.connect((far, 53)).await {
+    let (mut one, two) = tokio::join!(ask(wires.first()), ask(wires.get(1)));
+    one.extend(two);
+    one
+}
+
+/// С какого адреса система пошла бы в интернет. Пакетов при этом не отправляется.
+pub(crate) fn own_address(v4: bool) -> Option<IpAddr> {
+    let (any, far): (IpAddr, IpAddr) = if v4 {
+        (Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::new(8, 8, 8, 8).into())
+    } else {
+        let far = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+        (Ipv6Addr::UNSPECIFIED.into(), far.into())
+    };
+    let probe = UdpSocket::bind((any, 0)).ok()?;
+    let found = match probe.connect((far, 53)) {
         Ok(()) => probe.local_addr().ok()?.ip(),
         // Сети нет: остаются программы на этом же компьютере.
-        Err(_) if any.is_ipv4() => Ipv4Addr::LOCALHOST.into(),
+        Err(_) if v4 => Ipv4Addr::LOCALHOST.into(),
         Err(_) => return None,
     };
     (!found.is_unspecified()).then_some(found)
 }
 
-async fn outside(socket: &UdpSocket, servers: &[SocketAddr]) -> Option<SocketAddr> {
-    if servers.is_empty() {
-        return None;
+/// Под какими адресами сокет видят серверы. Больше одного — значит, для каждого нового
+/// собеседника порт будет другим.
+async fn outside(wire: &Wire, servers: &[SocketAddr]) -> Vec<SocketAddr> {
+    let mut left: Vec<SocketAddr> = Vec::new();
+    for server in servers.iter().filter(|server| server.is_ipv4() == wire.is_v4()) {
+        // Два имени одного сервера о сети ничего не скажут.
+        if left.len() < 3 && !left.iter().any(|known| known.ip() == server.ip()) {
+            left.push(*server);
+        }
     }
-    let id = p2c_crypto::random::<12>().ok()?;
-    let request = [&[0, 1, 0, 0][..], &COOKIE, &id].concat();
-    let end = Instant::now() + STUN;
+    let (mut seen, mut answered) = (Vec::new(), 0);
+    let Ok(id) = p2c_crypto::random::<12>() else { return seen };
+    let request = Writer::new(stun::BINDING | stun::REQUEST, &id).done();
+    let mut end = Instant::now() + STUN;
     let mut answer = [0; 512];
-    loop {
-        for server in servers.iter().take(3) {
-            let _ = socket.send_to(&request, server).await;
+    while !left.is_empty() && answered < 2 && Instant::now() < end {
+        for server in &left {
+            let _ = wire.send_to(&request, *server).await;
         }
         let again = (Instant::now() + REPEAT).min(end);
-        while let Ok(got) = timeout_at(again, socket.recv_from(&mut answer)).await {
+        while !left.is_empty()
+            && answered < 2
+            && let Ok(got) = timeout_at(again, wire.recv_from(&mut answer)).await
+        {
             // В Windows ошибка здесь означает лишь, что один из серверов недоступен.
             let Ok((length, from)) = got else { continue };
-            if servers.contains(&from)
-                && let Some(address) = mapped(&answer[..length], &id)
-            {
-                return Some(address);
+            let read = Reader::new(&answer[..length]).filter(|read| {
+                read.kind == stun::BINDING | stun::DONE && read.id == id && left.contains(&from)
+            });
+            if let Some(address) = read.and_then(|read| read.address(stun::MAPPED)) {
+                left.retain(|server| *server != from);
+                answered += 1;
+                end = end.min(Instant::now() + SECOND);
+                if !seen.contains(&address) {
+                    seen.push(address);
+                }
             }
         }
-        if Instant::now() >= end {
-            return None;
-        }
     }
-}
-
-/// Внешний адрес из ответа STUN (RFC 8489, XOR-MAPPED-ADDRESS).
-fn mapped(answer: &[u8], id: &[u8; 12]) -> Option<SocketAddr> {
-    if answer.get(..2)? != [1, 1] || answer.get(4..8)? != COOKIE || answer.get(8..20)? != id {
-        return None;
-    }
-    let mut rest = &answer[20..];
-    while let Some((head, body)) = rest.split_first_chunk::<4>() {
-        let length = usize::from(u16::from_be_bytes([head[2], head[3]]));
-        let value = body.get(..length)?;
-        if head[..2] == [0, 0x20] {
-            let mask = [&COOKIE[..], id].concat();
-            let open: Vec<u8> = value.get(4..)?.iter().zip(&mask).map(|(a, b)| a ^ b).collect();
-            let port = u16::from_be_bytes([value[2] ^ COOKIE[0], value[3] ^ COOKIE[1]]);
-            let ip: IpAddr = match value[1] {
-                1 => <[u8; 4]>::try_from(open).ok()?.into(),
-                2 => <[u8; 16]>::try_from(open).ok()?.into(),
-                _ => return None,
-            };
-            return Some(SocketAddr::new(ip, port));
-        }
-        rest = body.get(length.next_multiple_of(4)..)?;
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn outside_address_is_read_from_the_answer() {
-        // Пример из RFC 5769, раздел 2.2: 192.0.2.1:32853.
-        let id = [0xb7, 0xe7, 0xa7, 0x01, 0xbc, 0x34, 0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae];
-        let head = [&[1, 1, 0, 28][..], &COOKIE, &id].concat();
-        let software = [&[0x80, 0x22, 0, 11][..], b"test vector", b" "].concat();
-        let address = [0, 0x20, 0, 8, 0, 1, 0xa1, 0x47, 0xe1, 0x12, 0xa6, 0x43];
-        let answer = [head, software, address.to_vec()].concat();
-        assert_eq!(mapped(&answer, &id), Some("192.0.2.1:32853".parse().unwrap()));
-        assert_eq!(mapped(&answer, &[0; 12]), None, "ответ на чужой вопрос");
-        for length in 0..answer.len() {
-            assert_eq!(mapped(&answer[..length], &id), None);
-        }
-    }
+    seen
 }

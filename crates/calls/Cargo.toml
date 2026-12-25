@@ -17,6 +17,10 @@ ntgcalls-sys = "=4.0.0-rc03"
 log = "0.4"
 parking_lot.workspace = true
 
+[dev-dependencies]
+p2c-crypto.workspace = true
+p2c-direct.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 

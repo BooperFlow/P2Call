@@ -5,13 +5,23 @@
 //! стороны стучатся одновременно, пока не услышат друг друга. Содержимое пакетов и сам факт, что
 //! пакет наш, защищает [`Tunnel`].
 
+mod bridge;
 mod bulk;
 mod doors;
 mod link;
 mod near;
+mod relay;
+mod stun;
+mod swarm;
+mod wire;
 
+pub use bridge::Bridge;
 pub use bulk::{FileId, Gone, PIECE, Portion, Wish};
-pub use doors::Doors;
-pub use link::{Event, Giver, Link, Receipt};
+pub use doors::{Doors, Plan, Way};
+pub use link::{Carrier, Event, Giver, Link, Receipt};
 pub use near::{Near, Scope};
 pub use p2c_crypto::Tunnel;
+pub use relay::{Relay, RelayServer};
+
+#[cfg(test)]
+mod nat;

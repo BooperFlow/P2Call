@@ -152,6 +152,20 @@ pub struct IceServer {
     pub tcp: bool,
 }
 
+/// Какими дорогами движку можно искать собеседника.
+#[derive(Debug, Clone, Copy)]
+pub struct Paths<'a> {
+    pub servers: &'a [IceServer],
+    /// Можно ли напрямую, а не только через посредников из списка.
+    pub direct: bool,
+}
+
+impl Default for Paths<'_> {
+    fn default() -> Self {
+        Self { servers: &[], direct: true }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub(crate) const SAMPLE_RATE: u32 = 48_000;
 pub(crate) const VOICE_BITRATE: u32 = 64_000;

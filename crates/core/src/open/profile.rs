@@ -78,6 +78,7 @@ impl Core {
             self.keep_open(&online, news, heard),
             self.keep_mail(&online),
             self.keep_files(&online),
+            self.keep_roads(&online),
         ]);
         // Если интернета нет, друзья могут быть в этой же сети.
         self.greet(&online, None);

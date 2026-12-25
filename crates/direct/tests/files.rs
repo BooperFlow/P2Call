@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use p2c_crypto::CallKey;
-use p2c_direct::{Doors, Event, Gone, Link, PIECE, Tunnel};
+use p2c_direct::{Doors, Event, Gone, Link, PIECE, Plan, Tunnel};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -110,7 +110,10 @@ fn serve(doors: Doors, addresses: Vec<SocketAddr>, size: u64) -> tokio::task::Jo
 }
 
 async fn pair(road: Road, size: u64) -> (Link, tokio::task::JoinHandle<()>, Arc<Queue>) {
-    let (one, two) = (Doors::open(&[]).await.unwrap(), Doors::open(&[]).await.unwrap());
+    let (one, two) = (
+        Doors::open(&Plan::default()).await.unwrap(),
+        Doors::open(&Plan::default()).await.unwrap(),
+    );
     let local = |doors: &Doors| *doors.addresses.iter().find(|a| a.is_ipv4()).unwrap();
     let (near_one, near_two, queue) = network(local(&one), local(&two), road).await;
     let server = serve(one, vec![near_one], size);

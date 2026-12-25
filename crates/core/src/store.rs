@@ -16,6 +16,7 @@ use crate::files;
 use crate::keys::{self, Guard};
 use crate::mail::Parcel;
 use crate::model::{Contact, Profile, Server};
+use crate::road::MediaServer;
 
 const FILE: &str = "vault.bin";
 const LABEL: &str = "vault/1";
@@ -109,6 +110,8 @@ pub struct Account {
     /// Фото и файлы из переписки, по номерам их сообщений.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<Uuid, Held>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaServer>,
 }
 
 /// Файл из переписки: где он лежит или у кого его просить.

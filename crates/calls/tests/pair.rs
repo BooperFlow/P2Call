@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use p2c_calls::*;
+use p2c_crypto::CallKey;
+use p2c_direct::{Bridge, Doors, Event as LinkEvent, Link, Plan, Tunnel};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, interval, timeout};
 
@@ -62,8 +64,8 @@ async fn wait<T>(side: &mut Side, mut check: impl FnMut(EngineEvent) -> Option<T
 
 async fn connect(a: &mut Side, b: &mut Side, link: LinkId, keys: [u8; 2], tracks: [Tracks; 2]) {
     let [ours, theirs] = tracks;
-    b.engine.open(link, &[keys[1]; 256], false, &[], theirs).await.unwrap();
-    a.engine.open(link, &[keys[0]; 256], true, &[], ours).await.unwrap();
+    b.engine.open(link, &[keys[1]; 256], false, Paths::default(), theirs).await.unwrap();
+    a.engine.open(link, &[keys[0]; 256], true, Paths::default(), ours).await.unwrap();
 }
 
 async fn connected(side: &mut Side, wanted: LinkId) {
@@ -201,6 +203,53 @@ async fn voice_and_stream_run_side_by_side() {
     talk.iter().for_each(|task| task.abort());
 }
 
+/// Напрямую нельзя: звонок идёт по дороге, которую нашло соединение для писем.
+#[tokio::test(flavor = "multi_thread")]
+async fn call_crosses_the_bridge() {
+    let (one, two) = (Bridge::open(true).unwrap(), Bridge::open(false).unwrap());
+    let server = |bridge: &Bridge| {
+        let (ip, port) = (bridge.address.ip().to_string(), bridge.address.port());
+        let login = Some((bridge.user.clone(), bridge.password.clone()));
+        let (ipv4, ipv6) = if bridge.address.is_ipv4() { (ip, "") } else { ("".into(), &*ip) };
+        [IceServer { ipv4: ipv4.to_string(), ipv6: ipv6.to_owned(), port, login, tcp: false }]
+    };
+    let servers = [server(&one), server(&two)];
+    let plan = Plan::default();
+    let (doors_one, doors_two) =
+        (Doors::open(&plan).await.unwrap(), Doors::open(&plan).await.unwrap());
+    let (to_one, to_two) = (doors_one.way(), doors_two.way());
+    let (one, two) = (Arc::new(one), Arc::new(two));
+    let link = |bridge: &Arc<Bridge>, doors, first, way| {
+        let (frames, count) = (bridge.clone(), Arc::new(AtomicUsize::new(0)));
+        let carried = count.clone();
+        let tunnel = Tunnel::new(&CallKey::new(vec![6; 256]), first);
+        let link = Link::start(doors, tunnel, way, move |event| {
+            if let LinkEvent::Frame(frame) = event {
+                carried.fetch_add(1, Relaxed);
+                frames.deliver(&frame);
+            }
+        });
+        bridge.attach(link.carrier());
+        (link, count)
+    };
+    let (_link_one, count_one) = link(&one, doors_one, true, to_two);
+    let (_link_two, count_two) = link(&two, doors_two, false, to_one);
+
+    let ([a, mut b], _) = sides(Duration::from_millis(40));
+    let only = |servers| Paths { servers, direct: false };
+    let stream = Tracks { stereo: true, video: Some(Video::Frames(SIZE)) };
+    let started = Instant::now();
+    b.engine.open(STREAM, &[5; 256], false, only(&servers[1]), Tracks::default()).await.unwrap();
+    a.engine.open(STREAM, &[5; 256], true, only(&servers[0]), stream).await.unwrap();
+    connected(&mut b, STREAM).await;
+    println!("через мост соединились за {:?}", started.elapsed());
+    let play = [hum(a.engine.clone(), STREAM, 2), show(a.engine.clone(), STREAM)];
+    sees(&mut b, STREAM).await;
+    hears(&mut b, STREAM).await;
+    play.iter().for_each(|task| task.abort());
+    assert!(count_one.load(Relaxed) > 5 && count_two.load(Relaxed) > 100, "шло не по мосту");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sides_with_different_keys_never_connect() {
     let ([mut a, mut b], _) = sides(Duration::from_millis(10));
@@ -223,8 +272,8 @@ async fn viewers_share_one_compression_but_never_a_foreign_picture() {
     a.engine.set_encoder(Some(PROCESSOR.to_owned()));
     let video = Tracks { stereo: true, video: Some(Video::Frames(LARGE)) };
     for link in SCREEN.into_iter().chain(CAMERA) {
-        b.engine.open(link, &[3; 256], false, &[], Tracks::default()).await.unwrap();
-        a.engine.open(link, &[3; 256], true, &[], video.clone()).await.unwrap();
+        b.engine.open(link, &[3; 256], false, Paths::default(), Tracks::default()).await.unwrap();
+        a.engine.open(link, &[3; 256], true, Paths::default(), video.clone()).await.unwrap();
     }
     let feeds = [(Capture::Screen, SCREEN.to_vec(), 200u8), (Capture::Camera, CAMERA.to_vec(), 60)];
     let feeds = feeds.map(|(capture, links, light)| {

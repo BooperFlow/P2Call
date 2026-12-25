@@ -25,7 +25,9 @@ fn start_logging() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| "warn,p2call_lib=info,p2c_core=info,p2c_audio=info".into());
+            .unwrap_or_else(|_| "warn,p2call_lib=info,p2c_core=info,p2c_audio=info".into())
+            // Движок звонков в подробных записях называет пароли посредников и чужие адреса.
+            .add_directive("ntgcalls=warn".parse().expect("правило записано верно"));
         let log = tracing_subscriber::fmt().with_env_filter(filter);
         #[cfg(not(target_os = "android"))]
         log.with_writer(std::io::stderr).init();

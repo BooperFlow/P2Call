@@ -86,11 +86,11 @@ impl CallEngine {
         link: LinkId,
         key: &[u8],
         outgoing: bool,
-        servers: &[IceServer],
+        paths: Paths<'_>,
         tracks: Tracks,
     ) -> Result<()> {
-        let key = key.to_vec();
-        let servers = serde_json::Value::from_iter(servers.iter().map(|server| {
+        let (key, direct) = (key.to_vec(), paths.direct);
+        let servers = serde_json::Value::from_iter(paths.servers.iter().map(|server| {
             let (username, password) = server.login.clone().unzip();
             json!({
                 "ipv4": server.ipv4, "ipv6": server.ipv6, "port": server.port,
@@ -107,11 +107,12 @@ impl CallEngine {
             env.call_static_method(
                 bridge,
                 "open",
-                "(J[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                "(J[BZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
                 &[
                     jlong::from(link).into(),
                     (&key).into(),
                     outgoing.into(),
+                    direct.into(),
                     (&servers).into(),
                     (&tracks).into(),
                     (&protocol).into(),
