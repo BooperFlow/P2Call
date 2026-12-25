@@ -9,6 +9,7 @@ class P2CallApp : Application() {
         System.loadLibrary("p2call_lib")
         CallBridge.start(this)
         AudioBridge.start(this)
+        Files.start(this)
         Notifier.start(this)
     }
 }

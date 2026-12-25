@@ -2,7 +2,7 @@
 
 import { face, h, icon, tool } from "./dom.js";
 import { volume } from "./tiles.js";
-import { app, ask, baseOf, connection, copied, credentials, dm, handle, notice, openChat, please } from "./app.js";
+import { app, ask, badge, baseOf, connection, copied, credentials, dm, handle, notice, openChat, please } from "./app.js";
 import { OPEN, forgetFriend, openCard } from "./open.js";
 
 export function open(title, parts, { wide = false, onclose } = {}) {
@@ -42,10 +42,10 @@ export function form(title, parts, submit, onsubmit) {
 export const text = (options) => h("input", { type: "text", autocomplete: "off", spellcheck: false, required: true, ...options });
 export const button = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
 
-export function confirmed(title, about, yes) {
+export function confirmed(title, about, yes, kind = "danger") {
   return new Promise((resolve) => {
     let answer = false;
-    const dialog = open(title, [h("p.soft", about), h("div.actions", button("Отмена", () => dialog.close()), button(yes, () => { answer = true; dialog.close(); }, "danger"))], { onclose: () => resolve(answer) });
+    const dialog = open(title, [h("p.soft", about), h("div.actions", button("Отмена", () => dialog.close()), button(yes, () => { answer = true; dialog.close(); }, kind))], { onclose: () => resolve(answer) });
   });
 }
 
@@ -75,7 +75,7 @@ export async function personCard(person, device) {
   });
   const blocked = Boolean(chat?.blocked);
   const dialog = open(person.name, [
-    h("div.row", face(person), h("span.soft", handle(person))),
+    h("div.row", face(person), h("span.soft.grow.cut", handle(person)), badge(base)),
     got && [volume("Громкость голоса", person, false, got.value), volume("Громкость стрима", person, true, got.value)],
     h("div.actions",
       app.chat !== dm(person) && button("Написать", talk),
@@ -151,6 +151,7 @@ export function serverCard(server) {
     form("Переименовать сервер", h("label.field", "Название", title), "Сохранить", () => ask("rename_server", { base, server: id, title: title.value }));
   };
   const dialog = open(server.name, [
+    badge(base),
     h("div.stack", h("h3", "Приглашение"), invite,
       h("div.actions", server.mine && button("Сменить код", async () => {
         const got = await please("renew_invite", { base, server: id });
@@ -346,7 +347,7 @@ export async function settings() {
   const guard = { system: android ? "Ключ хранилища защищён системой Android." : "Ключ хранилища лежит в системной связке ключей.", file: "Системная связка ключей недоступна, поэтому ключ хранилища лежит в файле рядом с данными. Прочитать его может любой, у кого есть доступ к вашей учётной записи на этом компьютере." }[app.state.guard];
   const bases = h("div.choices", app.state.bases.map((base) => h("button.item", { type: "button", onclick: () => { dialog.close(); base.open ? openCard() : baseCard(base.id); } },
     base.signed ? face(base.me) : icon("people"),
-    h("div.grow", h("div.cut", base.signed ? base.me.name : "Вход не выполнен"), h("div.soft.small.cut", base.name)), icon("gear"))));
+    h("div.grow", h("div.cut", base.signed ? base.me.name : "Вход не выполнен"), badge(base.id) || h("div.soft.small.cut", base.name)), icon("gear"))));
 
   const dialog = open("Настройки", [
     h("div.stack", h("h3", "Аккаунты и базы"), bases, h("div.actions", button("Подключить ещё одну базу", () => { dialog.close(); newBase(); }))),

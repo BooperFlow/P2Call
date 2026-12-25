@@ -27,6 +27,7 @@ tauri-plugin-opener = "2"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["serde"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # ksni рисует значок у часов в Linux сам, без библиотеки appindicator. Версия взята из общего
@@ -42,6 +43,7 @@ gtk = "0.19"
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

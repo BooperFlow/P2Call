@@ -121,7 +121,7 @@ fn free_name(wanted: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
 }
 
 /// Имя придумал собеседник: оно не должно ни вывести из папки, ни притвориться чем-то другим.
-pub(crate) fn clean_name(name: &str) -> String {
+pub fn file_name(name: &str) -> String {
     let hidden = |c: char| {
         // Невидимые знаки и перемена направления письма: «отчётfdp.exe» выглядел бы как PDF.
         c.is_control()
@@ -337,7 +337,7 @@ impl Core {
     ) -> Result<()> {
         let online = self.online(base)?;
         let id = Uuid::new_v4();
-        let mut card = FileCard { name: clean_name(name), size: held.size, photo: None };
+        let mut card = FileCard { name: file_name(name), size: held.size, photo: None };
         if let Some((data, size)) = photo {
             self.keep_photo(id, &data)?;
             card.photo = Some(size);
@@ -907,9 +907,9 @@ mod tests {
             ("a.txt. . ", "a.txt"),
             ("\n\t", "файл"),
         ] {
-            assert_eq!(clean_name(given), clean, "{given:?}");
+            assert_eq!(file_name(given), clean, "{given:?}");
         }
-        let long = clean_name(&format!("{}.tar", "ы".repeat(500)));
+        let long = file_name(&format!("{}.tar", "ы".repeat(500)));
         assert!(long.len() < 200 && long.ends_with("ы.tar"));
     }
 

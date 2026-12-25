@@ -23,6 +23,8 @@ pub struct App {
     /// Разговор, который попросили открыть, пока окна ещё не было.
     /// Ссылка друга, которой открыли приложение, пока страницы ещё не было.
     invite: Mutex<Option<String>>,
+    /// Файлы, которые бросили на окно и о которых ещё не решили.
+    pub dropped: Mutex<Vec<crate::share::Picked>>,
     requested: Mutex<Option<String>>,
     #[cfg(target_os = "android")]
     staying: Mutex<Option<bool>>,
@@ -60,7 +62,13 @@ impl App {
                     app.on_event(event);
                 }
             });
-            Core::new(Options::new(dir, Guard::System), emit)
+            #[allow(unused_mut)]
+            let mut options = Options::new(dir, Guard::System);
+            #[cfg(target_os = "android")]
+            {
+                options.disk = Arc::new(crate::share::Places);
+            }
+            Core::new(options, emit)
         })?;
         let app = Arc::new(Self {
             core,
@@ -69,6 +77,7 @@ impl App {
             visible: AtomicBool::new(false),
             requested: Mutex::default(),
             invite: Mutex::default(),
+            dropped: Mutex::default(),
             #[cfg(target_os = "android")]
             staying: Mutex::default(),
             #[cfg(windows)]
@@ -102,13 +111,15 @@ impl App {
             Event::Alert(alert) => {
                 if self.core.settings().notify {
                     let key = format!("{}/{}", alert.base, alert.chat);
-                    let note = Note { key, title: alert.title, text: alert.text, ring: false };
+                    let title = self.with_base(alert.title, &alert.base);
+                    let note = Note { key, title, text: alert.text, ring: false };
                     spawn("уведомление", async move { notify::show(note).await });
                 }
             }
             Event::Ringing(Some(caller)) => {
                 let text = "Входящий звонок".to_owned();
-                let note = Note { key: RING.into(), title: caller.person.name, text, ring: true };
+                let title = self.with_base(caller.person.name, &caller.base);
+                let note = Note { key: RING.into(), title, text, ring: true };
                 spawn("звонок", async move { notify::show(note).await });
                 #[cfg(not(target_os = "android"))]
                 if self.core.settings().ring_flash {
@@ -121,6 +132,21 @@ impl App {
                 crate::tray::flash(false);
             }
             _ => {}
+        }
+    }
+
+    /// Когда баз несколько, уведомление говорит, из какой оно.
+    fn with_base(&self, title: String, base: &str) -> String {
+        let bases = self.core.state().bases;
+        match bases.iter().find(|known| known.id == base) {
+            Some(known) if bases.len() > 1 => {
+                let name = known.title.clone().unwrap_or_else(|| match known.open {
+                    Some(_) => "без аккаунта".to_owned(),
+                    None => known.id.clone(),
+                });
+                format!("{title} ({name})")
+            }
+            _ => title,
         }
     }
 

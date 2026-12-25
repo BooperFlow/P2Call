@@ -3,6 +3,7 @@
 import { copy, face, h, icon, linked, tool } from "./dom.js";
 import { baseCard, confirmed, newBase, newChannel, newPerson, newServer, personCard, safety, serverCard, settings, signIn, startStream } from "./dialogs.js";
 import { ask, notice, please } from "./link.js";
+import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, term, timerCard } from "./files.js";
 import { OPEN, askAboutMeets, begin, beginning, continueInvite, drawOpen, invited, openCard } from "./open.js";
 import { cannotPin, closeMenu, hideWhenIdle, openMenu, volume } from "./tiles.js";
 import { playVideo } from "./video.js";
@@ -48,6 +49,15 @@ function adopt(state) {
 }
 
 export const baseOf = (id) => app.state.bases.find((base) => base.id === id);
+/** Цветная метка с именем базы: по ней видно, откуда человек, сервер или звонок. Пока база одна,
+ *  отличать её не от чего. */
+export function badge(id) {
+  const at = app.state.bases.findIndex((base) => base.id === id);
+  if (at < 0 || app.state.bases.length < 2) return null;
+  const { name } = app.state.bases[at];
+  return h("span.badge", { class: hue(id), title: name }, icon(id === OPEN ? "people" : "base"), h("span.cut", name));
+}
+const hue = (id) => (id === OPEN ? "b-open" : `b${app.state.bases.findIndex((base) => base.id === id) % 6}`);
 /** Логин есть только у тех, кто в базе. */
 export const handle = (person) => (person.username ? `@${person.username}` : "Без аккаунта");
 export const dm = (person) => `${person.base}/dm:${person.id}`;
@@ -232,6 +242,7 @@ function buildFrame() {
     "aria-label": "Сообщение",
     maxLength: 4000,
     oninput: fitInput,
+    onpaste: (event) => onPaste(event, spot()),
     onkeydown: (event) => {
       // На телефоне Enter переводит строку: для отправки там есть кнопка.
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing && app.platform !== "android") {
@@ -240,8 +251,13 @@ function buildFrame() {
       }
     },
   });
+  parts.attach = tool("clip", "Отправить фото или файлы", async () => {
+    parts.attach.disabled = true;
+    await attach(split(app.chat));
+    parts.attach.disabled = false;
+  });
   parts.talk = h("section.talk", { "aria-label": "Чат" }, parts.messages,
-    h("form.composer", { onsubmit: (event) => { event.preventDefault(); send(); } }, parts.input,
+    h("form.composer", { onsubmit: (event) => { event.preventDefault(); send(); } }, parts.attach, parts.input,
       h("button.send", { type: "submit", "aria-label": "Отправить", title: "Отправить" }, icon("send"))));
   parts.body = h("div.body", parts.stage, parts.talk);
   parts.main = h("main.main", parts.head, parts.caution, parts.body, parts.empty);
@@ -318,8 +334,8 @@ function renderList() {
   const drawn = state.bases.map((base) => {
     const parts = base.open ? drawOpen(base, item, (chat) => friend(chat, item, false), many) : base.signed ? drawBase(base, item) : [h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/enter` }, onclick: () => signIn(base) }, icon("people"), "Войти в аккаунт"))];
     if (!many) return parts;
-    return h("section.base", { "aria-label": base.name },
-      h("header", h("div.grow", h("h2.cut", base.name), base.signed && h("div.small.cut", { class: base.online ? "soft" : "warm" }, base.online ? (base.open ? base.me.name : handle(base.me)) : "Нет связи, подключаемся…")),
+    return h("section.base", { "aria-label": base.name, class: hue(base.id) },
+      h("header", h("div.grow", h("h2", badge(base.id)), base.signed && h("div.small.cut", { class: base.online ? "soft" : "warm" }, base.online ? (base.open ? base.me.name : handle(base.me)) : "Нет связи, подключаемся…")),
         base.open ? tool("more", "Без аккаунта", openCard) : tool("more", `База ${base.name}`, () => baseCard(base.id))),
       parts);
   });
@@ -330,8 +346,8 @@ function renderList() {
   if (focus) frame.list.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 
   const { me } = place(app.chat)?.base ?? state.bases.find((base) => base.signed);
-  frame.me.replaceChildren(...[face(me), h("div.grow", h("div.cut", me.name), h("div.soft.small.cut", many && me.username ? `${handle(me)}, ${baseOf(me.base).name}` : handle(me))),
-    app.update.state === "ready" && h("button.button.main", { type: "button", onclick: () => please("install_update") }, "Обновить"),
+  frame.me.replaceChildren(...[face(me), h("div.grow", h("div.cut", me.name), h("div.soft.small.cut", handle(me))),
+    badge(me.base), app.update.state === "ready" && h("button.button.main", { type: "button", onclick: () => please("install_update") }, "Обновить"),
     tool("gear", "Настройки", () => settings())].filter(Boolean));
   markSpeaking();
 }
@@ -389,15 +405,22 @@ function renderHead() {
   frame.head.hidden = false;
   const { base, person, channel, server } = here;
   const calling = sameCall(here);
+  const timer = (person ?? channel).timer ?? 0;
+  const clearing = (person ? !person.asks && !person.blocked : server.mine || timer > 0) && tool("clock", timer ? `Автоудаление: ${term(timer)}` : "Автоудаление", () => {
+    if (person || server.mine) timerCard({ ...split(app.chat), timer, channel });
+    else notice(`Сообщения в этом канале удаляются через ${term(timer)}. Срок выбирает владелец сервера`);
+  }, timer ? "lit" : "");
   frame.head.replaceChildren(
     tool("back", "К списку", goBack, "back"),
     person ? face(person, "small") : icon(channel.kind === "voice" ? "voice" : "hash"),
-    h("div.grow", h("h2.cut", here.title), h("div.soft.small.cut", [...new Set([person ? handle(person) : server.name, app.state.bases.length > 1 && base.name])].filter(Boolean).join(", "))),
+    h("div.grow", h("h2.cut", here.title), h("div.row.small", h("span.soft.cut", person ? handle(person) : server.name), badge(base.id))),
     ...(person ? [
+      clearing,
       tool(person.trust === "verified" ? "shieldOk" : "shield", "Проверить шифрование", () => safety(person)),
       !calling && tool("phone", "Позвонить", () => please("call", { base: base.id, user: person.id })),
       tool("more", "О человеке", () => personCard(person)),
     ] : [
+      clearing,
       channel.kind === "voice" && !calling && h("button.button.main", { type: "button", onclick: () => please("join", { base: base.id, server: server.id, channel: channel.id }) }, "Войти"),
       server.mine && tool("more", "Канал", () => channelCard(server, channel)),
     ]).filter(Boolean),
@@ -459,12 +482,19 @@ function goBack() {
 
 window.addEventListener("popstate", () => openChat(null, false));
 
+/** Куда отправлять то, что вставили или бросили на окно. */
+const spot = () => {
+  const here = place(app.chat);
+  return here && { ...split(app.chat), title: here.title };
+};
+
 const callName = (call) => (call.user ? dm(call.user) : ch(call.base, call.channel));
 
 async function showChat() {
   const { chat } = app;
   view();
   frame.messages.replaceChildren();
+  forgetFiles();
   frame.input.value = drafts.get(chat) ?? "";
   fitInput();
   lastShown = null;
@@ -487,6 +517,7 @@ async function loadLast(down) {
   const { messages: list } = frame;
   const above = list.scrollHeight - list.scrollTop;
   page = { start: got.value.start, busy: false };
+  remember(got.value.files);
   list.replaceChildren(...drawMessages(got.value.messages, null, got.value.waiting));
   lastShown = got.value.messages.at(-1) ?? null;
   list.scrollTop = down ? list.scrollHeight : list.scrollHeight - above;
@@ -502,6 +533,7 @@ async function loadOlder() {
   const got = await please("history", { base: place.base, chat: place.chat, before: page.start });
   if (!got || app.chat !== chat || mine !== loading) return;
   const height = frame.messages.scrollHeight;
+  remember(got.value.files);
   frame.messages.prepend(...drawMessages(got.value.messages, null, got.value.waiting));
   frame.messages.scrollTop += frame.messages.scrollHeight - height;
   page = { start: got.value.start, busy: false };
@@ -524,6 +556,13 @@ function onMessage({ base, chat: inner, waiting, between, message }) {
   list.append(...drawMessages([message], lastShown, waiting ? [message.id] : []));
   lastShown = message;
   if (near || message.from === baseOf(base)?.me.id) list.scrollTop = list.scrollHeight;
+}
+
+/** У сообщений вышел срок. */
+function onGone({ base, chat }) {
+  if (`${base}/${chat}` !== app.chat || !frame) return;
+  const { scrollHeight, scrollTop, clientHeight } = frame.messages;
+  loadLast(scrollHeight - scrollTop - clientHeight < 120);
 }
 
 /** Первый из адресатов получил сообщение: ждать больше нечего. */
@@ -557,13 +596,13 @@ function drawMessages(messages, previous = null, waiting = []) {
     if (event) {
       drawn.push(h("div.event", `${event}, ${clock(at)}`));
     } else {
-      const talk = previous && ["text", "unreadable"].includes(previous.body.kind);
+      const talk = previous && ["text", "file", "unreadable"].includes(previous.body.kind);
       const first = newDay || !talk || previous.from !== from || at - previous.at > 5 * 60 * 1000;
       const person = who(from);
       const odd = body.kind === "unreadable";
       drawn.push(h("article.message", { class: first ? "first" : "", title: first ? "" : clock(at) },
         first && [face(person), h("header", h("strong.cut", person.name), h("time", clock(at)))],
-        h("div.text", { class: odd ? "odd" : "" }, odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })),
+        h("div.text", { class: odd ? "odd" : "" }, body.kind === "file" ? drawFile(person.base ?? place(app.chat).base.id, message.id, body.file) : odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })),
           waiting.includes(message.id) && h("span.waiting", { title: "Уйдёт, когда собеседник будет в сети", "aria-label": "Ещё не доставлено", role: "img", data: { waiting: message.id } }, icon("clock")))));
     }
     previous = message;
@@ -571,7 +610,11 @@ function drawMessages(messages, previous = null, waiting = []) {
   return drawn;
 }
 
-function eventText({ body }) {
+function eventText({ body, from }) {
+  if (body.kind === "timer") {
+    const { name } = who(from);
+    return body.seconds ? `${name}: сообщения удаляются через ${term(body.seconds)}` : `${name}: автоудаление выключено`;
+  }
   if (body.kind === "new_device") return "У собеседника новое устройство. Чтобы убедиться, что это правда он, сверьте код безопасности";
   if (body.kind !== "call") return null;
   if (body.seconds === null) return body.mine ? "Звонок без ответа" : "Пропущенный звонок";
@@ -646,7 +689,7 @@ function renderCall() {
         if (away.user) await please("open_chat", { base, user: away.user });
         openChat(away.user ? dm({ base, id: away.user }) : ch(base, away.channel));
       };
-      frame.live.replaceChildren(h("div.grow", h("strong", "Разговор на другом устройстве"), h("span.small.cut", away.title)),
+      frame.live.replaceChildren(h("div.grow", h("strong", "Разговор на другом устройстве"), h("span.small.cut", away.title), badge(away.base)),
         h("button.button.main", { type: "button", onclick: resume }, "Продолжить здесь"));
     }
     closeMenu();
@@ -666,7 +709,7 @@ function renderCall() {
       app.stageOpen = true;
       render();
     };
-    frame.live.replaceChildren(h("button.grow", { type: "button", onclick: back }, h("strong", phase), h("span.small.cut", call.title)),
+    frame.live.replaceChildren(h("button.grow", { type: "button", onclick: back }, h("strong", phase), h("span.small.cut", call.title)), badge(call.base),
       tool(call.muted ? "micOff" : "mic", call.muted ? "Включить микрофон" : "Выключить микрофон", () => please("mute", { on: !call.muted }), call.muted ? "off" : ""),
       tool("hangUp", "Выйти", () => please("leave"), "off"));
     return;
@@ -873,7 +916,7 @@ function ring(person) {
     }
   };
   const dialog = h("dialog.ring", { "aria-label": "Входящий звонок", oncancel: (event) => event.preventDefault() },
-    h("div.inner", h("p.soft", "Входящий звонок"), face(person), h("h1", person.name), h("p.soft", [...new Set([handle(person), app.state.bases.length > 1 && baseOf(person.base)?.name])].filter(Boolean).join(", ")),
+    h("div.inner", h("p.soft", "Входящий звонок"), face(person), h("h1", person.name), h("p.soft", handle(person)), badge(person.base),
       h("div.actions", h("button.button.danger", { type: "button", onclick: answer("decline") }, icon("hangUp"), "Отклонить"),
         h("button.button.main", { type: "button", onclick: answer("accept") }, icon("phone"), "Ответить"))));
   dialog.addEventListener("close", () => dialog.remove());
@@ -942,6 +985,8 @@ const handlers = {
   },
   message: onMessage,
   delivered: onDelivered,
+  gone: onGone,
+  file: onFile,
   speaking(devices) {
     app.speaking = new Set(devices);
     markSpeaking();
@@ -982,6 +1027,7 @@ await tauri.event.listen("popped", ({ payload }) => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && leaveFull && !document.querySelector("dialog[open]")) fullScreen(false);
 });
+await tauri.event.listen("dropped", ({ payload }) => onDropped(payload, spot()));
 await tauri.event.listen("open", ({ payload }) => requested(payload));
 await tauri.event.listen("invite", () => ask("take_invite").then(invited));
 document.addEventListener("visibilitychange", view);

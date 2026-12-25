@@ -78,17 +78,20 @@ internal object Prompts {
         fromActivity<Unit> { activity, done -> activity.askScreen(page) { _, _ -> done(Unit) } }
     }
 
+    /** Системное окно с файлами. Пусто — человек передумал. */
+    fun document(page: Intent): Intent? = fromActivity<Intent?> { activity, done ->
+        activity.askScreen(page) { code, answer ->
+            done(answer.takeIf { code == Activity.RESULT_OK })
+        }
+    }
+
     /** Система сама спрашивает, куда положить файл. `false` — человек передумал. */
     fun saveFile(context: Context, name: String, data: ByteArray): Boolean {
         val page = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/octet-stream")
             .putExtra(Intent.EXTRA_TITLE, name)
-        val place = fromActivity<Uri?> { activity, done ->
-            activity.askScreen(page) { code, answer ->
-                done(answer?.data.takeIf { code == Activity.RESULT_OK })
-            }
-        } ?: return false
+        val place = document(page)?.data ?: return false
         val file = checkNotNull(context.contentResolver.openOutputStream(place)) { "файл не открылся" }
         file.use { it.write(data) }
         return true

@@ -8,8 +8,10 @@ use p2c_core::{ChannelKind, Settings, StreamRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri_plugin_opener::OpenerExt;
+use uuid::Uuid;
 
 use crate::app::App;
+use crate::share;
 use crate::update;
 
 #[derive(Deserialize)]
@@ -148,6 +150,49 @@ pub enum Ask {
     ForgetHistory {
         base: String,
         chat: String,
+    },
+    /// Через сколько секунд удалять новые сообщения; ноль — никогда.
+    SetTimer {
+        base: String,
+        chat: String,
+        seconds: u32,
+    },
+    // Фото и файлы: по имени их просить нельзя, выбирает всегда человек.
+    /// Открывает системное окно выбора и отправляет выбранное.
+    SendFiles {
+        base: String,
+        chat: String,
+    },
+    /// Отправляет то, что бросили на окно.
+    SendDropped {
+        base: String,
+        chat: String,
+    },
+    DropDropped,
+    /// Картинка из буфера обмена, в base64.
+    SendPicture {
+        base: String,
+        chat: String,
+        name: String,
+        data: String,
+    },
+    SaveFile {
+        base: String,
+        id: Uuid,
+        title: String,
+    },
+    ResumeFile {
+        base: String,
+        id: Uuid,
+        title: String,
+    },
+    PauseFile {
+        base: String,
+        id: Uuid,
+    },
+    ShowFile {
+        base: String,
+        id: Uuid,
     },
     /// Какой разговор перед глазами: `chat` пуст, если никакого.
     View {
@@ -305,6 +350,26 @@ pub async fn frame(key: String, after: u32, width: u32) -> tauri::ipc::Response 
     tauri::ipc::Response::new(frame)
 }
 
+/// Фото из переписки, байт в байт; пустой ответ — его здесь нет.
+#[tauri::command]
+pub async fn photo(base: String, id: Uuid) -> tauri::ipc::Response {
+    let read = tokio::task::spawn_blocking(move || {
+        App::get().context("приложение ещё запускается")?.core.photo(&base, id)
+    });
+    let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
+    tauri::ipc::Response::new(data.unwrap_or_else(|error| {
+        tracing::info!("фото: {error:#}");
+        Vec::new()
+    }))
+}
+
+/// Начинает сохранять файл; `false` — человек не выбрал место.
+async fn save_file(app: &App, base: &str, id: Uuid, title: &str) -> Result<Value> {
+    let Some(place) = share::place_for(app, title).await? else { return Ok(json!(false)) };
+    app.core.save_file(base, id, place).await?;
+    Ok(json!(true))
+}
+
 async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Value> {
     let core = &app.core;
     let voice = core.voice();
@@ -386,6 +451,28 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::History { base, chat, before } => json!(core.history(&base, &chat, before)?),
         Ask::Send { base, chat, text } => json!(core.send(&base, &chat, &text).await?),
         Ask::ForgetHistory { base, chat } => json!(core.forget_history(&base, &chat)?),
+        Ask::SetTimer { base, chat, seconds } => {
+            json!(core.set_timer(&base, &chat, seconds).await?)
+        }
+        Ask::SendFiles { base, chat } => {
+            json!(core.send_files(&base, &chat, share::pick(app).await?).await?)
+        }
+        Ask::SendDropped { base, chat } => {
+            json!(core.send_files(&base, &chat, app.take_dropped()).await?)
+        }
+        Ask::DropDropped => json!(app.take_dropped().is_empty()),
+        Ask::SendPicture { base, chat, name, data } => {
+            json!(core.send_picture(&base, &chat, &name, share::read_paste(&data)?).await?)
+        }
+        Ask::SaveFile { base, id, title } => save_file(app, &base, id, &title).await?,
+        Ask::ResumeFile { base, id, title } => match core.resume_file(&base, id)? {
+            true => json!(true),
+            false => save_file(app, &base, id, &title).await?,
+        },
+        Ask::PauseFile { base, id } => json!(core.pause_file(&base, id)?),
+        Ask::ShowFile { base, id } => {
+            json!(share::show(app, &core.file_place(&base, id)?).await?)
+        }
         // Пока окно спрятано, ничего не прочитано, что бы ни было на нём открыто.
         Ask::View { base, chat } => {
             let place = chat.filter(|_| app.is_visible()).map(|chat| (base, chat));

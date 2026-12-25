@@ -29,7 +29,7 @@ pub use p2c_calls as calls;
 pub use p2c_direct::Scope;
 pub use p2c_net::explain;
 pub use p2c_shared as shared;
-pub use shelf::{Disk, FileCard, Folders, free_place};
+pub use shelf::{Disk, FileCard, Folders, file_name, free_place};
 pub use store::{Settings, Trust};
 pub use voice::StreamRequest;
 

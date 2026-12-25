@@ -14,7 +14,7 @@ use crate::core::{Core, Online, channel, dm, now};
 use crate::history::{Added, Body, Message, Page};
 use crate::mail::Lane;
 use crate::model::*;
-use crate::shelf::{FileCard, clean_name};
+use crate::shelf::{FileCard, file_name};
 use crate::store::{Account, Chat, Person, Trust};
 
 /// Сколько верить тому, что сервер сказал о ключах: новое устройство должно получать письма.
@@ -32,7 +32,7 @@ fn message(id: Uuid, from: &str, at: i64, note: Note, device: String) -> Message
     let body = match (file, timer) {
         (_, Some(seconds)) => Body::Timer { seconds },
         (Some(file), _) => {
-            let name = clean_name(&file.name);
+            let name = file_name(&file.name);
             Body::File { file: FileCard { name, ..file }, device }
         }
         _ => Body::Text { text },

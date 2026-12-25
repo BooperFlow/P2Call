@@ -8,6 +8,7 @@ mod java;
 #[cfg(target_os = "android")]
 mod logcat;
 mod notify;
+mod share;
 #[cfg(not(target_os = "android"))]
 mod tray;
 mod update;
@@ -88,6 +89,11 @@ pub fn run() {
                 }
                 // Окно стрима не должно удерживать программу, которую закрыли.
                 tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
+                tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                    if let Some(app) = App::get() {
+                        share::drop_in(app, paths);
+                    }
+                }
                 tauri::WindowEvent::Focused(focused) => {
                     if let Some(app) = App::get() {
                         app.seen(*focused);
@@ -98,7 +104,7 @@ pub fn run() {
             #[cfg(target_os = "android")]
             let _ = (window, event);
         })
-        .invoke_handler(tauri::generate_handler![commands::ask, commands::frame])
+        .invoke_handler(tauri::generate_handler![commands::ask, commands::frame, commands::photo])
         .build(tauri::generate_context!())
         .expect("не удалось запустить P2Call");
     #[cfg(target_os = "android")]

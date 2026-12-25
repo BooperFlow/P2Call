@@ -28,16 +28,21 @@ impl Bridge {
         &'static self,
         action: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<T> + Send + 'static,
     ) -> Result<T> {
-        tokio::task::spawn_blocking(move || {
-            let (vm, class) =
-                self.java.get().with_context(|| format!("{}: ещё не готово", self.name))?;
-            let mut env = vm.attach_current_thread()?;
-            env.with_local_frame(16, |env| -> Result<T> {
-                // SAFETY: в `java` лежит глобальная ссылка именно на класс.
-                let class = unsafe { JClass::from_raw(class.as_obj().as_raw()) };
-                action(env, &class).map_err(|error| p2c_core::calls::platform::describe(env, error))
-            })
+        tokio::task::spawn_blocking(move || self.call_now(action)).await?
+    }
+
+    /// То же, но не отпуская поток: для тех, кто и так работает в отдельном.
+    pub fn call_now<T>(
+        &self,
+        action: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<T>,
+    ) -> Result<T> {
+        let (vm, class) =
+            self.java.get().with_context(|| format!("{}: ещё не готово", self.name))?;
+        let mut env = vm.attach_current_thread()?;
+        env.with_local_frame(16, |env| -> Result<T> {
+            // SAFETY: в `java` лежит глобальная ссылка именно на класс.
+            let class = unsafe { JClass::from_raw(class.as_obj().as_raw()) };
+            action(env, &class).map_err(|error| p2c_core::calls::platform::describe(env, error))
         })
-        .await?
     }
 }

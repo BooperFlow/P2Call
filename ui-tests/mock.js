@@ -54,6 +54,15 @@
       { id: "c2", from: "me", at: now - 5 * 60000, body: { kind: "call", mine: true, seconds: 3725 } },
     ],
   };
+  history["dm:vera"] = [
+    { id: "ph", from: "vera", at: now - 9 * 60000, body: { kind: "file", device: "dv", file: { name: "закат.png", size: 5400000, photo: [1600, 900] } } },
+    { id: "pw", from: "vera", at: now - 8 * 60000, body: { kind: "file", device: "dv", file: { name: "ещё.png", size: 5400000, photo: [600, 1200] } } },
+    { id: "f1", from: "vera", at: now - 7 * 60000, body: { kind: "file", device: "dv", file: { name: "проект с очень длинным именем, которое никуда не влезает.zip", size: 7.5e9 } } },
+    { id: "f2", from: "me", at: now - 6 * 60000, body: { kind: "file", device: "me", file: { name: "смета.xlsx", size: 48000 } } },
+    { id: "t1", from: "vera", at: now - 5 * 60000, body: { kind: "timer", seconds: 604800 } },
+  ];
+  const view = (phase, size, more) => ({ phase, size, done: 0, speed: 0, giving: null, saved: false, ...more });
+  const files = { ph: view("here", 5400000), pw: view("loading", 5400000, { done: 2700000, speed: 900000 }), f1: view("offered", 7.5e9), f2: view("here", 48000, { saved: true }) };
   const processing = { input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true, gate_threshold_db: -45, auto_gain: true, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0 };
   let settings = {
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false },
@@ -77,7 +86,7 @@
       const all = history[chat] ?? [];
       const end = before ?? all.length;
       const start = Math.max(0, end - PAGE);
-      return { start, waiting: [...waiting], messages: all.slice(start, end) };
+      return { start, waiting: [...waiting], messages: all.slice(start, end), files };
     },
     send: ({ base: home, chat, text }) => {
       if (text === "сбой") throw "Нет связи с сервером";
@@ -86,6 +95,8 @@
       waiting.add(message.id);
       emit("event", { event: "message", data: { base: home, chat, waiting: true, message } });
     },
+    save_file: () => true,
+    set_timer: ({ chat, seconds }) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, chats: one.chats.map((known) => (`dm:${known.id}` === chat ? { ...known, timer: seconds } : known)) })) }),
     add_contact: ({ login }) => {
       if (login !== "vera") throw "Такого человека нет";
       return "vera";
@@ -176,6 +187,14 @@
     return data.buffer;
   }
 
+  async function picture() {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 160, height: 90 });
+    const paint = canvas.getContext("2d");
+    paint.fillStyle = "#e07a5f";
+    paint.fillRect(0, 0, 160, 90);
+    return (await new Promise((resolve) => canvas.toBlob(resolve))).arrayBuffer();
+  }
+
   const listeners = new Map();
   const emit = (name, payload) => listeners.get(name)?.forEach((listener) => listener({ payload }));
   window.mock = {
@@ -197,6 +216,7 @@
         // Просьба записывается сразу, а ответ, как и в жизни, приходит чуть позже.
         if (name) window.mock.calls.push([name, inner]);
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
+        if (command === "photo") return picture();
         if (command === "frame") return frame(320, 180);
         return structuredClone(answers[name]?.(inner) ?? null);
       },

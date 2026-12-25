@@ -464,7 +464,7 @@ export default {
     await page.click(".item", "Анна Петровна");
     await page.until("document.querySelector('.messages').textContent.includes('Отчёт готов?')");
     assert.equal(await page.text(".head h2"), "Анна Петровна");
-    assert.match(await page.text(".bar"), /Александра\s+@work, Работа/);
+    assert.match(await page.text(".bar"), /Александра\s+@work\s+Работа/);
     assert.equal(await page.run("document.querySelectorAll('.item.open').length"), 1);
     // Сообщение от «той же» Анны из другой базы сюда не попадает.
     await page.run("void mock.event('message', { base: mock.base, chat: 'dm:anna', message: mock.say('anna', 'из первой', 0) })");
@@ -773,5 +773,106 @@ export default {
     await page.type("input", "Саша");
     await page.click("button[type=submit]", "Начать");
     await page.until("document.querySelector('dialog[open] input')?.value === 'p2call:zzz'");
+  },
+
+  "файлы: фото видно сразу, а файл сохраняется и показывает скорость": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open(`?chat=${base}/dm:vera`, size);
+      await page.until("document.querySelector('[data-file=ph] img')?.naturalWidth === 160", "фото показано");
+      assert.match(await page.text("[data-file=pw]"), /2,6 МБ из 5,1 МБ, 879 КБ\/с, осталось 3 с/);
+      assert.match(await page.text(".messages"), /Вера.*: сообщения удаляются через 7 дней/);
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "files-phone" : "files");
+      await page.click("[data-file=f1] button", "Сохранить");
+      await page.until("window.mock.calls.some(([n]) => n === 'save_file')");
+      assert.equal((await page.called("save_file"))[0].id, "f1");
+      await page.run("void mock.event('file', { base: mock.base, id: 'f1', file: { phase: 'loading', size: 7.5e9, done: 1.5e9, speed: 12e6, giving: null, saved: false } })");
+      assert.match(await page.text("[data-file=f1]"), /1,4 ГБ из 7 ГБ, 11,4 МБ\/с, осталось 8 мин/);
+      await page.click("[data-file=f1] button[aria-label='Остановить']");
+      await page.until("window.mock.calls.some(([n]) => n === 'pause_file')");
+      await page.run("void mock.event('file', { base: mock.base, id: 'f1', file: { phase: 'waiting', size: 7.5e9, done: 0, speed: 0, giving: null, saved: false } })");
+      assert.match(await page.text("[data-file=f1]"), /Ждём связи/);
+      await page.run("void mock.event('file', { base: mock.base, id: 'f2', file: { phase: 'here', size: 48000, done: 0, speed: 0, giving: { done: 24000, speed: 9000 }, saved: true } })");
+      assert.match(await page.text("[data-file=f2]"), /Собеседник получает: 50%, 8,8 КБ\/с/);
+      await page.click("[data-file=f2] button[aria-label='Показать в папке']");
+      await page.until("window.mock.calls.some(([n]) => n === 'show_file')");
+      await page.click("[data-file=ph] button");
+      await page.until("document.querySelector('.viewer img')?.naturalWidth === 160");
+      await page.click(".viewer button[aria-label='Сохранить']");
+      await page.until("window.mock.calls.filter(([n]) => n === 'save_file').length === 2");
+      await page.click(".viewer button[aria-label='Закрыть']");
+      await page.until("!document.querySelector('.viewer')");
+    }
+  },
+
+  "файлы: скрепка, перетаскивание и вставка": async (page, assert) => {
+    await page.open(`?chat=${base}/dm:anna`);
+    await page.until("document.querySelectorAll('.message').length > 30");
+    await page.click("button[aria-label='Отправить фото или файлы']");
+    await page.until("window.mock.calls.some(([n]) => n === 'send_files')");
+    assert.deepEqual(await page.called("send_files"), [{ base, chat: "dm:anna" }]);
+    const drop = "void mock.emit('dropped', [{ name: 'a.zip', size: 2048 }, { name: 'b.txt', size: 5 }])";
+    await page.run(drop);
+    await page.until("document.querySelector('dialog[open]')?.innerText.includes('a.zip (2 КБ), b.txt (5 Б)')");
+    assert.deepEqual(await page.called("send_dropped"), [], "без согласия не отправляем");
+    await page.click("dialog button", "Отмена");
+    await page.until("window.mock.calls.some(([n]) => n === 'drop_dropped')");
+    await page.run(drop);
+    await page.click("dialog button", "Отправить");
+    await page.until("window.mock.calls.some(([n]) => n === 'send_dropped')");
+    await page.run(`(async () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 60, height: 40 });
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve));
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([blob], "image.png", { type: "image/png" }));
+      document.querySelector("textarea").dispatchEvent(Object.assign(new Event("paste", { cancelable: true }), { clipboardData }));
+    })()`);
+    await page.until("!!document.querySelector('dialog .preview')", "вставка замечена");
+    await page.until("document.querySelector('dialog .preview')?.naturalWidth === 60");
+    await page.shot("paste");
+    await page.click("dialog button[type=submit]", "Отправить");
+    await page.until("window.mock.calls.some(([n]) => n === 'send_picture')");
+    const [sent] = await page.called("send_picture");
+    assert.ok(sent.data.startsWith("iVBOR") && sent.chat === "dm:anna");
+    await page.open();
+    await page.run(drop);
+    await page.until("document.querySelector('.notice')?.innerText.includes('Сначала откройте')");
+  },
+
+  "автоудаление: обычный и свой срок": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open(`?chat=${base}/dm:anna`, size);
+      await page.click("button[aria-label='Автоудаление']");
+      await page.until("!!document.querySelector('dialog[open] select')");
+      await page.shot(size ? "timer-phone" : "timer");
+      await page.run("void (() => { const s = document.querySelector('dialog select'); s.value = '86400'; s.dispatchEvent(new Event('change')); })()");
+      await page.click("dialog button[type=submit]");
+      await page.until("!!document.querySelector(\"button[aria-label='Автоудаление: 1 день']\")");
+      await page.click("button[aria-label='Автоудаление: 1 день']");
+      await page.run("void (() => { const s = document.querySelector('dialog select'); s.value = 'own'; s.dispatchEvent(new Event('change')); })()");
+      await page.type("dialog input[type=number]", "15");
+      await page.click("dialog button[type=submit]");
+      await page.until("!!document.querySelector(\"button[aria-label='Автоудаление: 15 минут']\")");
+      assert.deepEqual((await page.called("set_timer")).map(({ seconds }) => seconds), [86400, 900]);
+      await page.run("void mock.event('gone', { base: mock.base, chat: 'dm:anna', ids: ['x'] })");
+      await page.until("window.mock.calls.filter(([n]) => n === 'history').length > 1");
+    }
+  },
+
+  "базы: метка показывает, откуда человек, звонок и сервер": async (page, assert) => {
+    await page.open("?chat=second.supabase.co/dm:anna");
+    assert.equal(await page.run("document.querySelectorAll('.badge').length"), 0, "одну базу отличать не от чего");
+    for (const size of [undefined, phone]) {
+      await page.open("?bases&open&chat=second.supabase.co/dm:anna", size);
+      await page.until("document.querySelector('.head .badge')?.innerText === 'Работа'");
+      assert.deepEqual(await page.run("[...document.querySelectorAll('.base > header .badge')].map((e) => e.innerText)"), size ? ["", "", ""].map((_, i) => [base, "Работа", "Без аккаунта"][i]) : [base, "Работа", "Без аккаунта"]);
+      const colors = await page.run("[...document.querySelectorAll('.base')].map((e) => getComputedStyle(e).getPropertyValue('--hue'))");
+      assert.equal(new Set(colors).size, 3, "цвета повторяются");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "badges-phone" : "badges");
+      await page.run("void mock.change({ incoming: { ...mock.anna, base: 'second.supabase.co' } })");
+      await page.until("document.querySelector('.ring .badge')?.innerText === 'Работа'");
+      await page.shot(size ? "badges-ring-phone" : "badges-ring");
+    }
   },
 };
