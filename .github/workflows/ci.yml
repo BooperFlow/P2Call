@@ -55,6 +55,13 @@ jobs:
         env:
           RUST_LOG: p2c_core=debug,p2c_net=debug
           RUST_BACKTRACE: 1
+      - name: Медиасервер по команде из README
+        run: .github/media-server.sh
+      - name: Всё идёт через медиасервер
+        run: |
+          test -n "$P2CALL_TURN"
+          cargo test -p p2c-direct --test relay
+          cargo test -p p2c-core --test media
 
   ui:
     name: Интерфейс

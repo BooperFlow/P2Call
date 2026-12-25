@@ -779,6 +779,12 @@ impl Core {
         });
     }
 
+    /// Для проверок: отдадим ли мы файл этому человеку, если он попросит.
+    #[doc(hidden)]
+    pub fn gives(&self, base: &str, user: &str, id: Uuid) -> bool {
+        self.online(base).is_ok_and(|online| self.open_for(&online, user, id, None).is_ok())
+    }
+
     /// Открывает файл, если он есть и предназначен этому человеку.
     fn open_for(
         &self,

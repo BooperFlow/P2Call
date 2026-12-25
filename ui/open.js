@@ -2,7 +2,7 @@
 
 import { h, icon, tool } from "./dom.js";
 import { app, ask, baseOf, copied, field, notice, please } from "./app.js";
-import { button, confirmed, form, open, text } from "./dialogs.js";
+import { button, confirmed, form, mediaPart, open, text } from "./dialogs.js";
 
 /** Под этим именем жизнь без аккаунта стоит среди баз. */
 export const OPEN = "~";
@@ -297,6 +297,7 @@ export function openCard() {
       h("p.soft", "Через них друзья находят друг друга. Узлы видят ваш IP-адрес и зашифрованные сигналы, но не имена, ключи и сообщения. Хватит и одного работающего, но лучше несколько."),
       status, h("details.stack", h("summary", "Изменить список"), nodes,
         h("div.actions", button("Вернуть обычные", () => setNodes([])), button("Сохранить узлы", () => setNodes(list()), "main")))),
+    mediaPart(OPEN, () => dialog.close()),
     h("section", h("div.actions", button("Удалить ключ и друзей", forget, "danger"))),
   ]);
   follow(dialog, () => status.replaceChildren(...(life()?.nodes ?? []).map((node) =>

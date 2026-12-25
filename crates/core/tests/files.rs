@@ -182,3 +182,27 @@ async fn messages_disappear_on_both_sides() {
     assert!(boris.page(&anna_id).messages.last().unwrap().until.is_none());
     [anna, boris].into_iter().for_each(App::close);
 }
+
+/// Номер файла знать мало: отдаём его только тому, кому отправили.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_is_given_only_to_its_addressee() {
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let vera = App::new("Вера", &[&relay]).await;
+    let (_, boris_id) = befriend(&anna, &boris).await;
+    let (_, vera_id) = befriend(&anna, &vera).await;
+    let path = anna.dir.join("договор.txt");
+    big_file(&path, 5000);
+    anna.send_file(&boris_id, &path).await;
+    let (id, _) = boris.gets().await;
+    assert!(anna.core.gives(OPEN, &boris_id, id));
+    assert!(!anna.core.gives(OPEN, &vera_id, id), "друг, но файл не ему");
+    assert!(!anna.core.gives(OPEN, "stranger", id));
+    assert!(!anna.core.gives(OPEN, &boris_id, Uuid::new_v4()));
+    std::fs::write(&path, "другое").unwrap();
+    assert!(!anna.core.gives(OPEN, &boris_id, id), "файл подменили после отправки");
+    anna.close();
+    boris.close();
+    vera.close();
+}

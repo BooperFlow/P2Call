@@ -440,7 +440,7 @@ function caution(base, person) {
     return [icon("chat"), h("span.grow", `${person.name} хочет написать вам. Сообщения идут напрямую, поэтому собеседник увидит ваш IP-адрес.`),
       act("Заблокировать", block(true)), act("Принять", () => please("open_chat", { base: base.id, user: person.id }), "main")];
   }
-  if (person.unreachable) return [icon("clock"), h("span.grow", "Собеседник в сети, но напрямую соединиться не выходит: мешает одна из сетей. Сообщения подождут здесь и уйдут, как только получится.")];
+  if (person.unreachable) return [icon("clock"), h("span.grow", "Собеседник в сети, но напрямую соединиться не выходит: мешает одна из сетей. Сообщения подождут здесь и уйдут, как только получится. Обычно помогает версия 0.6.0 у обоих, а если нет — медиасервер.")];
   return null;
 }
 

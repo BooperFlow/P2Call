@@ -859,6 +859,38 @@ export default {
     }
   },
 
+  "медиасервер: подключить, пускать всё через него и отключить": async (page, assert) => {
+    const card = async (size) => {
+      await page.open("?bases&open&chat=second.supabase.co/dm:anna", size);
+      await page.click("button[aria-label='База Работа']");
+      await page.until("!!document.querySelector('dialog[open]')");
+    };
+    const press = (words) => page.run(`void [...document.querySelectorAll('dialog[open] button')].find((b) => b.innerText === '${words}').click()`);
+    for (const size of [undefined, phone]) {
+      await card(size);
+      await press("Подключить медиасервер");
+      await page.type("dialog input[type=text]", "media.example");
+      await page.until("!document.querySelector('dialog .stack .stack').hidden");
+      await page.type("dialog .stack .stack input[type=text]", "чужой");
+      await page.type("dialog input[type=password]", "секрет");
+      await page.shot(size ? "media-new-phone" : "media-new");
+      await page.click("dialog button[type=submit]");
+      await page.until("document.querySelector('dialog .bad')?.innerText.includes('логин или пароль')");
+      await page.run("void (() => { const i = document.querySelector('dialog input[type=text]'); i.value = 'turn:ann:pass@media.example'; i.dispatchEvent(new Event('input')); document.querySelector('dialog .stack .stack input[type=text]').value = ''; })()");
+      assert.equal(await page.run("document.querySelector('dialog .stack .stack').hidden"), true, "в ссылке всё уже есть");
+      await page.click("dialog button[type=submit]");
+      await page.until("!document.querySelector('dialog[open]')");
+      assert.equal(await page.run("document.body.innerText.includes('pass@')"), false, "пароль не показываем");
+      await page.click("button[aria-label='База Работа']");
+      await page.until("document.querySelector('dialog[open]')?.innerText.includes('media.example:3478')");
+      await page.run("void document.querySelector('dialog section input[type=checkbox]').click()");
+      await page.shot(size ? "media-phone" : "media");
+      assert.deepEqual((await page.called("always_media")).map(({ always }) => always), [true]);
+      await press("Отключить медиасервер");
+      await page.until("window.mock.calls.some(([n]) => n === 'drop_media')");
+    }
+  },
+
   "базы: метка показывает, откуда человек, звонок и сервер": async (page, assert) => {
     await page.open("?chat=second.supabase.co/dm:anna");
     assert.equal(await page.run("document.querySelectorAll('.badge').length"), 0, "одну базу отличать не от чего");

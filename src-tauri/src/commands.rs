@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result, bail};
 use p2c_core::shared::{NoiseSuppression, Preset, StreamQuality};
-use p2c_core::{ChannelKind, Settings, StreamRequest};
+use p2c_core::{ChannelKind, MediaServer, Settings, StreamRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri_plugin_opener::OpenerExt;
@@ -37,6 +37,21 @@ pub enum Ask {
         title: String,
     },
     ForgetBase {
+        base: String,
+    },
+    /// Адрес — ссылка `turn:логин:пароль@адрес:порт` или просто адрес, а остальное рядом.
+    SetMedia {
+        base: String,
+        address: String,
+        user: String,
+        password: String,
+        always: bool,
+    },
+    AlwaysMedia {
+        base: String,
+        always: bool,
+    },
+    DropMedia {
         base: String,
     },
     // Без аккаунта: среди баз эта жизнь зовётся `p2c_core::OPEN`.
@@ -398,6 +413,12 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::BaseCode { base } => json!(core.base_code(&base)?),
         Ask::RenameBase { base, title } => json!(core.rename_base(&base, &title)?),
         Ask::ForgetBase { base } => json!(core.forget_base(&base).await?),
+        Ask::SetMedia { base, address, user, password, always } => {
+            let server = MediaServer::parse(&address, &user, &password, always)?;
+            json!(core.set_media(&base, Some(server)).await?)
+        }
+        Ask::AlwaysMedia { base, always } => json!(core.always_media(&base, always).await?),
+        Ask::DropMedia { base } => json!(core.set_media(&base, None).await?),
         Ask::StartOpen { name } => json!(core.start_open(&name)?),
         Ask::ForgetOpen => json!(core.forget_open().await?),
         Ask::TakeKey => json!(core.take_key()?),

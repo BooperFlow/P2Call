@@ -188,6 +188,37 @@ export function signIn(base, fresh = false) {
   }));
 }
 
+// ------------------------------------------------------------------ медиасервер
+
+const ALWAYS = "Пускать всё только через него";
+
+function newMedia(base) {
+  const address = text({ autocapitalize: "off", maxLength: 500, placeholder: "turn:логин:пароль@адрес" });
+  const login = text({ autocapitalize: "off", maxLength: 200, required: false });
+  const password = h("input", { type: "password", autocomplete: "off", maxLength: 200 });
+  const always = h("input", { type: "checkbox" });
+  // В готовой ссылке логин и пароль уже есть.
+  const more = h("div.stack", { hidden: true }, h("label.field", "Логин", login), h("label.field", "Пароль", password));
+  address.addEventListener("input", () => (more.hidden = !address.value.trim() || address.value.includes("@")));
+  form("Медиасервер", [
+    h("p.soft", "Подойдёт любой сервер TURN. Как поднять свой, написано в инструкции P2Call на GitHub."),
+    h("label.field", "Ссылка или адрес", address), more,
+    h("label.check", always, h("span", ALWAYS, h("div.soft.small", "Собеседники не увидят ваш IP-адрес, но без сервера связи не будет"))),
+  ], "Подключить", () => ask("set_media", { base, address: address.value, user: login.value, password: password.value, always: always.checked }));
+}
+
+/** Часть окна базы: у каждой базы медиасервер свой, поэтому рядом работают и прямые соединения. */
+export function mediaPart(base, close) {
+  const media = baseOf(base)?.media;
+  const about = "Он нужен, только когда напрямую соединиться не выходит. Содержимого он не видит: разговоры, сообщения и файлы зашифрованы.";
+  if (!media) return h("section", h("h3", "Медиасервер"), h("p.soft", about), h("div.actions", button("Подключить медиасервер", () => { close(); newMedia(base); })));
+  const always = h("input", { type: "checkbox", checked: media.always, onchange: async () => { if (!(await please("always_media", { base, always: always.checked }))) always.checked = !always.checked; } });
+  return h("section", h("h3", "Медиасервер"),
+    h("div.row", h("span.grow.cut", media.host), h("span.small", { class: media.found ? "soft" : "warm" }, media.found ? "Подключён" : "Адрес не находится")),
+    h("label.check", always, h("span", ALWAYS, h("div.soft.small", media.always ? "Прямых соединений в этой базе нет" : "Сейчас он помогает, только если напрямую не вышло"))),
+    h("div.actions", button("Отключить медиасервер", async () => { close(); if (await please("drop_media", { base })) notice("Медиасервер отключён"); })));
+}
+
 /** Свой аккаунт в базе и сама база. */
 export async function baseCard(id) {
   const base = baseOf(id);
@@ -215,6 +246,7 @@ export async function baseCard(id) {
     h("section", h("h3", "Код подключения"), h("p.soft", "Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт."),
       h("div.actions", button("Скопировать код подключения", async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
     base.signed && h("section", h("h3", "Ваши устройства"), h("p.soft", "Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится."), own_devices),
+    base.signed && mediaPart(id, () => dialog.close()),
     h("section", h("div.actions",
       base.signed && button("Удалить аккаунт", act("Удалить аккаунт навсегда?", `Из базы «${base.name}» исчезнут профиль и ваши серверы, а с этого устройства — переписка в ней. Вернуть их будет нельзя.`, "Удалить аккаунт", "delete_account"), "danger"),
       button("Отключить базу", act(`Отключить «${base.name}»?`, "Она исчезнет из списка на этом устройстве. Аккаунт, переписка и ключи сохранятся на случай, если вы подключите её снова.", "Отключить", "forget_base")),

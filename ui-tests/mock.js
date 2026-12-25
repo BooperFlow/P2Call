@@ -96,6 +96,13 @@
       emit("event", { event: "message", data: { base: home, chat, waiting: true, message } });
     },
     save_file: () => true,
+    set_media: ({ base: home, address, user, always }) => {
+      if (user === "чужой") throw "Медиасервер не подошёл: медиасервер не принял логин или пароль";
+      const host = `${address.split("@").pop().replace("turn:", "")}:3478`;
+      change({ bases: state.bases.map((one) => (one.id === home ? { ...one, media: { host, always, found: true } } : one)) });
+    },
+    always_media: ({ base: home, always }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, media: { ...one.media, always } } : one)) }),
+    drop_media: ({ base: home }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, media: null } : one)) }),
     set_timer: ({ chat, seconds }) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, chats: one.chats.map((known) => (`dm:${known.id}` === chat ? { ...known, timer: seconds } : known)) })) }),
     add_contact: ({ login }) => {
       if (login !== "vera") throw "Такого человека нет";
