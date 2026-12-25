@@ -14,7 +14,20 @@ sdk="$tools/cmdline-tools/latest/bin/sdkmanager"
 "$sdk" --install "$image" emulator platform-tools >/dev/null
 echo no | "$tools/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "$image" --force >/dev/null
 "$tools/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 3072 >android-shots/emulator.txt 2>&1 &
-trap 'code=$?; [ $code = 0 ] || tail -40 android-shots/emulator.txt; adb emu kill >/dev/null 2>&1 || true' EXIT
+finish() {
+  code=$?
+  # Журнал нужен именно тогда, когда что-то пошло не так.
+  if [ $code != 0 ]; then
+    tail -20 android-shots/emulator.txt
+    timeout 20 adb logcat -d > android-shots/log.txt || true
+    timeout 20 adb exec-out screencap -p > android-shots/failed.png || true
+    echo "Остановились на строке $1. Что было с процессом приложения:"
+    grep -E "(Start proc|Killing) [0-9]+:$package|$package.*(died|DEATH)|Process: $package|>>> $package" android-shots/log.txt | cut -c1-200 || true
+  fi
+  adb emu kill >/dev/null 2>&1 || true
+}
+trap 'finish $LINENO' EXIT
+trap 'echo "Не прошло: строка $LINENO"' ERR
 PATH="$tools/platform-tools:$PATH"
 timeout 240 adb wait-for-device
 timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
@@ -35,6 +48,8 @@ echo "$key" | grep -q '"guard":"system"'
 # Страница нарисовалась: на ней есть поле для кода подключения.
 sees() {
   for _ in $(seq 20); do
+    # Прошлый снимок не должен сойти за новый.
+    adb shell rm -f /sdcard/ui.xml || true
     adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
     adb shell cat /sdcard/ui.xml > android-shots/ui.xml || true
     if grep -q "$1" android-shots/ui.xml; then return; fi
@@ -48,7 +63,8 @@ sees "Подключение к базе"
 adb shell am force-stop "$package"
 adb shell am start -W -n "$package/app.p2call.MainActivity"
 sees "Подключение к базе"
-alive="$(adb shell pidof "$package")"
+alive="$(adb shell pidof "$package" || true)"
+[ -n "$alive" ] || { echo "После повторного запуска приложения нет среди процессов"; exit 1; }
 # Вызов приходит на заблокированный телефон с погашенным экраном и занимает весь экран.
 ring() { adb shell am broadcast -n "$package/app.p2call.RehearsalReceiver" --ez on "$1" >/dev/null; }
 top() { adb shell dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:' | head -1; }
@@ -67,5 +83,6 @@ for _ in $(seq 10); do top | grep -q RingActivity || break; sleep 1; done
 if top | grep -q RingActivity; then echo "Окно вызова осталось"; exit 1; fi
 adb logcat -d > android-shots/log.txt
 if crashed android-shots/log.txt; then grep -A20 "FATAL EXCEPTION" android-shots/log.txt; exit 1; fi
-[ "$(adb shell pidof "$package")" = "$alive" ] || { echo "Приложение перезапускалось"; exit 1; }
+started="$(grep -cE "Start proc [0-9]+:$package/" android-shots/log.txt)"
+[ "$started" = 2 ] || { echo "Приложение запускалось $started раза вместо двух"; exit 1; }
 echo "Приложение работает"
