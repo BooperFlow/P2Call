@@ -529,9 +529,10 @@ impl Core {
         online.contacts.notify_one();
         self.fetch_mail(online).await;
         online.mailbox.notify_one();
+        let own = self.learn(online, std::slice::from_ref(&online.user), true).await;
         self.greet(online, None);
         // Вдруг на другом своём устройстве идёт разговор, который можно продолжить здесь.
-        match self.learn(online, std::slice::from_ref(&online.user), true).await {
+        match own {
             Ok(()) => self.voice.look_elsewhere(online.clone()),
             Err(error) => tracing::info!("свои устройства: {}", p2c_net::explain(&error)),
         }
@@ -587,7 +588,7 @@ impl Core {
         let Ok(online) = self.online(&view.id) else { return view };
         let here = online.here.lock().clone();
         let lost = |user: &str| online.mail.lock().is_lost(user);
-        let (me, chats, servers) = self.account(&online, |account| {
+        let (me, trust, chats, servers) = self.account(&online, |account| {
             let mut chats: Vec<ChatView> = account
                 .people
                 .iter()
@@ -614,9 +615,11 @@ impl Core {
                 .servers
                 .iter()
                 .map(|server| self.server_view(&online, account, server, here.get(&server.id)));
-            (account.me.clone().unwrap_or_default(), chats, servers.collect())
+            let trust = account.people.get(&online.user).map(|me| me.trust).unwrap_or_default();
+            (account.me.clone().unwrap_or_default(), trust, chats, servers.collect())
         });
-        BaseView { signed: true, online: *online.connected.lock(), me, chats, servers, ..view }
+        let connected = *online.connected.lock();
+        BaseView { signed: true, online: connected, me, trust, chats, servers, ..view }
     }
 
     pub fn settings(&self) -> Settings {

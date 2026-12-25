@@ -11,13 +11,16 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::{Core, Online, channel, dm, now};
-use crate::history::{Body, Message, Page};
+use crate::history::{Added, Body, Message, Page};
+use crate::mail::signal_kind;
 use crate::model::*;
 use crate::store::{Account, Chat, Person, Trust};
 
 /// Сколько верить тому, что сервер сказал о ключах: новое устройство должно получать письма.
 pub(crate) const FRESH: Duration = Duration::from_secs(20);
 const PAGE: usize = 60;
+/// Своё сообщение, которое шло с другого устройства дольше, встаёт на своё место по времени.
+const LATE: i64 = 60 * 1000;
 
 /// Кому адресован разговор.
 enum Place {
@@ -56,6 +59,7 @@ impl Core {
         for part in stale.chunks(200) {
             let cards: Vec<Card> = client.call("people", json!({ "p_users": part })).await?;
             let mut changed = Vec::new();
+            let mut entered = false;
             self.change_account(online, |account| {
                 for card in cards {
                     let devices: BTreeMap<_, _> = card
@@ -68,14 +72,24 @@ impl Core {
                     online.met.lock().insert(id.clone(), Instant::now());
                     let person = account.people.entry(id.clone()).or_default();
                     (person.username, person.name) = (username, name);
-                    if person.meet(devices) && person.contact {
+                    if id == online.user {
+                        entered |= person.meet_own(devices, online.device().as_deref());
+                    } else if person.meet(devices) && person.contact {
                         changed.push(id);
                     }
                 }
             })?;
+            if entered {
+                self.emit(Event::Alert(Alert {
+                    base: online.base.clone(),
+                    chat: String::new(),
+                    title: "В ваш аккаунт вошли с нового устройства".to_owned(),
+                    text: "Если это не вы, отвяжите его: «Ваши устройства» в карточке базы"
+                        .to_owned(),
+                }));
+            }
             for user in changed {
-                let id = Uuid::new_v4();
-                let note = Message { id, from: user.clone(), at: now(), body: Body::NewDevice };
+                let note = Message::new(Uuid::new_v4(), &user, now(), Body::NewDevice);
                 self.record(online, &dm(&user), note, false)?;
             }
         }
@@ -88,6 +102,11 @@ impl Core {
         let person = self.person(online, &online.user).unwrap_or_default();
         let others = person.devices.into_iter().filter(|(device, _)| Some(device) != own.as_ref());
         others.filter_map(|(id, key)| Some((id, PublicKey::parse(&key).ok()?))).collect()
+    }
+
+    /// В аккаунт вошло устройство, которое человек ещё не признал своим.
+    pub(crate) fn has_stranger(&self, online: &Online) -> bool {
+        self.person(online, &online.user).is_some_and(|me| me.trust == Trust::Changed)
     }
 
     pub(crate) fn person(&self, online: &Online, user: &str) -> Option<Person> {
@@ -231,12 +250,22 @@ impl Core {
     }
 
     /// `verified` — код сверили; иначе — просто согласились на новые ключи.
-    pub fn trust(&self, base: &str, user: &str, verified: bool) -> Result<()> {
+    pub fn trust(self: &Arc<Self>, base: &str, user: &str, verified: bool) -> Result<()> {
         let online = self.online(base)?;
         self.change_account(&online, |account| {
             let person = account.people.entry(user.to_owned()).or_default();
             person.trust = if verified { Trust::Verified } else { Trust::Unchecked };
+            // Кто сверяет коды, тот не хочет верить серверу на слово и о своих устройствах.
+            if let Some(me) = account.people.get_mut(&online.user)
+                && verified
+                && me.trust == Trust::Unchecked
+            {
+                me.trust = Trust::Verified;
+            }
         })?;
+        if user == online.user {
+            self.greet(&online, Some(user));
+        }
         if let Some(open) = online.open() {
             open.friends_changed();
         }
@@ -286,12 +315,18 @@ impl Core {
         unread: bool,
     ) -> Result<bool> {
         let file = self.chat_file(online, chat)?;
-        if !self.vault()?.history.lock().add(&file, &message)? {
+        let added = self.vault()?.history.lock().add(&file, &message)?;
+        if added == Added::Repeat {
             return Ok(false);
         }
+        let answered = message.from == online.user && matches!(message.body, Body::Text { .. });
         let unread = unread && !self.is_viewing(online, chat);
         self.change_account(online, |account| {
             let known: &mut Chat = account.chats.entry(chat.to_owned()).or_default();
+            // Ответили — значит, прочитали, пусть и на другом устройстве.
+            if answered && message.at >= known.last {
+                known.unread = 0;
+            }
             known.last = known.last.max(message.at);
             known.unread += u32::from(unread);
         })?;
@@ -299,7 +334,8 @@ impl Core {
         let left = |a: &Account| a.outbox.iter().any(|p| p.id == message.id && p.is_waiting());
         let waiting = self.account(online, left);
         let (base, chat) = (online.base.clone(), chat.to_owned());
-        self.emit(Event::Message { base, chat, waiting, message });
+        let between = added == Added::Between;
+        self.emit(Event::Message { base, chat, waiting, between, message });
         Ok(true)
     }
 
@@ -336,12 +372,7 @@ impl Core {
         let id = Uuid::new_v4();
         self.mail(&online, chat, id, Letter::Text { text: text.to_owned() }).await?;
         let body = Body::Text { text: text.to_owned() };
-        self.record(
-            &online,
-            chat,
-            Message { id, from: online.user.clone(), at: now(), body },
-            false,
-        )?;
+        self.record(&online, chat, Message::new(id, &online.user, now(), body), false)?;
         Ok(())
     }
 
@@ -414,6 +445,71 @@ impl Core {
         }
     }
 
+    /// Знает ли устройство канал и состоит ли в нём отправитель.
+    async fn is_heard_in(self: &Arc<Self>, online: &Arc<Online>, id: &str, from: &str) -> bool {
+        let known = || {
+            self.account(online, |account| {
+                let mut servers = account.servers.iter();
+                let server = servers.find(|server| server.channels.iter().any(|c| c.id == id));
+                server.is_some_and(|s| s.members.iter().any(|m| m.id == from))
+            })
+        };
+        // Канал или участник могли появиться только что.
+        if !known() {
+            self.refresh_servers(online).await;
+        }
+        known()
+    }
+
+    fn open_letter(
+        online: &Online,
+        device: &str,
+        letter: &Envelope,
+        key: Option<PublicKey>,
+    ) -> Result<Letter> {
+        let binding = Binding {
+            id: &letter.id.to_string(),
+            place: letter.channel.as_deref().unwrap_or_default(),
+            from_device: &letter.device,
+            to_device: device,
+        };
+        let text =
+            online.identity.open(&key.context("отправитель неизвестен")?, binding, &letter.body)?;
+        Ok(serde_json::from_slice(&text)?)
+    }
+
+    /// Сообщение, которое человек отправил с другого своего устройства.
+    async fn read_own(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        device: &str,
+        letter: Envelope,
+    ) -> Result<()> {
+        if self.has_stranger(online) {
+            bail!("новое своё устройство ещё не подтвердили");
+        }
+        let key = self.key(online, &letter.from, &letter.device).await;
+        let Letter::Own { with, text } = Self::open_letter(online, device, &letter, key)? else {
+            bail!("своё устройство прислало чужое письмо");
+        };
+        let chat = match (&letter.channel, with) {
+            (Some(id), None) if self.is_heard_in(online, id, &letter.from).await => channel(id),
+            (None, Some(user)) if user != online.user && Uuid::parse_str(&user).is_ok() => {
+                if !self.person(online, &user).is_some_and(|person| person.contact) {
+                    // Знакомство завели на том устройстве: здесь о нём расскажет сервер.
+                    online.contacts.notify_one();
+                }
+                dm(&user)
+            }
+            _ => return Ok(()),
+        };
+        let late = now() - letter.at > LATE;
+        let body = Body::Text { text };
+        let message = Message { late, ..Message::new(letter.id, letter.from, letter.at, body) };
+        self.record(online, &chat, message, false)?;
+        Ok(())
+    }
+
     pub(crate) async fn read(
         self: &Arc<Self>,
         online: &Arc<Online>,
@@ -421,25 +517,14 @@ impl Core {
         letter: Envelope,
     ) -> Result<()> {
         if letter.from == online.user {
-            return Ok(());
+            // Через сервер свои устройства друг другу не пишут.
+            let direct = letter.mail.is_empty();
+            return if direct { self.read_own(online, device, letter).await } else { Ok(()) };
         }
         let chat = match &letter.channel {
             None => dm(&letter.from),
             Some(id) => {
-                let known = || {
-                    self.account(online, |account| {
-                        let server = account
-                            .servers
-                            .iter()
-                            .find(|server| server.channels.iter().any(|channel| channel.id == *id));
-                        server.is_some_and(|s| s.members.iter().any(|m| m.id == letter.from))
-                    })
-                };
-                // Канал или участник могли появиться только что.
-                if !known() {
-                    self.refresh_servers(online).await;
-                }
-                if !known() {
+                if !self.is_heard_in(online, id, &letter.from).await {
                     tracing::info!("письмо в чужой канал отброшено");
                     return Ok(());
                 }
@@ -451,20 +536,13 @@ impl Core {
         if person.blocked {
             return Ok(());
         }
-        let number = letter.id.to_string();
-        let binding = Binding {
-            id: &number,
-            place: letter.channel.as_deref().unwrap_or_default(),
-            from_device: &letter.device,
-            to_device: device,
-        };
-        let opened = key.context("отправитель неизвестен").and_then(|key| {
-            let text = online.identity.open(&key, binding, &letter.body)?;
-            Ok(serde_json::from_slice::<Letter>(&text)?)
-        });
-        let body = match opened {
+        let body = match Self::open_letter(online, device, &letter, key) {
             Ok(Letter::Text { text }) => Body::Text { text },
             Ok(Letter::Missed) => Body::Call { mine: false, seconds: None },
+            Ok(Letter::Own { .. }) => {
+                tracing::warn!("чужое устройство выдаёт себя за своё");
+                return Ok(());
+            }
             Err(error) => {
                 tracing::warn!("письмо не расшифровать: {error:#}");
                 Body::Unreadable
@@ -475,7 +553,7 @@ impl Core {
             online.contacts.notify_one();
         }
         let alert = self.alert(online, &chat, &letter.from, &body);
-        let message = Message { id: letter.id, from: letter.from, at: letter.at, body };
+        let message = Message::new(letter.id, letter.from, letter.at, body);
         if self.record(online, &chat, message, true)? && !self.is_viewing(online, &chat) {
             self.emit(Event::Alert(alert));
         }
@@ -520,7 +598,7 @@ impl Core {
         if online.open().is_some() && body["card"].is_object() {
             self.on_card(online, &user, &body["card"]);
         }
-        if body["t"] == "mail" {
+        if body["t"] == signal_kind(online, &user) {
             // Поиск дороги занимает секунды, а новости ждать не должны.
             let (core, online) = (self.clone(), online.clone());
             tokio::spawn(async move {

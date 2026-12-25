@@ -213,7 +213,7 @@ export async function baseCard(id) {
     h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", "Название базы, его видите только вы", h("div.row", title, save()))),
     h("section", h("h3", "Код подключения"), h("p.soft", "Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт."),
       h("div.actions", button("Скопировать код подключения", async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
-    base.signed && h("section", h("h3", "Ваши устройства"), own_devices),
+    base.signed && h("section", h("h3", "Ваши устройства"), h("p.soft", "Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится."), own_devices),
     h("section", h("div.actions",
       base.signed && button("Удалить аккаунт", act("Удалить аккаунт навсегда?", `Из базы «${base.name}» исчезнут профиль и ваши серверы, а с этого устройства — переписка в ней. Вернуть их будет нельзя.`, "Удалить аккаунт", "delete_account"), "danger"),
       button("Отключить базу", act(`Отключить «${base.name}»?`, "Она исчезнет из списка на этом устройстве. Аккаунт, переписка и ключи сохранятся на случай, если вы подключите её снова.", "Отключить", "forget_base")),

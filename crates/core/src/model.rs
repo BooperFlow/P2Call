@@ -85,6 +85,12 @@ pub enum Letter {
     },
     /// Звонил, но не дозвонился.
     Missed,
+    /// Своё сообщение с другого своего устройства.
+    Own {
+        /// Кому оно написано; пусто — в канал.
+        with: Option<String>,
+        text: String,
+    },
 }
 
 /// Свои устройства в настройках.
@@ -142,6 +148,8 @@ pub struct BaseView {
     pub signed: bool,
     pub online: bool,
     pub me: Profile,
+    /// `Changed` — в аккаунт вошло новое устройство, и его ещё не подтвердили.
+    pub trust: Trust,
     pub chats: Vec<ChatView>,
     pub servers: Vec<ServerView>,
     /// Это не база, а жизнь без аккаунта.
@@ -324,6 +332,8 @@ pub enum Event {
         chat: String,
         /// Своё сообщение, которого ещё никто не получил.
         waiting: bool,
+        /// Встало не в конец разговора, а выше.
+        between: bool,
         message: Message,
     },
     /// Сообщение, которое ждало своего часа, получено.

@@ -21,6 +21,15 @@ pub struct Message {
     /// Миллисекунды с 1970 года.
     pub at: i64,
     pub body: Body,
+    /// Написано на другом своём устройстве, а сюда дошло не сразу.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
+}
+
+impl Message {
+    pub fn new(id: Uuid, from: impl Into<String>, at: i64, body: Body) -> Self {
+        Self { id, from: from.into(), at, body, late: false }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +61,38 @@ struct Index {
     starts: Vec<usize>,
     end: usize,
     ids: HashSet<Uuid>,
+    /// Записи в том порядке, в каком их читают.
+    order: Vec<Entry>,
+}
+
+struct Entry {
+    number: usize,
+    at: i64,
+    late: bool,
+}
+
+impl Index {
+    /// Ставит запись на её место. `false` — оно не последнее.
+    ///
+    /// Сообщения идут в том порядке, в каком пришли: часы собеседника могут врать, и по ним ответ
+    /// оказался бы выше вопроса. По времени встаёт только своё, догнавшее нас с другого устройства.
+    fn put(&mut self, entry: Entry) -> bool {
+        let after = |known: &Entry| known.at > entry.at && (known.late || entry.late);
+        let place = self.order.iter().rposition(|known| !after(known)).map_or(0, |last| last + 1);
+        let last = place == self.order.len();
+        self.order.insert(place, entry);
+        last
+    }
+}
+
+/// Что стало с сообщением.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Added {
+    Last,
+    /// Встало выше тех, что уже были.
+    Between,
+    /// Такое уже есть: письмо могло прийти дважды.
+    Repeat,
 }
 
 const HEADER: usize = 4 + 16;
@@ -84,6 +125,13 @@ impl History {
             let data = files::read(&self.path(file))?.unwrap_or_default();
             let mut index = Index::default();
             while let Some((id, length)) = record(&data[index.end..]) {
+                let number = index.starts.len();
+                let sealed = &data[index.end + HEADER..][..length];
+                let text = self.sealer.open(&Self::label(file, number, id), sealed).ok();
+                let known = text.and_then(|text| serde_json::from_slice::<Message>(&text).ok());
+                // Повреждённая запись остаётся там, где лежит: о ней скажут, когда до неё дойдут.
+                let (at, late) = known.map_or((i64::MIN, false), |known| (known.at, known.late));
+                index.put(Entry { number, at, late });
                 index.ids.insert(id);
                 index.starts.push(index.end);
                 index.end += HEADER + length;
@@ -93,12 +141,11 @@ impl History {
         Ok(self.known.get_mut(file).expect("только что вставлен"))
     }
 
-    /// Дописывает сообщение. `false` — такое уже есть: письмо могло прийти дважды.
-    pub fn add(&mut self, file: &str, message: &Message) -> Result<bool> {
+    pub fn add(&mut self, file: &str, message: &Message) -> Result<Added> {
         let path = self.path(file);
         let index = self.index(file)?;
         if index.ids.contains(&message.id) {
-            return Ok(false);
+            return Ok(Added::Repeat);
         }
         let (number, end) = (index.starts.len(), index.end);
         let label = Self::label(file, number, message.id);
@@ -118,7 +165,8 @@ impl History {
         index.ids.insert(message.id);
         index.starts.push(end);
         index.end = end + bytes.len();
-        Ok(true)
+        let last = index.put(Entry { number, at: message.at, late: message.late });
+        Ok(if last { Added::Last } else { Added::Between })
     }
 
     /// `count` сообщений перед номером `before`; без него — последние.
@@ -126,14 +174,14 @@ impl History {
         let data = files::read(&self.path(file))?.unwrap_or_default();
         let sealer = self.sealer.clone();
         let index = self.index(file)?;
-        let end = before.unwrap_or(usize::MAX).min(index.starts.len());
+        let end = before.unwrap_or(usize::MAX).min(index.order.len());
         let start = end.saturating_sub(count);
         let mut messages = Vec::with_capacity(end - start);
-        for (number, from) in index.starts[..end].iter().enumerate().skip(start) {
-            let Some(rest) = data.get(*from..) else { break };
+        for Entry { number, .. } in &index.order[start..end] {
+            let Some(rest) = data.get(index.starts[*number]..) else { break };
             let Some((id, length)) = record(rest) else { break };
             let sealed = &rest[HEADER..HEADER + length];
-            let text = sealer.open(&Self::label(file, number, id), sealed)?;
+            let text = sealer.open(&Self::label(file, *number, id), sealed)?;
             messages.push(serde_json::from_slice(&text)?);
         }
         Ok(Page { start, messages, waiting: Vec::new() })
@@ -161,7 +209,7 @@ mod tests {
 
     fn text(number: usize) -> Message {
         let body = Body::Text { text: format!("сообщение {number}") };
-        Message { id: Uuid::new_v4(), from: "a".into(), at: number as i64, body }
+        Message::new(Uuid::new_v4(), "a", number as i64, body)
     }
 
     fn open(dir: &std::path::Path) -> History {
@@ -174,12 +222,13 @@ mod tests {
         let all: Vec<_> = (0..25).map(text).collect();
         let mut history = open(&dir);
         for message in &all {
-            assert!(history.add("chat", message).unwrap());
+            assert_eq!(history.add("chat", message).unwrap(), Added::Last);
         }
-        assert!(!history.add("chat", &all[3]).unwrap());
+        assert_eq!(history.add("chat", &all[3]).unwrap(), Added::Repeat);
 
         let mut history = open(&dir);
-        assert!(!history.add("chat", &all[3]).unwrap(), "повтор после перезапуска");
+        let again = history.add("chat", &all[3]).unwrap();
+        assert_eq!(again, Added::Repeat, "повтор после перезапуска");
         let last = history.page("chat", None, 10).unwrap();
         assert_eq!((last.start, &last.messages[..]), (15, &all[15..]));
         let first = history.page("chat", Some(last.start), 100).unwrap();
@@ -189,6 +238,32 @@ mod tests {
         let raw = std::fs::read(dir.join("chat.log")).unwrap();
         let needle = "сообщение".as_bytes();
         assert!(!raw.windows(needle.len()).any(|part| part == needle), "текст лежит открыто");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn own_late_messages_stand_where_they_were_written() {
+        let dir = files::tests::folder();
+        let mut history = open(&dir);
+        let late = |number| Message { late: true, ..text(number) };
+        // У собеседника спешат или отстают часы: на порядок это не влияет.
+        let (one, two, three, slow) = (text(10), text(30), text(50), text(5));
+        // Догнало с другого устройства — и ответ на него, который пришёл ещё позже.
+        let (own, last, answer) = (late(20), late(70), text(60));
+        let all = [&one, &two, &three, &slow, &own, &last, &answer];
+        let added = all.map(|message| history.add("chat", message).unwrap());
+        assert_eq!(added[..4], [Added::Last; 4]);
+        assert_eq!(added[4..], [Added::Last, Added::Last, Added::Between]);
+
+        let seen = history.page("chat", None, 99).unwrap().messages;
+        let order: Vec<i64> = seen.iter().map(|message| message.at).collect();
+        assert_eq!(order, [10, 30, 50, 5, 20, 60, 70]);
+        assert_eq!(open(&dir).page("chat", None, 99).unwrap().messages, seen);
+        let part = history.page("chat", Some(6), 2).unwrap();
+        assert_eq!((part.start, &part.messages[..]), (4, &seen[4..6]));
+
+        assert_eq!(history.add("chat", &late(1)).unwrap(), Added::Between);
+        assert_eq!(history.page("chat", None, 99).unwrap().messages[0].at, 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

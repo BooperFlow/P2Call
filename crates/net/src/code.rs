@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
-use url::Url;
+use url::{Host, Url};
 
 const PREFIX: &str = "p2call1.";
 
@@ -27,12 +27,15 @@ impl std::fmt::Debug for Connection {
 
 impl Connection {
     pub fn new(url: &str, key: &str) -> Result<Self> {
-        let address = Url::parse(url.trim()).context("Адрес сервера записан с ошибкой")?;
-        let host = address.host_str().context("В адресе нет имени сервера")?;
-        // Без шифрования — только сервер на этом же компьютере и только в сборке разработчика.
-        let local = cfg!(debug_assertions) && matches!(host, "127.0.0.1" | "localhost");
-        if address.scheme() != "https" && !local {
-            bail!("Адрес сервера должен начинаться с https://");
+        let address = parse_address(url.trim())?;
+        // Без шифрования — только в своей сети: в интернете пароль прочитал бы любой по дороге.
+        match address.scheme() {
+            "https" => {}
+            "http" if is_near(&address) => {}
+            _ => bail!(
+                "Адрес сервера должен начинаться с https://. По http:// можно подключиться только \
+                 к серверу в своей сети"
+            ),
         }
         if !address.username().is_empty() || address.password().is_some() {
             bail!("В адресе сервера не должно быть имени и пароля");
@@ -69,6 +72,41 @@ impl Connection {
     }
 }
 
+/// Протокол можно не писать: в своей сети это обычно http, в интернете — всегда https.
+fn parse_address(text: &str) -> Result<Url> {
+    let broken = "Адрес сервера записан с ошибкой";
+    if text.contains("://") {
+        return Url::parse(text).context(broken);
+    }
+    let address = Url::parse(&format!("http://{text}")).context(broken)?;
+    if is_near(&address) {
+        return Ok(address);
+    }
+    if !address.host_str().is_some_and(|host| host.contains('.')) {
+        bail!(broken);
+    }
+    Url::parse(&format!("https://{text}")).context(broken)
+}
+
+/// Сервер на этом же компьютере, в домашней сети или в личной (Tailscale и похожие).
+fn is_near(address: &Url) -> bool {
+    match address.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".local")
+        }
+        Some(Host::Ipv4(ip)) => {
+            let [first, second, ..] = ip.octets();
+            let shared = first == 100 && (64..128).contains(&second);
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || shared
+        }
+        Some(Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        None => false,
+    }
+}
+
 /// Ключи с полным доступом: новые `sb_secret_…` и старые JWT с ролью `service_role`.
 fn is_secret(key: &str) -> bool {
     if key.starts_with("sb_secret_") {
@@ -100,7 +138,18 @@ mod tests {
     #[test]
     fn insecure_addresses_and_secret_keys_are_refused() {
         let key = "sb_publishable_1";
-        for url in ["http://abc.supabase.co", "https://user:pass@abc.co", "ftp://abc.co", "abc"] {
+        for url in [
+            "http://abc.supabase.co",
+            "https://user:pass@abc.co",
+            "ftp://abc.co",
+            "abc",
+            "",
+            "http://8.8.8.8:8000",
+            "http://100.128.0.1",
+            "http://192.168.1.5.example.com",
+            "http://localhost.example.com",
+            "ftp://192.168.1.5",
+        ] {
             assert!(Connection::new(url, key).is_err(), "{url}");
         }
         let jwt = |role: &str| {
@@ -112,6 +161,27 @@ mod tests {
         for key in ["sb_secret_1", &jwt("service_role"), "", "with space"] {
             assert!(new(key).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn own_server_may_stand_at_home() {
+        let url = |text: &str| Connection::new(text, "sb_publishable_1").unwrap().url;
+        for near in [
+            "http://192.168.1.5:8000",
+            "http://10.0.0.2:8000",
+            "http://100.64.0.9:8000",
+            "http://localhost:8000",
+            "http://nas.local:8000",
+            "http://[fd00::5]:8000",
+        ] {
+            assert_eq!(url(near), near);
+            assert_eq!(url(near.strip_prefix("http://").unwrap()), near);
+        }
+        assert_eq!(url("https://192.168.1.5"), "https://192.168.1.5");
+        assert_eq!(url(" chat.example.com/ "), "https://chat.example.com");
+        let made = Connection::new("192.168.1.5:8000", "sb_publishable_1").unwrap();
+        assert_eq!(Connection::parse(&made.code()).unwrap(), made);
+        assert_eq!(made.host(), "192.168.1.5:8000");
     }
 
     #[test]

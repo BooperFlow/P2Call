@@ -233,7 +233,7 @@ async fn viewers_share_one_compression_but_never_a_foreign_picture() {
             let (width, height) = (LARGE.width as u32, LARGE.height as u32);
             let mut tick = interval(Duration::from_millis(66));
             let start = Instant::now();
-            for number in 0u32.. {
+            for number in 0..u32::MAX {
                 tick.tick().await;
                 // Полоса внизу движется, чтобы кадры отличались, а середина остаётся ровной.
                 let mut data = vec![light; (width * height) as usize];

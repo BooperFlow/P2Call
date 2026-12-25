@@ -11,7 +11,7 @@
     stage: query.get("stage") ?? "main",
     problem: query.get("stage") === "locked" ? "Связка ключей закрыта" : null,
     guard: "system",
-    bases: [{ id: "example.supabase.co", title: null, signed: true, online: true, me, chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
+    bases: [{ id: "example.supabase.co", title: null, signed: true, online: true, me, trust: "unchecked", chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
     servers: [{
       id: "s1", name: "Друзья", mine: true, owner: "me", invite: "abcd-efgh-jkmn", here: ["anna"], members: [me, anna, boris, vera],
       channels: [
@@ -181,6 +181,13 @@
   window.mock = {
     calls: [], state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
+    fromPhone: (who, text, minutes) => {
+      const message = { ...say("me", text, minutes), late: true };
+      const all = history[`dm:${who}`];
+      const place = all.findIndex((one) => one.at > message.at);
+      all.splice(place, 0, message);
+      emit("event", { event: "message", data: { base: base.id, chat: `dm:${who}`, waiting: false, between: true, message } });
+    },
     ready: () => Boolean(document.querySelector("#app")?.childElementCount),
   };
   window.__TAURI__ = {

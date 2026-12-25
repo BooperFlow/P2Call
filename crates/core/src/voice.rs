@@ -37,7 +37,7 @@ use crate::video::VideoHub;
 const CAMERA: VideoSize = VideoSize { width: 640, height: 360, fps: 30 };
 /// Серверы, через которые устройство узнаёт свой внешний адрес, если владелец не задал свои.
 const STUN: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
-/// Больше стримить с одного компьютера тяжело: каждому зрителю видео сжимается отдельно.
+/// Больше стримить с одного компьютера тяжело: каждому зрителю видео уходит отдельно.
 const MAX_VIEWERS: usize = 10;
 
 pub struct Voice {

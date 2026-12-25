@@ -108,21 +108,29 @@ function lockedScreen() {
   return gate("Хранилище не открылось", app.state.problem, null, "Попробовать снова", () => ask("unlock"));
 }
 
+const OWN_SERVER = "https://github.com/BooperFlow/P2Call#свой-сервер";
+
+/** Адрес сервера, а не код подключения: в нём есть протокол, точка, порт или это сам компьютер. */
+const isAddress = (text) => !/^\s*p2call\d*\./i.test(text) && /[.:]|^\s*localhost/i.test(text);
+
 /** Поля для подключения базы; `submit` возвращает её имя. */
 export function connection() {
-  const code = field("Код подключения", { placeholder: "p2call1.…" });
-  const url = field("Адрес проекта", { placeholder: "https://….supabase.co", required: false });
-  const key = field("Публичный ключ", { placeholder: "sb_publishable_…", required: false });
-  const own = h("details.stack", {
-    ontoggle: () => {
-      code.querySelector("input").required = !own.open;
-      [url, key].forEach((part) => (part.querySelector("input").required = own.open));
+  const place = field("Код подключения или адрес сервера", {
+    placeholder: "p2call1.… или https://…",
+    oninput: () => {
+      const own = isAddress(value(place));
+      key.hidden = !own;
+      key.querySelector("input").required = own;
+      open.hidden = !/^\s*http:/i.test(value(place));
     },
-  }, h("summary", "У меня свой проект Supabase"), url, key);
+  });
+  const key = field("Публичный ключ сервера", { placeholder: "sb_publishable_…", required: false });
+  const open = h("p.soft.small", "Адрес начинается с http://: пароль и список знакомых пройдут по сети без шифрования. Так можно только в своей сети, которой вы доверяете. Сообщения и звонки зашифрованы в любом случае.");
+  [key.hidden, open.hidden] = [true, true];
   const value = (part) => part.querySelector("input").value;
   return {
-    fields: [code, own],
-    submit: () => (own.open ? ask("add_project", { url: value(url), key: value(key) }) : ask("add_base", { code: value(code) })),
+    fields: [place, key, open, h("p.soft.small", "Сервер может быть и вашим: в Supabase или на собственном компьютере. ", link("Как его поднять", () => please("open_link", { url: OWN_SERVER })))],
+    submit: () => (isAddress(value(place)) ? ask("add_project", { url: value(place), key: value(key) }) : ask("add_base", { code: value(place) })),
   };
 }
 
@@ -147,7 +155,9 @@ const redraw = () => {
   render();
 };
 
-const link = (label, onclick) => h("button", { type: "button", class: "link", onclick }, h("u", label));
+function link(label, onclick) {
+  return h("button", { type: "button", class: "link", onclick }, h("u", label));
+}
 
 function connectScreen(more = false) {
   const { fields, submit } = connection();
@@ -332,6 +342,10 @@ const friend = (chat, item, here) => item(dm(chat), chat.unread, () => openChat(
 /** Люди и серверы одной базы. */
 function drawBase(base, item) {
   const online = new Set(base.servers.flatMap((server) => server.here));
+  const stranger = base.trust === "changed" && h("section.stranger", { role: "alert" },
+    h("p", "В ваш аккаунт вошли с нового устройства. Пока вы его не подтвердите, ваши сообщения не передаются между устройствами."),
+    h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/devices` }, onclick: () => baseCard(base.id) }, "Устройства"),
+      h("button.button.main", { type: "button", data: { key: `${base.id}/mine` }, onclick: () => please("trust", { base: base.id, user: base.me.id, verified: true }) }, "Это я")));
   const people = h("section.group",
     h("header", h("h2.grow", "Личные"), tool("plus", "Написать человеку", () => newPerson(base))),
     base.chats.map((chat) => friend(chat, item, online.has(chat.id))),
@@ -354,7 +368,7 @@ function drawBase(base, item) {
       }))];
     })));
   const more = h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/server` }, onclick: () => newServer(base) }, icon("plus"), "Создать сервер или войти"));
-  return [people, ...servers, more];
+  return [stranger, people, ...servers, more].filter(Boolean);
 }
 
 function renderHead() {
@@ -449,30 +463,44 @@ const callName = (call) => (call.user ? dm(call.user) : ch(call.base, call.chann
 
 async function showChat() {
   const { chat } = app;
-  const place = chat && split(chat);
   view();
   frame.messages.replaceChildren();
   frame.input.value = drafts.get(chat) ?? "";
   fitInput();
   lastShown = null;
-  page = { start: 0, busy: true };
-  if (!chat) return;
-  const got = await please("history", { base: place.base, chat: place.chat, before: null });
-  if (!got || app.chat !== chat) return;
-  page = { start: got.value.start, busy: false };
-  frame.messages.replaceChildren(...drawMessages(got.value.messages, null, got.value.waiting));
-  lastShown = got.value.messages.at(-1) ?? null;
-  frame.messages.scrollTop = frame.messages.scrollHeight;
+  if (!(await loadLast(true))) return;
   if (!narrow.matches) frame.input.focus();
+}
+
+let loading = 0;
+
+/** Показывает конец разговора заново; `down` — и прокручивает к нему. */
+async function loadLast(down) {
+  const { chat } = app;
+  const mine = ++loading;
+  page = { start: 0, busy: true, down };
+  if (!chat) return false;
+  const place = split(chat);
+  const got = await please("history", { base: place.base, chat: place.chat, before: null });
+  // Пока ждали, разговор сменился или его перечитывают ещё раз.
+  if (!got || app.chat !== chat || mine !== loading) return false;
+  const { messages: list } = frame;
+  const above = list.scrollHeight - list.scrollTop;
+  page = { start: got.value.start, busy: false };
+  list.replaceChildren(...drawMessages(got.value.messages, null, got.value.waiting));
+  lastShown = got.value.messages.at(-1) ?? null;
+  list.scrollTop = down ? list.scrollHeight : list.scrollHeight - above;
+  return true;
 }
 
 async function loadOlder() {
   if (page.busy || page.start === 0) return;
   page.busy = true;
   const { chat } = app;
+  const mine = ++loading;
   const place = split(chat);
   const got = await please("history", { base: place.base, chat: place.chat, before: page.start });
-  if (!got || app.chat !== chat) return;
+  if (!got || app.chat !== chat || mine !== loading) return;
   const height = frame.messages.scrollHeight;
   frame.messages.prepend(...drawMessages(got.value.messages, null, got.value.waiting));
   frame.messages.scrollTop += frame.messages.scrollHeight - height;
@@ -484,14 +512,15 @@ function view() {
   ask("view", { base: seen.base, chat: seen.chat }).catch(() => {});
 }
 
-function onMessage({ base, chat: inner, waiting, message }) {
-  const chat = `${base}/${inner}`;
-  if (chat !== app.chat || !frame || page.busy) {
-    if (chat === app.chat && frame) showChat();
-    return;
-  }
+function onMessage({ base, chat: inner, waiting, between, message }) {
+  if (`${base}/${inner}` !== app.chat || !frame) return;
   const list = frame.messages;
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+  // Встало не в конец или пришло, пока история грузится: место ему знает только история.
+  if (page.busy || between) {
+    loadLast(page.busy ? page.down : near);
+    return;
+  }
   list.append(...drawMessages([message], lastShown, waiting ? [message.id] : []));
   lastShown = message;
   if (near || message.from === baseOf(base)?.me.id) list.scrollTop = list.scrollHeight;
@@ -501,7 +530,7 @@ function onMessage({ base, chat: inner, waiting, message }) {
 function onDelivered({ base, chat, id }) {
   if (`${base}/${chat}` !== app.chat || !frame) return;
   // Пока история только загружается, в ней ещё старое состояние.
-  if (page.busy) showChat();
+  if (page.busy) loadLast(page.down);
   else frame.messages.querySelector(`[data-waiting="${CSS.escape(id)}"]`)?.remove();
 }
 

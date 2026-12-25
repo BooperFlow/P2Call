@@ -154,6 +154,16 @@ impl Person {
         }
         known && fresh
     }
+
+    /// То же о себе: это устройство новым для самого себя не бывает.
+    pub fn meet_own(&mut self, devices: BTreeMap<String, String>, own: Option<&str>) -> bool {
+        if !self.devices.is_empty()
+            && let Some((id, key)) = own.and_then(|own| devices.get_key_value(own))
+        {
+            self.devices.insert(id.clone(), key.clone());
+        }
+        self.meet(devices)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -306,6 +316,19 @@ mod tests {
 
     fn devices(list: &[(&str, &str)]) -> BTreeMap<String, String> {
         list.iter().map(|(id, key)| ((*id).into(), (*key).into())).collect()
+    }
+
+    #[test]
+    fn this_device_is_not_news_to_itself() {
+        let mut me = Person::default();
+        let one = devices(&[("pc", "a"), ("phone", "b")]);
+        assert!(!me.meet_own(one.clone(), Some("pc")), "первая встреча");
+        me.trust = Trust::Verified;
+        let moved = devices(&[("pc2", "a"), ("phone", "b")]);
+        assert!(!me.meet_own(moved.clone(), Some("pc2")), "вошли здесь же заново");
+        assert_eq!(me.trust, Trust::Verified);
+        assert!(me.meet_own(one, Some("pc2")), "а это кто-то другой");
+        assert_eq!(me.trust, Trust::Changed);
     }
 
     #[test]

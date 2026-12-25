@@ -31,6 +31,7 @@ struct View {
     signed: bool,
     online: bool,
     me: Profile,
+    trust: Trust,
     chats: Vec<ChatView>,
     servers: Vec<ServerView>,
     call: Option<CallView>,
@@ -79,8 +80,8 @@ impl App {
     fn look(&self, base: &str) -> View {
         let State { stage, bases, call, incoming, elsewhere, .. } = self.core.state();
         let base = bases.into_iter().find(|known| known.id == base).unwrap_or_default();
-        let BaseView { signed, online, me, chats, servers, .. } = base;
-        View { stage, signed, online, me, chats, servers, call, incoming, elsewhere }
+        let BaseView { signed, online, me, trust, chats, servers, .. } = base;
+        View { stage, signed, online, me, trust, chats, servers, call, incoming, elsewhere }
     }
 
     async fn until(&self, what: &str, check: impl Fn(&View) -> bool) -> View {
@@ -239,6 +240,91 @@ async fn messages_reach_people_online_and_offline() {
     assert!(!page.messages.iter().any(|message| is("ау")(&message.body)));
     b.core.set_blocked(&b.base, &a_id, false).await.unwrap();
 
+    tokio::join!(a.close(), b.close());
+}
+
+/// Написанное с одного устройства появляется на всех остальных как своё.
+#[tokio::test(flavor = "multi_thread")]
+async fn own_messages_reach_all_own_devices() {
+    need_server!();
+    let (a, mut b) = tokio::join!(App::new("nina"), App::new("oleg"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let (to_a, to_b) = (format!("dm:{a_id}"), format!("dm:{b_id}"));
+    a.core.add_contact(&a.base, &b.login).await.unwrap();
+    b.core.add_contact(&b.base, &a.login).await.unwrap();
+    let mut phone = a.second().await;
+    assert_eq!(a.core.own_devices(&a.base).await.unwrap().len(), 2);
+
+    a.core.send(&a.base, &to_b, "с компьютера").await.unwrap();
+    tokio::join!(b.message(&to_a, is("с компьютера")), phone.message(&to_b, is("с компьютера")));
+    a.until_received(&to_b).await;
+    let own = phone.core.history(&phone.base, &to_b, None).unwrap();
+    assert_eq!(own.messages.len(), 1, "{own:?}");
+    assert_eq!(own.messages[0].from, a_id);
+    let chat = |state: &View| state.chats.iter().find(|c| c.person.id == b_id).unwrap().unread;
+    assert_eq!(chat(&phone.state()), 0, "своё не бывает непрочитанным");
+
+    // Собеседник отвечает — видно на обоих; ответили с телефона — на компьютере прочитано.
+    b.core.send(&b.base, &to_a, "вижу").await.unwrap();
+    a.until("ответ", |state| chat(state) == 1).await;
+    phone.message(&to_b, is("вижу")).await;
+    phone.core.send(&phone.base, &to_b, "с телефона").await.unwrap();
+    b.message(&to_a, is("с телефона")).await;
+    a.until("ответили с телефона", |state| chat(state) == 0).await;
+
+    // Собеседника нет: своё устройство получило, но доставленным это сообщение не считается.
+    b.core.sign_out(&b.base).await.unwrap();
+    b.until("выход", |state| state.stage == Stage::Login).await;
+    a.core.send(&a.base, &to_b, "пока тебя нет").await.unwrap();
+    phone.message(&to_b, is("пока тебя нет")).await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(a.waiting(&to_b), 1);
+    assert_eq!(phone.waiting(&to_b), 0);
+
+    // Телефон выключен: догонит, когда вернётся. В каналах так же.
+    let server = a.core.create_server(&a.base, "Дом").await.unwrap();
+    phone.until("сервер на телефоне", |state| !state.servers.is_empty()).await;
+    let state = a.until("сервер", |state| !state.servers.is_empty()).await;
+    assert_eq!(state.servers[0].id, server);
+    let mut channels = state.servers[0].channels.iter().map(|view| &view.channel);
+    let text = channels.find(|channel| channel.kind == ChannelKind::Text).unwrap();
+    let place = format!("ch:{}", text.id);
+    let dir = a.dir.join("phone");
+    drop(phone);
+    a.core.send(&a.base, &place, "заметка себе").await.unwrap();
+    a.core.send(&a.base, &to_b, "ещё одно").await.unwrap();
+    sleep(Duration::from_secs(2)).await;
+    let mut phone = App { base: a.base.clone(), ..App::open(dir, &a.login) };
+    phone.message(&to_b, is("ещё одно")).await;
+    let got = |chat: &str| phone.core.history(&phone.base, chat, None).unwrap().messages;
+    phone
+        .until("заметка", |_| {
+            got(&place).iter().any(|m| is("заметка себе")(&m.body))
+        })
+        .await;
+    assert_eq!(got(&to_b).len(), 5);
+    b.core.sign_in(&b.base, &b.login, PASSWORD).await.unwrap();
+    b.message(&to_a, is("ещё одно")).await;
+    a.until_received(&to_b).await;
+
+    // Коды сверяли: новое своё устройство сначала должен признать человек.
+    a.core.trust(&a.base, &b_id, true).unwrap();
+    let mut third = App::open(a.dir.join("third"), &a.login);
+    third.base = third.core.add_base(&code().unwrap()).await.unwrap();
+    third.core.sign_in(&third.base, &third.login, PASSWORD).await.unwrap();
+    third.until("третье устройство", |state| state.online).await;
+    a.until("незнакомое устройство", |state| state.trust == Trust::Changed).await;
+    b.core.trust(&b.base, &a_id, false).unwrap();
+    a.core.send(&a.base, &to_b, "только собеседнику").await.unwrap();
+    b.message(&to_a, is("только собеседнику")).await;
+    sleep(Duration::from_secs(2)).await;
+    assert!(third.core.history(&third.base, &to_b, None).unwrap().messages.is_empty());
+    a.core.trust(&a.base, &a_id, true).unwrap();
+    third.message(&to_b, is("только собеседнику")).await;
+
+    third.core.sign_out(&third.base).await.unwrap();
+    phone.core.sign_out(&phone.base).await.unwrap();
+    drop((phone, third));
     tokio::join!(a.close(), b.close());
 }
 

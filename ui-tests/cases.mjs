@@ -28,9 +28,23 @@ export default {
 
   "вход: свой проект и регистрация с разными паролями": async (page, assert) => {
     await page.open("?stage=connect");
-    await page.run("void (document.querySelector('details').open = true)");
-    await page.until("!document.querySelector('input').required");
-    await page.run("void document.querySelectorAll('input').forEach((e, i) => (e.value = ['', 'https://x.supabase.co', 'sb_publishable_x'][i]))");
+    const key = "input[placeholder^=sb_]";
+    const asks = `document.querySelector('${key}').checkVisibility()`;
+    assert.equal(await page.run(asks), false);
+    await page.type("input", "p2call1.abc");
+    assert.equal(await page.run(asks), false, "к коду подключения ключ не нужен");
+    await page.type("input", "192.168.1.5:8000");
+    assert.equal(await page.run(asks), true);
+    await page.type("input", "http://192.168.1.5:8000");
+    await page.shot("own-server");
+    assert.ok(await page.run("document.body.innerText.includes('без шифрования')"));
+    await page.type("input", "https://x.supabase.co");
+    assert.ok(!(await page.run("document.body.innerText.includes('без шифрования')")));
+    await page.click("button", "Как его поднять");
+    assert.match((await page.called("open_link"))[0].url, /#свой-сервер$/);
+    await page.click("button", "Подключиться");
+    assert.deepEqual(await page.called("add_project"), [], "без ключа подключаться рано");
+    await page.type(key, "sb_publishable_x");
     await page.click("button", "Подключиться");
     await page.until("window.mock.calls.some(([n]) => n === 'add_project')");
     assert.deepEqual(await page.called("add_project"), [{ url: "https://x.supabase.co", key: "sb_publishable_x" }]);
@@ -148,6 +162,42 @@ export default {
     await page.until("window.mock.calls.some(([n]) => n === 'trust')");
     assert.deepEqual(await page.called("trust"), [{ base, user: "boris", verified: true }]);
     await page.until("!document.querySelector('dialog')");
+  },
+
+  "свои устройства: сообщение с телефона встаёт на место, чужое не признают": async (page, assert) => {
+    await page.open();
+    await page.click(".item", "Анна");
+    await page.until("document.querySelectorAll('.message').length > 10");
+    await page.run("void (document.querySelector('textarea').value = 'недописанное')");
+    await page.run("void mock.fromPhone('anna', 'Написано с телефона', 20)");
+    const texts = "[...document.querySelectorAll('.message .text')].map((one) => one.innerText)";
+    await page.until(`${texts}.includes('Написано с телефона')`);
+    const list = await page.run(texts);
+    assert.deepEqual(list.slice(-2), ["Написано с телефона", "Смотрю"]);
+    assert.equal(await page.run("document.querySelector('textarea').value"), "недописанное");
+
+    assert.equal(await page.run("document.querySelector('.stranger')"), null);
+    await page.run("void ((mock.changeBase({ trust: 'changed' })))");
+    await page.until("!!document.querySelector('.stranger')");
+    await page.shot("own-stranger");
+    await page.click(".stranger button", "Устройства");
+    await page.until("document.querySelector('dialog')?.innerText.includes('Ваши устройства')");
+    await page.run("void document.querySelector('dialog').close()");
+    await page.click(".stranger button", "Это я");
+    await page.until("window.mock.calls.some(([n]) => n === 'trust')");
+    assert.deepEqual(await page.called("trust"), [{ base, user: "me", verified: true }]);
+  },
+
+  "настройки: чем сжимать видео": async (page, assert) => {
+    await page.open("?os=linux");
+    await page.click("button[aria-label=Настройки]");
+    const select = "[...document.querySelectorAll('dialog select')].find((one) => one.closest('label')?.innerText.includes('сжимать'))";
+    await page.until(`!!${select}`);
+    const names = await page.run(`[...${select}.options].map((one) => one.text)`);
+    assert.ok(names.some((name) => name.includes("RTX 3060")) && names.some((name) => name.includes("Процессор")), String(names));
+    await page.run(`void ((${select}.value = 'cuda:0'), ${select}.dispatchEvent(new Event('change', { bubbles: true })))`);
+    await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
+    assert.equal((await page.called("set_settings")).at(-1).settings.encoder, "cuda:0");
   },
 
   "голосовой канал: чат рядом, стрим, кнопки": async (page, assert) => {
