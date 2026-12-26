@@ -151,13 +151,18 @@ export function meetCard(id) {
     dialog.close();
     await please("answer_meet", { id, yes });
   };
+  // Не сверив кода, добавить нельзя: перехватив ссылку, чужой мог назваться другом.
+  const add = button(tr("Добавить"), decide(true), "main");
+  add.disabled = true;
+  const same = h("input", { type: "checkbox", onchange: () => { add.disabled = !same.checked; } });
   const dialog = open(one.asks ? tr`Добавить: ${one.name}?` : tr("Знакомство"), one.asks
     ? [
-      h("p", one.near ? tr("Этот человек сейчас рядом, в вашей сети. Имя выбрано им самим.") : tr("Этот человек пришёл по вашей ссылке. Имя выбрано им самим.")),
+      h("p", one.near ? tr("Этот человек сейчас рядом, в вашей сети. Имя выбрано им самим.") : one.came ? tr("Вы пришли по ссылке этого человека. Имя выбрано им самим.") : tr("Этот человек пришёл по вашей ссылке. Имя выбрано им самим.")),
       h("p.soft", tr("Сравните код голосом или при встрече: у вас обоих он должен быть один и тот же. Если коды разные, между вами кто-то встал.")),
       h("div.code", one.code),
+      h("label.row", same, h("span.grow", tr("Мы сравнили код, он одинаковый"))),
       h("p.soft.small", tr("Друг сможет звонить и писать вам. Связь прямая, поэтому вы увидите IP-адреса друг друга.")),
-      h("div.actions", button(tr("Не добавлять"), decide(false)), button(tr("Добавить"), decide(true), "main")),
+      h("div.actions", button(tr("Не добавлять"), decide(false)), add),
     ]
     : [
       h("p.soft", one.name ? tr`Ждём, что ответит ${one.name}.` : tr("Друг ещё не ответил. Ему нужно быть в сети.")),

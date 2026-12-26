@@ -1090,7 +1090,9 @@ export default {
       assert.match(await page.text("dialog"), /12345 67890/);
       assert.match(await page.text("dialog"), /IP-адреса/);
       assert.deepEqual(await page.called("answer_meet"), [], "без согласия никого не добавляют");
+      assert.ok(await page.run("document.querySelector('dialog button.main').disabled"), "не сверив кода, не добавить");
       await page.shot(size ? "meet-phone" : "meet");
+      await page.run("void document.querySelector('dialog input[type=checkbox]').click()");
       await page.click("dialog button.main", "Добавить");
       await page.until("window.mock.calls.some(([n]) => n === 'answer_meet')");
       assert.deepEqual(await page.called("answer_meet"), [{ id: "m9", yes: true }]);
@@ -1111,6 +1113,8 @@ export default {
     await page.click("dialog button", "Не добавлять");
     await page.until("window.mock.calls.some(([n]) => n === 'answer_meet')");
     assert.deepEqual(await page.called("answer_meet"), [{ id: "m9", yes: false }]);
+    await page.run(`void mock.changeOpen({ meets: [{ ...${meet}, id: 'm8', came: true }] })`);
+    await page.until("document.querySelector('dialog[open]')?.innerText.includes('Вы пришли по ссылке')", "гостя тоже спрашивают");
   },
 
   "без аккаунта: «Рядом» виден только пока открыт": async (page, assert) => {

@@ -880,4 +880,6 @@ export default {
   "Владелец базы видит названия этого сервера и может вписать в него человека.": "Właściciel bazy widzi nazwy tego serwera i może dopisać do niego osobę.",
   "Что делать": "Co zrobić",
   "Ваше имя увидят только те в этой сети, у кого тоже открыт экран «Рядом». Пусть друг его откроет.": "Twoje imię zobaczą tylko osoby w tej sieci, które też mają otwarty ekran „W pobliżu”. Niech znajomy go otworzy.",
+  "Вы пришли по ссылке этого человека. Имя выбрано им самим.": "Trafiasz tu przez link tej osoby. Imię wybrała sama.",
+  "Мы сравнили код, он одинаковый": "Kod porównany, jest taki sam",
 };

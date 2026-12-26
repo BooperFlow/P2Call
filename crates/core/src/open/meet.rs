@@ -191,10 +191,7 @@ impl Meet {
         self.pair = Some(pair);
         self.meet(card)?;
         self.say(vec![third]);
-        if !self.is_near() {
-            // Кто вставил ссылку, тот уже согласился.
-            self.decide(true)?;
-        }
+        // Спрашивают и того, кто пришёл по ссылке: перехватив её, чужой мог ответить вместо друга.
         Ok(Turn::Met)
     }
 
@@ -206,8 +203,6 @@ impl Meet {
         let card = serde_json::from_slice(&meeting.read(data)?)?;
         self.meet(card)?;
         self.say(Vec::new());
-        // Решать человек может не сразу.
-        self.expires = Instant::now() + if self.is_near() { NEAR_LIVES } else { LIVES };
         Ok(Turn::Met)
     }
 
@@ -218,6 +213,8 @@ impl Meet {
         self.stage = Some(Stage::Talking(channel));
         let (name, nodes) = (clean_name(&card.name), friend_nodes(card.nodes));
         self.peer = Some(Newcomer { key, name, nodes });
+        // Решать человек может не сразу.
+        self.expires = Instant::now() + if self.is_near() { NEAR_LIVES } else { LIVES };
         Ok(())
     }
 
@@ -319,8 +316,11 @@ mod tests {
         assert_eq!(host.meet.peer.as_ref().unwrap().name, "Борис");
         assert!(host.meet.peer.as_ref().unwrap().key == guest.identity.public);
         assert!(!host.meet.is_done(), "без согласия хозяина не добавляют");
-        assert_eq!(host.meet.decide(true).unwrap(), Turn::Friends);
-        assert_eq!(guest.hear(host.out()), [Turn::Friends]);
+        assert_eq!(host.meet.decide(true).unwrap(), Turn::Nothing);
+        assert_eq!(guest.hear(host.out()), [Turn::Nothing]);
+        assert!(!guest.meet.is_done(), "и без согласия гостя тоже");
+        assert_eq!(guest.meet.decide(true).unwrap(), Turn::Friends);
+        assert!(host.hear(guest.out()).contains(&Turn::Friends));
         assert!(host.meet.pair == guest.meet.pair && host.meet.pair.is_some());
     }
 

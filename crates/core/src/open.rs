@@ -279,6 +279,7 @@ impl Rendezvous {
                 name: peer.map(|peer| peer.name.clone()),
                 code,
                 near: meet.is_near(),
+                came: meet.is_first(),
                 asks: peer.is_some() && meet.mine.is_none(),
             })
         });

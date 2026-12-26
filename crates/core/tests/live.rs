@@ -903,6 +903,8 @@ async fn a_friend_without_an_account_learns_nothing_about_the_base() {
     };
     alice.until("вопрос", |_| ask(&alice.core).is_some()).await;
     alice.core.answer_meet(&ask(&alice.core).unwrap(), true).unwrap();
+    alice.until("вопрос гостю", |_| ask(&bob).is_some()).await;
+    bob.answer_meet(&ask(&bob).unwrap(), true).unwrap();
     let friends = alice.until_in(OPEN, "друг без аккаунта", |state| state.chats.len() == 1).await;
     // Раздел отдельный: в базе этого друга нет.
     assert!(alice.state().chats.is_empty());

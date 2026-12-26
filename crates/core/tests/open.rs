@@ -34,7 +34,12 @@ async fn two_without_an_account() {
     late.core.use_link(&link.text).unwrap();
     sleep(Duration::from_secs(3)).await;
     assert!(boris.view().chats.is_empty() && anna.view().chats.is_empty());
+    let theirs = boris.ask().await;
+    assert!(theirs.code == ask.code && theirs.came && !ask.came);
     anna.core.answer_meet(&ask.id, true).unwrap();
+    sleep(Duration::from_millis(1500)).await;
+    assert!(boris.view().chats.is_empty(), "гость ещё не сверил код");
+    boris.core.answer_meet(&theirs.id, true).unwrap();
     let boris_id = anna.friend("Борис Тайный").await;
     let anna_id = boris.friend("Анна Секретная").await;
     assert_eq!((anna.id(), boris.id()), (anna_id.clone(), boris_id.clone()));

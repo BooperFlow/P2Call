@@ -169,5 +169,6 @@ pub async fn befriend(host: &App, guest: &App) -> (String, String) {
             || host.view().chats.iter().all(|c| c.person.name != guest.name)
     );
     host.core.answer_meet(&ask.id, true).unwrap();
+    guest.core.answer_meet(&guest.ask().await.id, true).unwrap();
     (guest.friend(&host.name).await, host.friend(&guest.name).await)
 }
