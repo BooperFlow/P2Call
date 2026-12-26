@@ -805,6 +805,15 @@ export default {
     }
   },
 
+  "файлы: фото за краем ленты грузится заранее": async (page, assert) => {
+    await page.open(`?chat=${base}/dm:vera`, phone);
+    await page.until("document.querySelector('[data-file=ph] img')?.naturalWidth === 160", "фото показано");
+    // Рисуем его заново в 300 точках за краем: видно его не будет, а загрузиться оно должно.
+    await page.run("void import('./files.js').then(({ drawFile }) => { const list = document.querySelector('.messages'); const old = document.querySelector('[data-file=ph]'); const gap = document.createElement('div'); gap.style.cssText = `height:${list.clientHeight * 2 + 600}px;flex:none`; const row = old.closest('.message'); row.after(gap); list.scrollTop += gap.getBoundingClientRect().top - list.getBoundingClientRect().top + 300; const one = drawFile(mock.base, 'ph', { name: 'закат.png', size: 5400000, photo: [1600, 900] }); one.id = 'far'; old.replaceWith(one); })");
+    await page.until("document.querySelector('#far img')?.naturalWidth === 160", "фото за краем загружено");
+    assert.ok(await page.run("document.querySelector('#far').getBoundingClientRect().bottom < document.querySelector('.messages').getBoundingClientRect().top"), "фото и правда за краем");
+  },
+
   "файлы: скрепка, перетаскивание и вставка": async (page, assert) => {
     await page.open(`?chat=${base}/dm:anna`);
     await page.until("document.querySelectorAll('.message').length > 30");

@@ -129,12 +129,23 @@ async function load(base, id) {
   return url;
 }
 
-/** Фото грузятся, когда до них долистали: в длинной переписке их сотни. */
-const seen = new IntersectionObserver((entries) => entries.forEach(({ isIntersecting, target }) => {
-  if (!isIntersecting) return;
-  seen.unobserve(target);
-  target.show();
-}), { rootMargin: "400px" });
+/** Фото грузятся, когда до них почти долистали: в длинной переписке их сотни. Запас считаем от
+ *  самой ленты: от края окна он не работает, ведь ленту обрезает её собственная прокрутка. */
+const watchers = new WeakMap();
+function awaited(frame) {
+  const list = frame.closest(".messages");
+  // Лента ещё не на странице: спросим, когда её нарисуют.
+  if (!list) return void requestAnimationFrame(() => frame.closest(".messages") && awaited(frame));
+  if (!watchers.has(list)) {
+    const watcher = new IntersectionObserver((entries) => entries.forEach(({ isIntersecting, target }) => {
+      if (!isIntersecting) return;
+      watcher.unobserve(target);
+      target.show();
+    }), { root: list, rootMargin: "400px" });
+    watchers.set(list, watcher);
+  }
+  watchers.get(list).observe(frame);
+}
 
 function drawPhoto(base, id, file, first) {
   const [width, height] = file.photo;
@@ -158,7 +169,7 @@ function drawPhoto(base, id, file, first) {
   };
   host.redraw = (view) => {
     act.replaceChildren(...(view.giving ? [h("div.soft.small", words(view))] : []));
-    if (view.phase === "here") return image.hidden && seen.observe(frame);
+    if (view.phase === "here") return image.hidden && awaited(frame);
     const again = view.phase === "lost" || view.phase === "paused";
     note.textContent = view.phase === "loading" ? words(view) : again ? "Фото не пришло" : "Фото ещё в пути";
     if (again) act.replaceChildren(button("Ещё раз", () => please("resume_file", { base, id, title: file.name })));
