@@ -24,8 +24,8 @@
 1. Открой файл и скопируй его целиком:
    <https://raw.githubusercontent.com/BooperFlow/P2Call/main/supabase/migrations/20261225000000_p2call.sql>
 2. В проекте открой **SQL Editor → New query**, вставь текст и нажми **Run**.
-3. Supabase предупредит о «destructive operations»: в файле есть `drop trigger if exists` и `drop policy if exists`.
-   Они касаются только объектов самого P2Call. Подтверди запуск.
+3. Supabase предупредит о «destructive operations»: в файле есть `drop trigger if exists`, `drop policy if exists` и удаление
+   старого ящика для писем (`drop table if exists p2call.mailbox`): сообщения давно идут мимо базы. Они касаются только объектов самого P2Call. Подтверди запуск.
    Если предложат включить RLS, соглашаться не нужно: файл включает его сам.
 4. Должно получиться `Success. No rows returned`. Файл можно запускать повторно, данные он не стирает.
 
@@ -77,9 +77,10 @@
 ```sql
 select 'функции на месте' as check,
   public.p2call_version() = 1 and to_regprocedure('public.rename_channel(uuid, text)') is not null
-    and to_regprocedure('public.set_server_face(uuid, text)') is not null as ok
+    and to_regprocedure('public.set_server_face(uuid, text)') is not null
+    and to_regprocedure('p2call.topic(uuid)') is not null as ok
 union all
-select 'все таблицы закрыты RLS', count(*) = 10 and bool_and(c.relrowsecurity)
+select 'все таблицы закрыты RLS', count(*) = 9 and bool_and(c.relrowsecurity)
 from pg_class c where c.relnamespace = 'p2call'::regnamespace and c.relkind = 'r'
 union all
 select 'таблицы недоступны приложениям', not bool_or(

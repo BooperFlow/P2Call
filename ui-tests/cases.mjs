@@ -43,10 +43,78 @@ export default {
     await page.type("input[name=password]", "не тот");
     await page.click("button", "Войти");
     await page.until("document.querySelector('.bad:not([hidden])')?.textContent.includes('Неверный')");
+    // Старый вход показывает пароль серверу: предлагаем его только после неудачи и сами не включаем.
+    assert.equal(await page.run("document.querySelector('.check input').checked"), false);
+    await page.shot("login-old");
     await page.type("input[name=password]", "верный пароль");
     await page.click("button", "Войти");
     await page.until("!!document.querySelector('.frame')");
-    assert.deepEqual((await page.called("sign_in")).at(-1), { base, login: "sasha", password: "верный пароль" });
+    assert.deepEqual((await page.called("sign_in")).at(-1), { base, login: "sasha", password: "верный пароль", plain: false });
+    await page.open("?stage=login");
+    assert.equal(await page.run("document.querySelector('.check').checkVisibility()"), false);
+    await page.type("input[name=username]", "sasha");
+    await page.type("input[name=password]", "не тот");
+    await page.click("button", "Войти");
+    await page.until("document.querySelector('.check').checkVisibility()");
+    await page.click(".check input");
+    await page.type("input[name=password]", "верный пароль");
+    await page.click("button", "Войти");
+    await page.until("!!document.querySelector('.frame')");
+    assert.equal((await page.called("sign_in")).at(-1).plain, true);
+  },
+
+  "пароль: напоминание сменить старый и сама смена": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      assert.equal(await page.run("document.querySelector('.stranger')"), null);
+      await page.run("void mock.changeBase({ old_password: true })");
+      await page.until("!!document.querySelector('.stranger')");
+      await page.shot("old-password");
+      await page.click(".stranger button", "Сменить пароль");
+      await page.until("document.querySelectorAll('dialog input').length === 2");
+      await page.run("void document.querySelectorAll('dialog input').forEach((e, i) => (e.value = ['новый пароль', 'другой'][i]))");
+      await page.click("dialog button[type=submit]");
+      await page.until("document.querySelector('dialog .bad:not([hidden])')?.textContent === 'Пароли не совпадают'");
+      await page.shot("new-password");
+      await page.run("void document.querySelectorAll('dialog input').forEach((e) => (e.value = 'новый пароль'))");
+      await page.click("dialog button[type=submit]");
+      await page.until("!document.querySelector('dialog') && !document.querySelector('.stranger')");
+      assert.deepEqual(await page.called("change_password"), [{ base, old: "", new: "новый пароль" }]);
+    }
+    // Отложили: до следующего запуска не напоминаем.
+    await page.run("void mock.changeBase({ old_password: true })");
+    await page.click(".stranger button", "Позже");
+    await page.run("void mock.changeBase({ online: true })");
+    assert.equal(await page.run("document.querySelector('.stranger')"), null);
+  },
+
+  "пароль на запуск: поставить, открыть и снять": async (page, assert) => {
+    await page.open("?stage=locked&password");
+    await page.until("document.querySelector('h1').textContent === 'Приложение закрыто паролем'");
+    await page.shot("password-lock");
+    await page.type("input[type=password]", "не тот");
+    await page.click("button", "Открыть");
+    await page.until("document.querySelector('.bad:not([hidden])')?.textContent === 'Пароль не подходит'");
+    await page.type("input[type=password]", "верный пароль");
+    await page.click("button", "Открыть");
+    await page.until("!!document.querySelector('.frame')");
+    await page.open();
+    const settings = async (name) => {
+      await page.click("button[aria-label=Настройки]");
+      await page.until("[...document.querySelectorAll('dialog button')].some((one) => one.textContent === 'Поставить пароль на запуск' || one.textContent === 'Снять пароль')");
+      await page.click("dialog button", name);
+    };
+    await settings("Поставить пароль на запуск");
+    await page.until("document.querySelectorAll('dialog input').length === 2");
+    await page.run("void document.querySelectorAll('dialog input').forEach((e) => (e.value = 'верный пароль'))");
+    await page.click("dialog button[type=submit]");
+    await page.until("!document.querySelector('dialog')");
+    await settings("Снять пароль");
+    await page.until("document.querySelectorAll('dialog input').length === 1");
+    await page.type("dialog input", "верный пароль");
+    await page.click("dialog button[type=submit]");
+    await page.until("window.mock.calls.filter(([n]) => n === 'lock_with').length === 2");
+    assert.deepEqual(await page.called("lock_with"), [{ old: "", new: "верный пароль" }, { old: "верный пароль", new: "" }]);
   },
 
   "вход: свой проект и регистрация с разными паролями": async (page, assert) => {
@@ -269,7 +337,7 @@ export default {
     await page.shot("safety");
     await page.click("dialog button", "Коды совпали");
     await page.until("window.mock.calls.some(([n]) => n === 'trust')");
-    assert.deepEqual(await page.called("trust"), [{ base, user: "boris", verified: true }]);
+    assert.deepEqual(await page.called("trust"), [{ base, user: "boris", verified: true, code: "12345 67890 12345 67890 12345 67890" }]);
     await page.until("!document.querySelector('dialog')");
   },
 
@@ -286,7 +354,7 @@ export default {
     assert.equal(await page.run("document.querySelector('textarea').value"), "недописанное");
 
     assert.equal(await page.run("document.querySelector('.stranger')"), null);
-    await page.run("void ((mock.changeBase({ trust: 'changed' })))");
+    await page.run("void ((mock.changeBase({ trust: 'changed', code: '11111 22222 33333' })))");
     await page.until("!!document.querySelector('.stranger')");
     await page.shot("own-stranger");
     await page.click(".stranger button", "Устройства");
@@ -294,7 +362,7 @@ export default {
     await page.run("void document.querySelector('dialog').close()");
     await page.click(".stranger button", "Это я");
     await page.until("window.mock.calls.some(([n]) => n === 'trust')");
-    assert.deepEqual(await page.called("trust"), [{ base, user: "me", verified: true }]);
+    assert.deepEqual(await page.called("trust"), [{ base, user: "me", verified: true, code: "11111 22222 33333" }]);
   },
 
   "настройки: чем сжимать видео": async (page, assert) => {
@@ -772,7 +840,7 @@ export default {
     await page.type("dialog input[name=password]", "верный пароль");
     await page.click("dialog button[type=submit]");
     await page.until("!document.querySelector('dialog') && document.querySelectorAll('.base .group').length >= 2 && !!document.querySelector('.rail .spot[aria-label^=Отдел]')");
-    assert.deepEqual(await page.called("sign_in"), [{ base: "second.supabase.co", login: "work", password: "верный пароль" }]);
+    assert.deepEqual(await page.called("sign_in"), [{ base: "second.supabase.co", login: "work", password: "верный пароль", plain: false }]);
     await page.click("button[aria-label='База Работа']");
     await page.until("!!document.querySelector('dialog .code, dialog form')");
     await page.shot("base-card");

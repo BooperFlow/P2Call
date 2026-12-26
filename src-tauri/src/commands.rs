@@ -21,6 +21,15 @@ pub enum Ask {
     Start,
     State,
     Unlock,
+    /// Пароль, который человек поставил на запуск приложения.
+    UnlockWith {
+        password: String,
+    },
+    /// Пустой `new` снимает пароль.
+    LockWith {
+        old: String,
+        new: String,
+    },
     // Базы: их имена возвращают первые две просьбы, а остальные принимают в `base`.
     AddBase {
         code: String,
@@ -103,11 +112,19 @@ pub enum Ask {
         base: String,
         login: String,
         password: String,
+        /// Отправить пароль как есть: так входили до 0.10.1.
+        #[serde(default)]
+        plain: bool,
     },
     SignUp {
         base: String,
         login: String,
         password: String,
+    },
+    ChangePassword {
+        base: String,
+        old: String,
+        new: String,
     },
     SignOut {
         base: String,
@@ -173,6 +190,7 @@ pub enum Ask {
         base: String,
         user: String,
         verified: bool,
+        code: Option<String>,
     },
     History {
         base: String,
@@ -534,6 +552,8 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             core.unlock();
             done
         }
+        Ask::UnlockWith { password } => json!(core.unlock_with(&password).await?),
+        Ask::LockWith { old, new } => json!(core.lock_with(&old, &new).await?),
 
         Ask::AddBase { code } => json!(core.add_base(&code).await?),
         Ask::AddProject { url, key } => {
@@ -578,8 +598,11 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             json!(core.restore_backup(crate::backup::read(&file)?, &password).await?)
         }
 
-        Ask::SignIn { base, login, password } => {
-            json!(core.sign_in(&base, &login, &password).await?)
+        Ask::SignIn { base, login, password, plain } => {
+            json!(core.sign_in(&base, &login, &password, plain).await?)
+        }
+        Ask::ChangePassword { base, old, new } => {
+            json!(core.change_password(&base, &old, &new).await?)
         }
         Ask::SignUp { base, login, password } => {
             json!(core.sign_up(&base, &login, &password).await?)
@@ -606,7 +629,9 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             json!(core.hide_address(&base, &user, hidden)?)
         }
         Ask::Safety { base, user } => json!(core.safety(&base, &user).await?),
-        Ask::Trust { base, user, verified } => json!(core.trust(&base, &user, verified)?),
+        Ask::Trust { base, user, verified, code } => {
+            json!(core.trust(&base, &user, verified, code.as_deref())?)
+        }
         Ask::History { base, chat, before } => json!(core.history(&base, &chat, before)?),
         Ask::Send { base, chat, text } => json!(core.send(&base, &chat, &text).await?),
         Ask::EditMessage { base, chat, id, text } => {

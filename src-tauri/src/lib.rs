@@ -86,7 +86,10 @@ pub fn run() {
                 }
                 let by_system = std::env::args().any(|arg| arg == tray::AUTOSTART);
                 let settings = app.core.settings();
-                if by_system && settings.start_hidden && settings.tray {
+                // Закрытому паролем приложению нужен человек, а из трея он об этом не узнает.
+                let state = app.core.state();
+                let waits = state.stage == p2c_core::Stage::Locked && state.locked;
+                if by_system && settings.start_hidden && settings.tray && !waits {
                     tray::start_hidden(window);
                 }
             }

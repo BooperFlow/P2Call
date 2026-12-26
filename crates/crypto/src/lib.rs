@@ -20,7 +20,7 @@ use sha2::{Digest, Sha512};
 use snow::{Builder, HandshakeState};
 use zeroize::Zeroizing;
 
-pub use backup::{open_backup, seal_backup};
+pub use backup::{login_key, open_backup, seal_backup};
 pub use meeting::{Channel, MAX_SIGNAL, Meeting, Secret};
 pub use tunnel::Tunnel;
 pub use vault::Sealer;

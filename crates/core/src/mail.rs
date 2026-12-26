@@ -23,7 +23,7 @@ use crate::crest::GIVERS;
 use crate::face::Fitting;
 use crate::model::*;
 use crate::road::Road;
-use crate::store::{Account, Trust};
+use crate::store::Account;
 
 /// Дольше письма не хранятся: человек, скорее всего, больше не вернётся.
 const KEEP: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -482,6 +482,11 @@ impl Post {
         self.peers.retain(|_, peer| user.is_some_and(|user| peer.user != user));
     }
 
+    /// Устройство отвязали: говорить с ним больше не о чем.
+    pub fn hang_up_device(&mut self, device: &str) {
+        self.peers.retain(|(known, _), _| known != device);
+    }
+
     /// Проверяет открытые соединения: адрес мог смениться у нас или у собеседника.
     pub fn check(&self) {
         for peer in self.peers.values() {
@@ -732,10 +737,13 @@ impl Core {
                     let member = server.is_none_or(|server| {
                         server.is_some_and(|s| s.members.iter().any(|m| m.id == *user))
                     });
-                    let devices = account.people.get(user).map(|person| &person.devices);
+                    // Новое устройство, возможно, ещё признают: письмо его подождёт.
+                    let devices: Option<Vec<&String>> = account.people.get(user).map(|person| {
+                        person.devices.keys().chain(person.strangers.keys()).collect()
+                    });
                     let waits = devices.is_none_or(|devices| {
-                        let mut left = devices.keys().filter(|id| !parcel.done.contains(*id));
-                        devices.is_empty() || left.any(|id| Some(id) != own.as_ref())
+                        let mut left = devices.iter().filter(|id| !parcel.done.contains(**id));
+                        devices.is_empty() || left.any(|id| Some(*id) != own.as_ref())
                     });
                     member && waits
                 });
@@ -943,9 +951,7 @@ impl Core {
         }
         // Соединение раскрывает сетевой адрес, поэтому незнакомым его сначала разрешают.
         if user == online.user {
-            if self.has_stranger(online) {
-                return Ok(());
-            }
+            // Своё устройство уже подтвердили: ключей остальных здесь нет.
         } else if lane == Lane::Media {
             // Во время разговора вопрос уже решён, а без него спрашивать не о чем.
             let talking = online.mail.lock().roads.get(&device).is_some_and(|r| r.user == user);
@@ -1146,6 +1152,10 @@ impl Core {
                         Ok(())
                     };
                 }
+                if body["t"] == "own" {
+                    let known = lane == Lane::Letters;
+                    return if known { self.on_vouch(online, user, &body) } else { Ok(()) };
+                }
                 if body["t"] == "look" {
                     // Только отсюда: такому же сигналу с сервера верить нельзя.
                     let known = lane == Lane::Letters;
@@ -1157,7 +1167,6 @@ impl Core {
             }
             let Packet { id, at, channel, body } = serde_json::from_value(data)?;
             let letter = Envelope {
-                mail: String::new(),
                 id,
                 to: own.clone(),
                 from: user.to_owned(),
@@ -1208,6 +1217,7 @@ impl Core {
             }
         }
         if meet {
+            self.vouch_to(online, device);
             self.say_look(online, user, device);
             self.ask_crests(online, user, device);
         }
@@ -1240,7 +1250,7 @@ impl Core {
     /// Незнакомый человек хочет написать: показываем его и ждём, что решит хозяин.
     pub(crate) fn ask_permission(&self, online: &Online, user: &str) -> Result<()> {
         let person = self.person(online, user).unwrap_or_default();
-        if person.blocked || person.asks || person.trust == Trust::Changed {
+        if person.blocked || person.asks {
             return Ok(());
         }
         self.change_account(online, |account| {

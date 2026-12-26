@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,15 +16,16 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
+use zeroize::Zeroizing;
 
 use crate::history::History;
-use crate::keys::Guard;
+use crate::keys::{self, Guard, Locked};
 use crate::model::*;
 use crate::open::{OPEN, Rendezvous};
 use crate::post::Post;
 use crate::road::Media;
 use crate::shelf::{Disk, Folders, Shelf};
-use crate::store::{Account, Cues, Nav, Settings, Store};
+use crate::store::{Account, Cues, Nav, Person, Settings, Store, Trust};
 use crate::voice::Voice;
 use p2c_audio::Cue;
 
@@ -72,6 +74,9 @@ pub struct Core {
     emit: Emit,
     vault: OnceLock<Vault>,
     problem: Mutex<Option<String>>,
+    /// Хранилище закрыто паролем, и его ждут от человека.
+    asks_password: AtomicBool,
+    opening: Mutex<()>,
     /// Базы, в которые выполнен вход.
     sessions: RwLock<BTreeMap<String, Arc<Online>>>,
     pub(crate) voice: Arc<Voice>,
@@ -102,6 +107,8 @@ pub(crate) struct Online {
     pub met: Mutex<HashMap<String, Instant>>,
     /// Кто на связи на каждом сервере.
     pub here: Mutex<BTreeMap<String, Here>>,
+    /// Каналы присутствия этих серверов.
+    pub topics: Mutex<BTreeMap<String, String>>,
     pub posts: Mutex<HashMap<String, mpsc::UnboundedSender<Post>>>,
     /// Прямые соединения, по которым идут сообщения.
     pub mail: Mutex<crate::mail::Post>,
@@ -145,6 +152,7 @@ impl Online {
             connected: Mutex::default(),
             met: Mutex::default(),
             here: Mutex::default(),
+            topics: Mutex::default(),
             posts: Mutex::default(),
             mail: Mutex::default(),
             mailbox: Arc::default(),
@@ -227,6 +235,8 @@ impl Drop for Online {
     }
 }
 
+/// Пароль на запуск перебирают на своём компьютере, и ограничить попытки там некому.
+const MIN_LOCK: usize = 8;
 /// Сколько ждать, что сигнал дойдёт напрямую.
 const DIRECT: Duration = Duration::from_millis(1500);
 
@@ -242,6 +252,8 @@ impl Core {
             emit,
             vault: OnceLock::new(),
             problem: Mutex::default(),
+            asks_password: AtomicBool::default(),
+            opening: Mutex::default(),
             sessions: RwLock::default(),
             voice: Voice::new(weak.clone()),
             viewing: Mutex::default(),
@@ -333,22 +345,57 @@ impl Core {
         }
     }
 
+    /// Открывает хранилище паролем, который выбрал человек.
+    pub async fn unlock_with(self: &Arc<Self>, password: &str) -> Result<()> {
+        let (core, password) = (self.clone(), Zeroizing::new(password.to_owned()));
+        // Пароль проверяется долго нарочно.
+        tokio::task::spawn_blocking(move || core.open_vault(Some(&password))).await??;
+        self.go_on();
+        Ok(())
+    }
+
+    /// Ставит, меняет или снимает пароль на запуск приложения.
+    pub async fn lock_with(&self, old: &str, new: &str) -> Result<()> {
+        let store = self.vault()?.store.clone();
+        if !new.is_empty() && new.chars().count() < MIN_LOCK {
+            bail!("Пароль слишком короткий: нужно хотя бы {MIN_LOCK} символов");
+        }
+        let dir = self.options.dir.clone();
+        let (old, new) = (Zeroizing::new(old.to_owned()), Zeroizing::new(new.to_owned()));
+        tokio::task::spawn_blocking(move || {
+            let new = Some(new.as_str()).filter(|new| !new.is_empty());
+            keys::relock(&dir, Some(&old), new)?;
+            store.locked.store(new.is_some(), Ordering::Relaxed);
+            anyhow::Ok(())
+        })
+        .await??;
+        self.touch();
+        Ok(())
+    }
+
     /// Открывает хранилище и продолжает с того места, где остановились.
     pub fn unlock(self: &Arc<Self>) {
-        if self.vault.get().is_none() {
-            let opened = Store::open(&self.options.dir, self.options.guard).and_then(|store| {
-                let history = History::new(self.options.dir.join("history"), store.sealer())?;
-                Ok(Vault { store: Arc::new(store), history: Mutex::new(history) })
-            });
-            match opened {
-                Ok(vault) => {
-                    self.voice.audio.apply(&vault.store.read(|saved| saved.settings.audio.clone()));
-                    let _ = self.vault.set(vault);
-                    *self.problem.lock() = None;
-                }
-                Err(error) => *self.problem.lock() = Some(format!("{error:#}")),
-            }
+        let opened = self.open_vault(None);
+        // Пароля ещё не спросили: это не беда, о которой надо говорить.
+        let asks = opened.as_ref().is_err_and(|error| error.is::<Locked>());
+        self.asks_password.store(asks, Ordering::Relaxed);
+        *self.problem.lock() = opened.err().filter(|_| !asks).map(|error| format!("{error:#}"));
+        self.go_on();
+    }
+
+    fn open_vault(&self, password: Option<&str>) -> Result<()> {
+        let _turn = self.opening.lock();
+        if self.vault.get().is_some() {
+            return Ok(());
         }
+        let store = Store::open(&self.options.dir, self.options.guard, password)?;
+        let history = History::new(self.options.dir.join("history"), store.sealer())?;
+        self.voice.audio.apply(&store.read(|saved| saved.settings.audio.clone()));
+        let _ = self.vault.set(Vault { store: Arc::new(store), history: Mutex::new(history) });
+        Ok(())
+    }
+
+    fn go_on(self: &Arc<Self>) {
         let bases = match self.vault.get() {
             Some(vault) => vault.store.read(|saved| saved.bases.clone()),
             None => Vec::new(),
@@ -571,8 +618,8 @@ impl Core {
                 self.catch_up(online).await;
             }
             News::Ready { topic } => {
-                if let Some(server) = topic.strip_prefix("server:") {
-                    self.tell_place(online, server);
+                if let Some(server) = self.server_of(online, &topic) {
+                    self.tell_place(online, &server);
                     // Пока мы подписывались, туда мог кто-то войти, и этой новости мы не слышали.
                     online.servers.notify_one();
                 }
@@ -583,24 +630,20 @@ impl Core {
                 self.touch();
             }
             News::Event { topic, event, payload } => match event.as_str() {
-                "mail" if topic.starts_with("user:") => match serde_json::from_value(payload) {
-                    Ok(letter) => drop(self.receive(online, vec![letter]).await),
-                    Err(error) => tracing::warn!("непонятное письмо: {error}"),
-                },
                 "signal" if topic.starts_with("user:") => self.on_signal(online, payload).await,
                 "servers" | "changed" => self.refresh_servers(online).await,
                 "contacts" if topic.starts_with("user:") => online.contacts.notify_one(),
                 _ => {}
             },
             News::Presence { topic, people } => {
-                let Some(server) = topic.strip_prefix("server:") else { return };
+                let Some(server) = self.server_of(online, &topic) else { return };
                 let here = people.into_iter().map(|(device, state)| {
                     (device, serde_json::from_value(state).unwrap_or_default())
                 });
                 let here: Here = here.collect();
-                self.get_acquainted(online, server, &here).await;
+                self.get_acquainted(online, &server, &here).await;
                 let present: BTreeSet<String> = here.keys().cloned().collect();
-                let before = online.here.lock().insert(server.to_owned(), here).unwrap_or_default();
+                let before = online.here.lock().insert(server, here).unwrap_or_default();
                 let fresh: BTreeSet<String> =
                     present.into_iter().filter(|device| !before.contains_key(device)).collect();
                 if !fresh.is_empty() {
@@ -630,7 +673,6 @@ impl Core {
     async fn catch_up(self: &Arc<Self>, online: &Arc<Online>) {
         self.refresh_servers(online).await;
         online.contacts.notify_one();
-        self.fetch_mail(online).await;
         online.mailbox.notify_one();
         let own = self.learn(online, std::slice::from_ref(&online.user), true).await;
         self.greet(online, None);
@@ -662,7 +704,8 @@ impl Core {
 
     pub fn state(&self) -> State {
         let Some(vault) = self.vault.get() else {
-            return State { problem: self.problem.lock().clone(), ..State::default() };
+            let locked = self.asks_password.load(Ordering::Relaxed);
+            return State { problem: self.problem.lock().clone(), locked, ..State::default() };
         };
         let bases = vault.store.read(|saved| saved.bases.clone());
         let mut bases: Vec<BaseView> =
@@ -680,6 +723,7 @@ impl Core {
             },
             problem: None,
             guard: Some(vault.store.guard),
+            locked: vault.store.locked.load(Ordering::Relaxed),
             bases,
             call,
             incoming,
@@ -693,7 +737,7 @@ impl Core {
         let here = online.here.lock().clone();
         let lost = |user: &str| online.mail.lock().is_lost(user);
         let media = Self::media_view(&online);
-        let (me, trust, chats, servers) = self.account(&online, |account| {
+        let (me, trust, code, old_password, chats, servers) = self.account(&online, |account| {
             let mut chats: Vec<ChatView> = account
                 .people
                 .iter()
@@ -711,7 +755,7 @@ impl Core {
                         asks: person.asks && !person.contact,
                         unreachable: lost(id),
                         hidden: person.hidden,
-                        trust: person.trust,
+                        trust: person.standing(),
                         unread: chat.unread,
                         last: chat.last,
                         timer: chat.timer,
@@ -723,15 +767,30 @@ impl Core {
                 .servers
                 .iter()
                 .map(|server| self.server_view(&online, account, server, here.get(&server.id)));
-            let trust = account.people.get(&online.user).map(|me| me.trust).unwrap_or_default();
+            let trust = account.people.get(&online.user).map(Person::standing).unwrap_or_default();
             let me = account.me.clone().unwrap_or_default();
             let me = Profile { look: account.worn.look.clone(), ..me };
-            (me, trust, chats, servers.collect())
+            let doubt = trust == Trust::Changed;
+            let code = doubt.then(|| Self::code_with(&online, account, &online.user));
+            let old_password = online.open().is_none() && !account.hidden_password;
+            (me, trust, code, old_password, chats, servers.collect())
         });
         let connected = *online.connected.lock();
         let detour = online.has_relay();
         let (signed, online) = (true, connected);
-        BaseView { signed, online, me, trust, chats, servers, media, detour, ..view }
+        BaseView {
+            signed,
+            online,
+            me,
+            trust,
+            code,
+            old_password,
+            chats,
+            servers,
+            media,
+            detour,
+            ..view
+        }
     }
 
     pub fn settings(&self) -> Settings {

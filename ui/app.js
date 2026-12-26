@@ -120,6 +120,10 @@ function brand() {
 export const field = (label, options) => h("label.field", label, h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: false, required: true, ...options }));
 
 function lockedScreen() {
+  if (app.state.locked) {
+    const password = field(tr("Пароль"), { type: "password", autocomplete: "current-password", autofocus: true });
+    return gate(tr("Приложение закрыто паролем"), tr("Пока оно закрыто, звонки и сообщения сюда не приходят."), password, tr("Открыть"), () => ask("unlock_with", { password: password.querySelector("input").value }));
+  }
   return gate(tr("Хранилище не открылось"), app.state.problem, null, tr("Попробовать снова"), () => ask("unlock"));
 }
 
@@ -155,12 +159,22 @@ export function credentials(fresh) {
   const password = field(tr("Пароль"), { type: "password", name: "password", autocomplete: fresh ? "new-password" : "current-password" });
   const again = fresh && field(tr("Пароль ещё раз"), { type: "password", autocomplete: "new-password" });
   const value = (part) => part.querySelector("input").value;
+  // Решает только человек: сервер мог бы и соврать, что пароль не подошёл.
+  const plain = h("input", { type: "checkbox" });
+  const old = !fresh && h("label.check", { hidden: true }, plain, h("span", tr("Аккаунт создан до версии 0.10.1, и пароль с тех пор не меняли"),
+    h("div.soft.small", tr("Тогда вход старый: владелец базы сможет увидеть пароль. После входа смените его."))));
   return {
     about: fresh ? tr("Почта и телефон не нужны. Забытый пароль восстановить нельзя, поэтому сохраните его.") : null,
-    fields: [login, password, again],
+    fields: [login, password, again, old],
     submit: async (base) => {
       if (fresh && value(password) !== value(again)) throw tr("Пароли не совпадают");
-      return ask(fresh ? "sign_up" : "sign_in", { base, login: value(login), password: value(password) });
+      if (fresh) return ask("sign_up", { base, login: value(login), password: value(password) });
+      try {
+        return await ask("sign_in", { base, login: value(login), password: value(password), plain: plain.checked });
+      } catch (error) {
+        old.hidden = false;
+        throw error;
+      }
     },
   };
 }
@@ -298,7 +312,7 @@ function buildFrame() {
 function render() {
   const { state } = app;
   if (state.stage !== "main") {
-    const now = [state.stage, state.problem, ...state.bases.map((base) => base.id)].join("/");
+    const now = [state.stage, state.problem, state.locked, ...state.bases.map((base) => base.id)].join("/");
     if (screen !== now) {
       screen = now;
       frame = null;
@@ -399,7 +413,7 @@ function caution(base, person) {
   const block = (blocked) => () => please("set_blocked", { base: base.id, user: person.id, blocked });
   const act = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
   if (person.blocked) return [icon("shield"), h("span.grow", tr("Вы заблокировали этого человека.")), act(tr("Разблокировать"), block(false))];
-  if (person.trust === "changed") return [icon("shield"), h("span.grow", tr("У собеседника новое устройство. Сообщения и звонки остановлены, пока вы не подтвердите ключ.")), act(tr("Проверить"), () => safety(person))];
+  if (person.trust === "changed") return [icon("shield"), h("span.grow", tr("У собеседника новое устройство. Пока вы его не подтвердите, на него ничего не уйдёт, а звонки и сообщения с него не дойдут.")), act(tr("Проверить"), () => safety(person))];
   if (person.asks) {
     return [icon("chat"), h("span.grow", tr`${person.name} хочет написать вам. Сообщения идут напрямую, поэтому собеседник увидит ваш IP-адрес.`),
       act(tr("Заблокировать"), block(true)), act(tr("Принять"), () => please("open_chat", { base: base.id, user: person.id }), "main")];

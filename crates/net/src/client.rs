@@ -141,6 +141,14 @@ impl Client {
         self.enter("/auth/v1/token?grant_type=password", login, password).await
     }
 
+    /// Меняет пароль. Остальные устройства сервер после этого попросит войти заново.
+    pub async fn set_password(&self, password: &str) -> Result<()> {
+        let token = self.token().await?;
+        let request = self.http.put(format!("{}/auth/v1/user", self.server.url));
+        let request = request.header("apikey", &self.server.key).bearer_auth(token);
+        answer::<Value>(request.json(&json!({ "password": password }))).await.map(drop)
+    }
+
     async fn enter(&self, path: &str, login: &str, password: &str) -> Result<()> {
         let body = json!({ "email": format!("{login}@{DOMAIN}"), "password": password });
         let granted: Value = answer(self.post(path).json(&body)).await?;
@@ -264,7 +272,11 @@ pub fn explain(error: &anyhow::Error) -> String {
         let text = match () {
             _ if known("invalid_credentials") => "Неверный логин или пароль",
             _ if known("user_already_exists") => "Этот логин уже занят",
-            _ if known("weak_password") => "Пароль слишком простой: нужно хотя бы 8 символов",
+            _ if known("weak_password") => "Сервер не принял такой пароль: выберите другой",
+            _ if known("same_password") => "Новый пароль совпадает со старым",
+            _ if known("reauthentication_needed") => {
+                "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль"
+            }
             _ if known("signup_disabled") => "Владелец сервера закрыл регистрацию",
             _ if known("over_request_rate_limit") || known("too_fast") || error.status == 429 => {
                 "Слишком часто. Подождите минуту и попробуйте снова"

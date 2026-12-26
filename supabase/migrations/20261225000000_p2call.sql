@@ -1,7 +1,7 @@
 -- P2Call: серверная часть. Файл можно выполнять повторно: данные он не трогает.
 --
--- Сервер знакомит людей и передаёт запечатанные конверты. Содержимого сообщений и ключей
--- звонков он не видит: их шифруют устройства.
+-- Сервер знакомит людей и передаёт запечатанные сигналы, по которым устройства находят друг
+-- друга. Сообщения через него не ходят совсем, а сигналы он прочитать не может.
 --
 -- Правило одно: таблицы закрыты для всех, а работать с ними можно только через функции ниже.
 -- Каждая функция сама проверяет, кто её зовёт и на что он имеет право.
@@ -38,6 +38,8 @@ create table if not exists p2call.servers (
   created_at timestamptz not null default now()
 );
 create index if not exists servers_owner on p2call.servers (owner_id);
+-- Меняется, когда кого-то исключают: без нового номера он не найдёт канал, где видно, кто на связи.
+alter table p2call.servers add column if not exists room uuid;
 -- Отпечаток картинки сервера. Сама она ходит между участниками, а здесь её нет.
 alter table p2call.servers add column if not exists face text
   constraint servers_face_check check (face ~ '^[0-9a-f]{64}$');
@@ -59,19 +61,12 @@ create table if not exists p2call.channels (
 );
 create index if not exists channels_server on p2call.channels (server_id);
 
--- Конверты, которые ещё не забрали. Доставленное удаляется сразу, забытое — через месяц.
-create table if not exists p2call.mailbox (
-  id uuid primary key default gen_random_uuid(),
-  message_id uuid not null,
-  to_device uuid not null references p2call.devices on delete cascade,
-  from_user uuid not null references p2call.profiles on delete cascade,
-  from_device uuid not null,
-  channel_id uuid references p2call.channels on delete cascade,
-  body text not null check (char_length(body) <= 24000),
-  created_at timestamptz not null default now()
-);
-create index if not exists mailbox_device on p2call.mailbox (to_device, created_at);
-create index if not exists mailbox_age on p2call.mailbox (created_at);
+-- Когда-то сообщения ждали получателя здесь. С версии 0.3 они идут между устройствами, а открытый
+-- ящик позволял любому участнику заполнить всю базу, поэтому его больше нет.
+drop function if exists public.send_messages(uuid, uuid, jsonb);
+drop function if exists public.fetch_mail(uuid);
+drop function if exists public.ack_mail(uuid, uuid[]);
+drop table if exists p2call.mailbox cascade;
 
 create table if not exists p2call.blocks (
   user_id uuid not null references p2call.profiles on delete cascade,
@@ -108,7 +103,6 @@ alter table p2call.devices enable row level security;
 alter table p2call.servers enable row level security;
 alter table p2call.members enable row level security;
 alter table p2call.channels enable row level security;
-alter table p2call.mailbox enable row level security;
 alter table p2call.blocks enable row level security;
 alter table p2call.contacts enable row level security;
 alter table p2call.spending enable row level security;
@@ -209,6 +203,13 @@ begin
   end if;
 end $$;
 
+-- Канал Realtime, где отмечаются участники сервера.
+create or replace function p2call.topic(p_server uuid) returns text
+language sql stable security definer set search_path = '' as $$
+  select 'server:' || s.id::text || coalesce(':' || s.room::text, '')
+  from p2call.servers s where s.id = p_server
+$$;
+
 -- Кому какой канал Realtime можно слушать: свой личный и серверов, где человек состоит.
 create or replace function p2call.may_listen(p_topic text) returns boolean
 language sql stable security definer set search_path = '' as $$
@@ -216,7 +217,7 @@ language sql stable security definer set search_path = '' as $$
     when p_topic = 'user:' || (select auth.uid())::text then true
     when p_topic like 'server:%' then exists (
       select 1 from p2call.members m
-      where m.user_id = (select auth.uid()) and m.server_id::text = substr(p_topic, 8)
+      where m.user_id = (select auth.uid()) and p2call.topic(m.server_id) = p_topic
     )
     else false
   end
@@ -242,7 +243,7 @@ create policy "p2call: отмечаться на сервере" on realtime.mes
 
 create or replace function p2call.tell_server(p_server uuid) returns void
 language sql security definer set search_path = '' as $$
-  select realtime.send('{}'::jsonb, 'changed', 'server:' || p_server::text, true)
+  select realtime.send('{}'::jsonb, 'changed', p2call.topic(p_server), true)
 $$;
 
 create or replace function p2call.tell_user(p_user uuid, p_event text, p_payload jsonb) returns void
@@ -287,7 +288,6 @@ begin
     select d.id from p2call.devices d where d.user_id = who and d.id <> device
     order by d.seen_at desc offset 9
   );
-  delete from p2call.mailbox where created_at < now() - interval '30 days';
   return device;
 end $$;
 
@@ -319,9 +319,9 @@ end $$;
 
 -- Имена и ключи людей, чьи номера уже известны.
 create or replace function public.people(p_users uuid[]) returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 begin
-  perform p2call.me();
+  perform p2call.spend('people', 1, 600, 60);
   if cardinality(p_users) > 200 then
     raise exception 'too_many' using errcode = '54000';
   end if;
@@ -340,6 +340,10 @@ end $$;
 create or replace function public.set_blocked(p_user uuid, p_blocked boolean) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform p2call.spend('blocks', 1, 120, 60);
+  if p_blocked and (select count(*) from p2call.blocks b where b.user_id = p2call.me()) >= 5000 then
+    raise exception 'too_many' using errcode = '54000';
+  end if;
   if p_blocked then
     insert into p2call.blocks (user_id, blocked_id) values (p2call.me(), p_user)
     on conflict do nothing;
@@ -392,92 +396,10 @@ begin
   delete from auth.users where id = p2call.me();
 end $$;
 
--- ------------------------------------------------------------------ почта и сигналы
+-- ------------------------------------------------------------------ сигналы
 
--- Раскладывает запечатанные конверты по устройствам. Возвращает, скольким они достались.
-create or replace function public.send_messages(p_from uuid, p_channel uuid, p_items jsonb)
-returns integer
-language plpgsql security definer set search_path = '' as $$
-declare
-  who uuid := p2call.me();
-  server uuid;
-  item record;
-  target uuid;
-  letter p2call.mailbox;
-  sent integer := 0;
-begin
-  perform p2call.own_device(p_from);
-  if jsonb_typeof(p_items) is distinct from 'array'
-    or jsonb_array_length(p_items) not between 1 and 500 then
-    raise exception 'bad_request' using errcode = '22023';
-  end if;
-  perform p2call.spend('mail', jsonb_array_length(p_items), 3000, 60);
-  if p_channel is not null then
-    -- Чат есть у любого канала: у голосового он открыт рядом с разговором.
-    select c.server_id into server from p2call.channels c where c.id = p_channel;
-    if server is null or not p2call.is_member(server, who) then
-      raise exception 'not_member' using errcode = '42501';
-    end if;
-  end if;
-
-  for item in
-    select x.id, x."to", x.body from jsonb_to_recordset(p_items) as x(id uuid, "to" uuid, body text)
-  loop
-    select d.user_id into target from p2call.devices d where d.id = item."to";
-    continue when target is null or item.id is null or item.body is null;
-    if p_channel is null then
-      continue when exists (
-        select 1 from p2call.blocks b where b.user_id = target and b.blocked_id = who
-      );
-    else
-      continue when not p2call.is_member(server, target);
-    end if;
-    -- Заброшенное устройство не должно копить почту без конца.
-    continue when (
-      select count(*) from (
-        select 1 from p2call.mailbox m where m.to_device = item."to" limit 3000
-      ) waiting
-    ) >= 3000;
-    insert into p2call.mailbox (message_id, to_device, from_user, from_device, channel_id, body)
-    values (item.id, item."to", who, p_from, p_channel, item.body)
-    returning * into letter;
-    perform p2call.tell_user(target, 'mail', p2call.envelope(letter));
-    sent := sent + 1;
-  end loop;
-  return sent;
-end $$;
-
-create or replace function p2call.envelope(p_letter p2call.mailbox) returns jsonb
-language sql stable security definer set search_path = '' as $$
-  select jsonb_build_object(
-    'mail', p_letter.id, 'id', p_letter.message_id, 'to', p_letter.to_device,
-    'from', p_letter.from_user, 'device', p_letter.from_device,
-    'channel', p_letter.channel_id, 'body', p_letter.body,
-    'at', (extract(epoch from p_letter.created_at) * 1000)::bigint
-  )
-$$;
-
-create or replace function public.fetch_mail(p_device uuid) returns jsonb
-language plpgsql security definer set search_path = '' as $$
-begin
-  perform p2call.own_device(p_device);
-  return (
-    select coalesce(jsonb_agg(p2call.envelope(m) order by m.created_at), '[]'::jsonb)
-    from (
-      select * from p2call.mailbox where to_device = p_device order by created_at limit 200
-    ) m
-  );
-end $$;
-
--- Получено и сохранено у себя — на сервере больше не нужно.
-create or replace function public.ack_mail(p_device uuid, p_mail uuid[]) returns void
-language plpgsql security definer set search_path = '' as $$
-begin
-  perform p2call.own_device(p_device);
-  delete from p2call.mailbox where to_device = p_device and id = any(p_mail);
-end $$;
-
--- Сигналы звонка: доходят только тем, кто сейчас на связи, и нигде не копятся.
+-- Сигналы доходят только тем, кто сейчас на связи. Realtime хранит их несколько дней, поэтому
+-- кроме числа ограничен и объём: иначе один человек занял бы всю базу.
 create or replace function public.signal(p_from uuid, p_to uuid, p_body jsonb) returns boolean
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -489,6 +411,8 @@ begin
   if p_body is null or pg_column_size(p_body) > 96000 then
     raise exception 'bad_request' using errcode = '22023';
   end if;
+  perform p2call.spend('signal_minute', pg_column_size(p_body), 4000000, 60);
+  perform p2call.spend('signal_day', pg_column_size(p_body), 40000000, 86400);
   select d.user_id into target from p2call.devices d where d.id = p_to;
   if target is null or exists (
     select 1 from p2call.blocks b where b.user_id = target and b.blocked_id = who
@@ -515,6 +439,7 @@ create or replace function public.my_servers() returns jsonb
 language sql stable security definer set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object(
     'id', s.id, 'name', s.name, 'owner', s.owner_id, 'invite', s.invite, 'face', s.face,
+    'room', s.room,
     'channels', (
       select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'kind', c.kind)
         order by c.kind, c.created_at), '[]'::jsonb)
@@ -573,6 +498,7 @@ end $$;
 create or replace function public.leave_server(p_server uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform p2call.spend('join', 1, 20, 60);
   delete from p2call.members m where m.server_id = p_server and m.user_id = p2call.me()
     and not exists (
       select 1 from p2call.servers s where s.id = p_server and s.owner_id = m.user_id
@@ -586,6 +512,7 @@ end $$;
 create or replace function public.delete_server(p_server uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   perform p2call.own_server(p_server);
   perform p2call.tell_user(m.user_id, 'servers', '{}'::jsonb)
   from p2call.members m where m.server_id = p_server;
@@ -595,6 +522,7 @@ end $$;
 create or replace function public.rename_server(p_server uuid, p_name text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   perform p2call.own_server(p_server);
   update p2call.servers set name = btrim(p_name) where id = p_server;
   perform p2call.tell_server(p_server);
@@ -603,6 +531,7 @@ end $$;
 create or replace function public.set_server_face(p_server uuid, p_face text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   perform p2call.own_server(p_server);
   update p2call.servers set face = p_face where id = p_server;
   perform p2call.tell_server(p_server);
@@ -614,6 +543,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   fresh text := encode(extensions.gen_random_bytes(10), 'hex');
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   perform p2call.own_server(p_server);
   update p2call.servers set invite = fresh where id = p_server;
   perform p2call.tell_server(p_server);
@@ -623,16 +553,19 @@ end $$;
 create or replace function public.kick_member(p_server uuid, p_user uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   perform p2call.own_server(p_server);
   if p_user = p2call.me() then
     raise exception 'owner_stays' using errcode = '42501';
   end if;
   delete from p2call.members where server_id = p_server and user_id = p_user;
-  -- С прежним приглашением исключённый вернулся бы сразу.
-  update p2call.servers set invite = encode(extensions.gen_random_bytes(10), 'hex')
-  where id = p_server;
   perform p2call.tell_user(p_user, 'servers', '{}'::jsonb);
+  -- Участники услышат об этом на прежнем канале и перейдут на новый: он виден только им.
   perform p2call.tell_server(p_server);
+  -- С прежним приглашением исключённый вернулся бы сразу.
+  update p2call.servers set
+    invite = encode(extensions.gen_random_bytes(10), 'hex'), room = gen_random_uuid()
+  where id = p_server;
 end $$;
 
 create or replace function public.create_channel(p_server uuid, p_name text, p_kind text) returns uuid
@@ -640,6 +573,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   channel uuid;
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   perform p2call.own_server(p_server);
   if (select count(*) from p2call.channels c where c.server_id = p_server) >= 100 then
     raise exception 'too_many' using errcode = '54000';
@@ -655,6 +589,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   server uuid;
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   select c.server_id into server from p2call.channels c where c.id = p_channel;
   perform p2call.own_server(server);
   update p2call.channels set name = btrim(p_name) where id = p_channel;
@@ -666,6 +601,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   server uuid;
 begin
+  perform p2call.spend('manage', 1, 120, 60);
   select c.server_id into server from p2call.channels c where c.id = p_channel;
   perform p2call.own_server(server);
   delete from p2call.channels where id = p_channel;
@@ -687,7 +623,7 @@ begin
   end loop;
   foreach name in array array[
     'me', 'set_name', 'register_device', 'remove_device', 'my_devices', 'find_user', 'people',
-    'set_blocked', 'my_contacts', 'set_contact', 'delete_account', 'send_messages', 'fetch_mail', 'ack_mail', 'signal',
+    'set_blocked', 'my_contacts', 'set_contact', 'delete_account', 'signal',
     'ice_servers', 'my_servers', 'create_server', 'join_server', 'leave_server', 'delete_server',
     'rename_server', 'set_server_face', 'renew_invite', 'kick_member', 'create_channel', 'rename_channel',
     'delete_channel'

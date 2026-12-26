@@ -16,11 +16,14 @@ use relay::Relay;
 
 /// Картинка в один цвет: настоящий PNG, но без сжатия, чтобы был побольше.
 fn png(width: u32, height: u32) -> Vec<u8> {
-    let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    data.extend([width.to_be_bytes(), height.to_be_bytes()].concat());
-    data.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
-    data.extend((0..width * height * 3).map(|n| (n % 251) as u8));
-    data
+    let head = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    let points: Vec<u8> = (0..width * height * 3).map(|n| (n % 251) as u8).collect();
+    let parts = [chunk(b"IHDR", &head), chunk(b"IDAT", &points), chunk(b"IEND", b"")];
+    [&b"\x89PNG\r\n\x1a\n"[..], &parts.concat()].concat()
+}
+
+fn chunk(kind: &[u8], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32).to_be_bytes()[..], kind, body, &[0; 4]].concat()
 }
 
 fn big_file(path: &Path, size: usize) -> Vec<u8> {
@@ -79,7 +82,10 @@ async fn photos_and_files_arrive_whole() {
     // Фото приходит само и точь-в-точь таким, каким было.
     let photo = png(640, 480);
     let chat = format!("dm:{boris_id}");
-    anna.core.send_picture(OPEN, &chat, "снимок.png", photo.clone()).await.unwrap();
+    // Место съёмки остаётся у отправителя, а сама картинка не меняется.
+    let mut shot = photo.clone();
+    shot.splice(33..33, chunk(b"eXIf", b"55.7558N 37.6173E"));
+    anna.core.send_picture(OPEN, &chat, "снимок.png", shot).await.unwrap();
     let (id, card) = boris.gets().await;
     assert_eq!((card.photo, card.size), (Some([640, 480]), photo.len() as u64));
     boris.phase(id, |view| view.phase == FilePhase::Here).await;

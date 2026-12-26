@@ -2,7 +2,7 @@
 
 import { h, icon, tool } from "./dom.js";
 import { crest, face } from "./faces.js";
-import { baseCard, newBase, newChannel, newPerson, inviteCard, newServer, personCard, serverCard, signIn } from "./dialogs.js";
+import { baseCard, newBase, newChannel, newPassword, newPerson, inviteCard, newServer, personCard, serverCard, signIn } from "./dialogs.js";
 import { ask, please } from "./link.js";
 import { appearance } from "./look.js";
 import { OPEN, begin, drawOpen, openCard } from "./open.js";
@@ -169,13 +169,21 @@ function pinned() {
 
 // ------------------------------------------------------------------ личные
 
+/** Базы, о пароле которых просили напомнить потом: до следующего запуска. */
+const later = new Set();
+
 function drawBase(base) {
   const stranger = base.trust === "changed" && h("section.stranger", { role: "alert" },
-    h("p", tr("В ваш аккаунт вошли с нового устройства. Пока вы его не подтвердите, ваши сообщения не передаются между устройствами.")),
+    h("p", tr("В вашем аккаунте есть устройство, которое вы ещё не подтвердили. Пока оно ничего не получает. Если оно ваше, сравните код: на обоих он должен быть одинаковым.")),
+    base.code && h("div.code.small", base.code),
     h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/devices` }, onclick: () => baseCard(base.id) }, tr("Устройства")),
-      h("button.button.main", { type: "button", data: { key: `${base.id}/mine` }, onclick: () => please("trust", { base: base.id, user: base.me.id, verified: true }) }, tr("Это я"))));
+      h("button.button.main", { type: "button", data: { key: `${base.id}/mine` }, onclick: () => please("trust", { base: base.id, user: base.me.id, verified: true, code: base.code }) }, tr("Это я"))));
+  const leaked = base.old_password && !stranger && !later.has(base.id) && h("section.stranger",
+    h("p", tr("Пароль этого аккаунта мог увидеть владелец базы. Смените его: новый не покинет устройство.")),
+    h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/later` }, onclick: (event) => { later.add(base.id); event.target.closest(".stranger").remove(); } }, tr("Позже")),
+      h("button.button.main", { type: "button", data: { key: `${base.id}/password` }, onclick: () => newPassword(base.id) }, tr("Сменить пароль"))));
   const free = base.chats.filter((chat) => !isPinned(dm(chat)));
-  return [stranger,
+  return [stranger, leaked,
     folding(`${base.id}/people`, tr("Личные"), free.map(friend), { amount: free.length || null, tools: tool("plus", tr("Написать человеку"), () => newPerson(base)) }),
     !base.chats.length && h("p.hint", tr("Добавьте человека по логину, чтобы написать ему или позвонить.")),
     !base.servers.length && h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/server` }, onclick: () => newServer(base) }, icon("plus"), tr("Создать сервер или войти")))].filter(Boolean);

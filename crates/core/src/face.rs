@@ -213,15 +213,13 @@ impl Core {
     /// Устройства, которым стоит показать новую внешность: знакомых и свои.
     pub(crate) fn unseen(&self, online: &Online) -> Vec<(String, String, PublicKey)> {
         let own = online.device();
-        let stranger = self.has_stranger(online);
         self.account(online, |account| {
             let at = account.worn.look.at;
             if at == 0 {
                 return Vec::new();
             }
-            let known = |(id, person): &(&String, &Person)| match **id == online.user {
-                true => !stranger,
-                false => person.contact && !person.blocked,
+            let known = |(id, person): &(&String, &Person)| {
+                **id == online.user || person.contact && !person.blocked
             };
             let devices = account.people.iter().filter(known).flat_map(|(id, person)| {
                 person.devices.iter().map(move |(device, key)| (id, device, key))
@@ -246,7 +244,7 @@ impl Core {
     ) -> Result<()> {
         let own = user == online.user;
         let person = self.person(online, user).context("незнакомый человек")?;
-        if person.blocked || (own && self.has_stranger(online)) {
+        if person.blocked {
             return Ok(());
         }
         let word: Word = serde_json::from_value(body)?;

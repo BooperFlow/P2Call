@@ -145,9 +145,37 @@ impl App {
     async fn second(&self) -> Self {
         let mut phone = Self::open(self.dir.join("phone"), &self.login);
         phone.base = phone.core.add_base(&code().unwrap()).await.unwrap();
-        phone.core.sign_in(&phone.base, &phone.login, PASSWORD).await.unwrap();
+        phone.core.sign_in(&phone.base, &phone.login, PASSWORD, false).await.unwrap();
         phone.until("второе устройство", |state| state.online).await;
         phone
+    }
+
+    /// Человек сверил код на обоих своих устройствах и нажал «Это я».
+    async fn admit(&self, other: &Self) {
+        let me = self.id();
+        for app in [self, other] {
+            app.until("незнакомое своё", |state| state.trust == Trust::Changed).await;
+        }
+        let code = self.core.safety(&self.base, &me).await.unwrap().code;
+        assert_eq!(code, other.core.safety(&other.base, &me).await.unwrap().code);
+        for app in [self, other] {
+            assert!(app.core.trust(&app.base, &me, true, Some("чужой код")).is_err());
+            app.core.trust(&app.base, &me, true, Some(&code)).unwrap();
+            assert_eq!(app.state().trust, Trust::Unchecked);
+        }
+    }
+
+    /// Ключи собеседника подтверждены: им самим или его прежним устройством.
+    async fn until_known(&self, user: &str, devices: usize) {
+        let end = Instant::now() + Duration::from_secs(40);
+        loop {
+            let safety = self.core.safety(&self.base, user).await.unwrap();
+            if safety.devices == devices && safety.trust != Trust::Changed {
+                return;
+            }
+            assert!(Instant::now() < end, "{}: за устройство не поручились", self.login);
+            sleep(Duration::from_secs(1)).await;
+        }
     }
 
     async fn close(self) {
@@ -219,8 +247,8 @@ async fn messages_reach_people_online_and_offline() {
     // Попытки уже редкие: следующая ещё через полминуты, и письмо не должно её ждать.
     sleep(Duration::from_secs(72)).await;
     assert_eq!(a.waiting(&to_b), 1);
-    assert!(b.core.sign_in(&b.base, &b.login, "wrong password").await.is_err());
-    b.core.sign_in(&b.base, &b.login, PASSWORD).await.unwrap();
+    assert!(b.core.sign_in(&b.base, &b.login, "wrong password", false).await.is_err());
+    b.core.sign_in(&b.base, &b.login, PASSWORD, false).await.unwrap();
     let back = Instant::now();
     b.message(&to_a, is("пока тебя не было")).await;
     assert!(back.elapsed() < Duration::from_secs(10), "письмо ждало {:?}", back.elapsed());
@@ -229,8 +257,8 @@ async fn messages_reach_people_online_and_offline() {
     a.until_received(&to_b).await;
 
     // Второе устройство: проверенному собеседнику оно видно сразу.
-    a.core.trust(&a.base, &b_id, true).unwrap();
-    let phone = b.second().await;
+    a.core.trust(&a.base, &b_id, true, None).unwrap();
+    let mut phone = b.second().await;
     // Знакомые уже там, хотя переписка осталась на первом.
     let known = |state: &View| state.chats.iter().any(|chat| chat.person.id == a_id);
     phone.until("знакомый на втором устройстве", known).await;
@@ -242,10 +270,22 @@ async fn messages_reach_people_online_and_offline() {
     let safety = a.core.safety(&a.base, &b_id).await.unwrap();
     assert_eq!((safety.devices, safety.trust), (2, Trust::Changed));
     assert_ne!(safety.code, ours.code);
-    assert!(a.core.send(&a.base, &to_b, "секрет").await.is_err(), "новому ключу поверили молча");
-    a.core.trust(&a.base, &b_id, false).unwrap();
+    // Прежнему устройству пишут дальше, а новому — только когда за него поручится хозяин.
+    a.core.send(&a.base, &to_b, "секрет").await.unwrap();
+    b.message(&to_a, is("секрет")).await;
+    sleep(Duration::from_secs(2)).await;
+    assert!(phone.core.history(&phone.base, &to_a, None).unwrap().messages.is_empty());
+    b.admit(&phone).await;
+    a.until_known(&b_id, 2).await;
+    let state = a.state();
+    let friend = state.chats.iter().find(|chat| chat.person.id == b_id).unwrap();
+    assert_eq!(
+        friend.trust,
+        Trust::Verified,
+        "код уже сверяли, и новое устройство подтверждено им"
+    );
     a.core.send(&a.base, &to_b, "теперь можно").await.unwrap();
-    b.message(&to_a, is("теперь можно")).await;
+    tokio::join!(b.message(&to_a, is("теперь можно")), phone.message(&to_a, is("теперь можно")));
     assert_eq!(b.core.own_devices(&b.base).await.unwrap().len(), 2);
     phone.core.sign_out(&phone.base).await.unwrap();
 
@@ -272,6 +312,7 @@ async fn own_messages_reach_all_own_devices() {
     b.core.add_contact(&b.base, &a.login).await.unwrap();
     let mut phone = a.second().await;
     a.warned_of_new_device().await;
+    a.admit(&phone).await;
     let known = |state: &View| state.chats.iter().any(|chat| chat.person.id == b_id);
     phone.until("знакомый на телефоне", known).await;
     // Телефон здоровается и с ним: без этого ответ в первые секунды прошёл бы мимо телефона.
@@ -326,24 +367,25 @@ async fn own_messages_reach_all_own_devices() {
         })
         .await;
     assert_eq!(got(&to_b).len(), 5);
-    b.core.sign_in(&b.base, &b.login, PASSWORD).await.unwrap();
+    b.core.sign_in(&b.base, &b.login, PASSWORD, false).await.unwrap();
     b.message(&to_a, is("ещё одно")).await;
     a.until_received(&to_b).await;
 
-    // Коды сверяли: новое своё устройство сначала должен признать человек.
-    a.core.trust(&a.base, &b_id, true).unwrap();
+    // Каждое новое своё устройство сначала должен признать человек.
     let mut third = App::open(a.dir.join("third"), &a.login);
     third.base = third.core.add_base(&code().unwrap()).await.unwrap();
-    third.core.sign_in(&third.base, &third.login, PASSWORD).await.unwrap();
+    third.core.sign_in(&third.base, &third.login, PASSWORD, false).await.unwrap();
     third.until("третье устройство", |state| state.online).await;
     a.until("незнакомое устройство", |state| state.trust == Trust::Changed).await;
-    b.core.trust(&b.base, &a_id, false).unwrap();
-    a.core.send(&a.base, &to_b, "только собеседнику").await.unwrap();
-    b.message(&to_a, is("только собеседнику")).await;
+    a.core.send(&a.base, &to_b, "только признанным").await.unwrap();
+    tokio::join!(
+        b.message(&to_a, is("только признанным")),
+        phone.message(&to_b, is("только признанным"))
+    );
     sleep(Duration::from_secs(2)).await;
     assert!(third.core.history(&third.base, &to_b, None).unwrap().messages.is_empty());
-    a.core.trust(&a.base, &a_id, true).unwrap();
-    third.message(&to_b, is("только собеседнику")).await;
+    a.admit(&third).await;
+    third.message(&to_b, is("только признанным")).await;
 
     third.core.sign_out(&third.base).await.unwrap();
     phone.core.sign_out(&phone.base).await.unwrap();
@@ -497,7 +539,7 @@ async fn server_with_text_and_voice_channels() {
     a.core.send(&a.base, &chat, "вернёшься — прочтёшь").await.unwrap();
     b.message(&chat, is("вернёшься — прочтёшь")).await;
     sleep(Duration::from_secs(12)).await;
-    c.core.sign_in(&c.base, &c.login, PASSWORD).await.unwrap();
+    c.core.sign_in(&c.base, &c.login, PASSWORD, false).await.unwrap();
     let back = Instant::now();
     c.message(&chat, is("вернёшься — прочтёшь")).await;
     assert!(back.elapsed() < Duration::from_secs(10), "сосед ждал {:?}", back.elapsed());
@@ -525,9 +567,9 @@ async fn server_with_text_and_voice_channels() {
     b.until("новая картинка", |_| shows(&b, &picture(2))).await;
     a.core.sign_out(&a.base).await.unwrap();
     b.until("владелец ушёл", here(1)).await;
-    c.core.sign_in(&c.base, &c.login, PASSWORD).await.unwrap();
+    c.core.sign_in(&c.base, &c.login, PASSWORD, false).await.unwrap();
     c.until("картинка от соседа", |_| shows(&c, &picture(2))).await;
-    a.core.sign_in(&a.base, &a.login, PASSWORD).await.unwrap();
+    a.core.sign_in(&a.base, &a.login, PASSWORD, false).await.unwrap();
     a.until("владелец вернулся", three).await;
     a.core.set_crest(&a.base, &server, None).await.unwrap();
     c.until("картинку убрали", |state| !faced(state)).await;
@@ -554,6 +596,15 @@ async fn server_with_text_and_voice_channels() {
     a.core.kick(&a.base, &server, &b_id).await.unwrap();
     b.until("исключение", |state| state.servers.is_empty() && state.call.is_none()).await;
     a.until("никого", |s| s.call.as_ref().is_some_and(|call| call.people.is_empty())).await;
+    // Канал присутствия после этого новый, и оставшиеся на нём встречаются.
+    a.core.voice().hang_up().await;
+    tokio::join!(a.until("двое остались", here(2)), c.until("двое остались", here(2)));
+    c.core.voice().join(&c.base, &server, &voice).await.unwrap();
+    a.until("сосед в канале", |state| {
+        state.servers[0].channels.iter().any(|channel| channel.people.len() == 1)
+    })
+    .await;
+    c.core.voice().hang_up().await;
     a.core.delete_server(&a.base, &server).await.unwrap();
     c.until("сервер удалён", |state| state.servers.is_empty()).await;
 
@@ -575,6 +626,8 @@ async fn talk_continues_on_another_device() {
 
     // Телефон включили посреди разговора: он узнаёт о нём сам.
     let phone = a.second().await;
+    a.admit(&phone).await;
+    b.until_known(&a.id(), 2).await;
     let away = |state: &View| state.elsewhere.is_some();
     let state = phone.until("разговор на компьютере", away).await;
     assert_eq!(state.elsewhere.unwrap().user.as_deref(), Some(b_id.as_str()));
@@ -697,7 +750,7 @@ async fn two_bases_work_side_by_side() {
     assert!(!a.look(&work).signed && a.state().signed);
     sleep(Duration::from_secs(1)).await;
     assert!(talking(&a.state()), "выход из одной базы оборвал разговор в другой");
-    a.core.sign_in(&work, &login, PASSWORD).await.unwrap();
+    a.core.sign_in(&work, &login, PASSWORD, false).await.unwrap();
     a.until_in(&work, "снова связь", |state| state.online).await;
 
     // Звонок в другую базу заканчивает прежний разговор.
@@ -717,6 +770,52 @@ async fn two_bases_work_side_by_side() {
     drop(c);
     b.core.view(None).unwrap();
     tokio::join!(a.close(), b.close());
+}
+
+/// Сервер не видит пароля, а аккаунт, где он его видел, переходит на новый вход.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_never_gets_the_password() {
+    need_server!();
+    let app = App::new("pass").await;
+    let enters = async |app: &App, password: &str, plain: bool| {
+        app.core.sign_out(&app.base).await.unwrap();
+        app.core.sign_in(&app.base, &app.login, password, plain).await
+    };
+    let raw = |login: &str| {
+        let server = p2c_net::Connection::parse(&code().unwrap()).unwrap();
+        (p2c_net::Client::new(server, None, Box::new(|_| {})).unwrap(), login.to_owned())
+    };
+    let (client, login) = raw(&app.login);
+    assert!(client.sign_in(&login, PASSWORD).await.is_err(), "сервер знает сам пароль");
+    assert!(enters(&app, PASSWORD, true).await.is_err(), "пароль отправили как есть");
+    app.core.sign_in(&app.base, &app.login, PASSWORD, false).await.unwrap();
+
+    let other = "другой верный пароль";
+    assert!(app.core.change_password(&app.base, "не тот пароль", other).await.is_err());
+    app.core.change_password(&app.base, PASSWORD, other).await.unwrap();
+    assert!(enters(&app, PASSWORD, false).await.is_err(), "прежний пароль ещё действует");
+    app.core.sign_in(&app.base, &app.login, other, false).await.unwrap();
+
+    // Аккаунт, заведённый прежней версией: пароль у сервера как есть.
+    let old = |app: &App| {
+        let bases = app.core.state().bases;
+        bases.iter().find(|base| base.id == app.base).unwrap().old_password
+    };
+    assert!(!old(&app));
+    let (client, login) = raw(&format!("old_{}", app.login));
+    client.sign_up(&login, PASSWORD).await.unwrap();
+    let mut before = App::open(app.dir.join("old"), &login);
+    before.base = before.core.add_base(&code().unwrap()).await.unwrap();
+    let enter = |plain| before.core.sign_in(&before.base, &login, PASSWORD, plain);
+    assert!(enter(false).await.is_err());
+    enter(true).await.unwrap();
+    assert!(old(&before));
+    before.core.change_password(&before.base, "", other).await.unwrap();
+    assert!(!old(&before) && client.sign_in(&login, PASSWORD).await.is_err());
+    enters(&before, other, false).await.unwrap();
+    before.core.delete_account(&before.base).await.unwrap();
+    drop(before);
+    app.close().await;
 }
 
 /// У Алисы есть аккаунт в базе, у Боба нет ничего, кроме имени.
@@ -783,7 +882,7 @@ async fn a_friend_without_an_account_learns_nothing_about_the_base() {
     assert!(seen.contains("Алиса") && alice.state().online);
     alice.core.sign_out(&base).await.unwrap();
     assert_eq!(alice.core.state().stage, Stage::Main, "без базы друзья остаются");
-    alice.core.sign_in(&base, &login, PASSWORD).await.unwrap();
+    alice.core.sign_in(&base, &login, PASSWORD, false).await.unwrap();
     alice.until("снова в базе", |state| state.online).await;
     drop(bob);
     let _ = std::fs::remove_dir_all(bob_dir);

@@ -77,31 +77,12 @@ check('find', (await one(a, `select find_user('BOB ')`)).id === b);
 check('find нет', (await one(a, `select find_user('nobody')`)) === null);
 const people = await one(a, 'select people($1)', [[a, b]]);
 check('people', people.length === 2 && people.find((p) => p.id === b).devices[0].key === key(2));
-// почта
-const mid = '11111111-1111-4111-8111-111111111111';
-const send = (u, from, ch, items) =>
-  one(u, 'select send_messages($1,$2,$3)', [from, ch, JSON.stringify(items)]);
-check('письмо', (await send(a, da, null, [{ id: mid, to: db1, body: 'abc' }])) === 1);
+// сигналы
 await fails(
-  'от чужого устройства',
-  () => send(a, db1, null, [{ id: mid, to: dc, body: 'x' }]),
+  'сигнал от чужого устройства',
+  () => one(a, 'select signal($1,$2,$3)', [db1, dc, '{}']),
   'unknown_device',
 );
-await fails('пустая посылка', () => send(a, da, null, []), 'bad_request');
-let mail = await one(b, 'select fetch_mail($1)', [db1]);
-check(
-  'почта',
-  mail.length === 1 &&
-    mail[0].from === a &&
-    mail[0].device === da &&
-    mail[0].body === 'abc' &&
-    typeof mail[0].at === 'number',
-);
-await fails('чужая почта', () => as(c, 'select fetch_mail($1)', [db1]), 'unknown_device');
-await as(c, 'select ack_mail($1,$2)', [dc, [mail[0].mail]]);
-check('чужое не удалить', (await one(b, 'select fetch_mail($1)', [db1])).length === 1);
-await as(b, 'select ack_mail($1,$2)', [db1, [mail[0].mail]]);
-check('ack', (await one(b, 'select fetch_mail($1)', [db1])).length === 0);
 check('signal', (await one(a, 'select signal($1,$2,$3)', [da, db1, '{"t":"offer"}'])) === true);
 await fails(
   'signal велик',
@@ -123,7 +104,6 @@ check(
     ev.private,
 );
 await as(b, 'select set_blocked($1,true)', [a]);
-check('блок: письмо', (await send(a, da, null, [{ id: mid, to: db1, body: 'abc' }])) === 0);
 check('блок: сигнал', (await one(a, 'select signal($1,$2,$3)', [da, db1, '{}'])) === false);
 await as(b, 'select set_blocked($1,false)', [a]);
 // знакомые
@@ -154,16 +134,7 @@ check('о сервере знают свои устройства', (await db.qu
 await fails('кривое приглашение', () => as(b, `select join_server('zzz')`), 'bad_invite');
 const inv = my[0].invite;
 check('вход', (await one(b, 'select join_server($1)', [inv])) === s);
-const [txt, vox] = my[0].channels.map((x) => x.id);
-check(
-  'в канал',
-  (await send(b, db1, txt, [
-    { id: mid, to: da, body: 'q' },
-    { id: mid, to: dc, body: 'q' },
-  ])) === 1,
-);
-await fails('не участник пишет', () => send(c, dc, txt, [{ id: mid, to: da, body: 'q' }]), 'not_member');
-check('чат голосового канала', (await send(a, da, vox, [{ id: mid, to: db1, body: 'q' }])) === 1);
+const [txt] = my[0].channels.map((x) => x.id);
 for (const [n, q, args] of [
   ['rename', 'select rename_server($1,$2)', [s, 'x']],
   ['face', 'select set_server_face($1,$2)', [s, 'a'.repeat(64)]],
@@ -236,11 +207,19 @@ check('чужому отметиться нельзя', !(await track(c, 'server
 // права
 await as(a, 'select kick_member($1,$2)', [s, b]);
 check('выгнан', (await one(b, 'select my_servers()')).length === 0);
+const room = (await one(a, 'select my_servers()'))[0].room;
+check('после исключения канал новый', Boolean(room) && (await listen(a, `server:${s}:${room}`)));
+check('на прежнем канале больше никого', !(await listen(a, 'server:' + s)));
+check('исключённому новый канал закрыт', !(await listen(b, `server:${s}:${room}`)));
+check('и отметиться там нельзя', !(await track(b, `server:${s}:${room}`, 'presence')));
+const news = `select topic from realtime.messages where event='changed' order by id desc limit 1`;
+check('о перемене сказали на прежнем', (await db.query(news)).rows[0].topic === 'server:' + s);
+await as(a, 'select rename_server($1,$2)', [s, 'Дом']);
+check('дальше говорят на новом', (await db.query(news)).rows[0].topic === `server:${s}:${room}`);
 await fails('старое приглашение', () => as(b, 'select join_server($1)', [inv]), 'bad_invite');
 for (const t of [
   'profiles',
   'devices',
-  'mailbox',
   'members',
   'servers',
   'channels',
@@ -274,6 +253,22 @@ const open = (
 check('открытое anon: ' + open, open.length === 0);
 await db.query(`insert into p2call.settings values('ice','[{"host":"x:1"}]')`);
 check('ice', (await one(a, 'select ice_servers()'))[0].host === 'x:1');
+const busy = async (who, times, q, args = []) => {
+  for (let i = 0; i < times; i++) {
+    try {
+      await as(who, q, args);
+    } catch (e) {
+      return e.message.includes('too_fast');
+    }
+  }
+  return false;
+};
+const heavy = JSON.stringify({ x: Buffer.from(Array.from({ length: 60000 }, () => Math.random() * 256)).toString('base64') });
+check('объём сигналов ограничен', await busy(c, 200, 'select signal($1,$2,$3)', [dc, da, heavy]));
+check('предел блокировок', await busy(c, 130, 'select set_blocked($1,true)', [a]));
+check('предел запросов ключей', await busy(c, 610, 'select people($1)', [[a]]));
+check('предел управления', await busy(b, 130, 'select rename_server($1,$2)', [s, 'x']) === false);
+check('ящика больше нет', (await db.query(`select count(*)::int n from pg_proc where proname in ('send_messages','fetch_mail','ack_mail','envelope')`)).rows[0].n === 0);
 let hit = false;
 for (let i = 0; i < 40; i++) {
   try {

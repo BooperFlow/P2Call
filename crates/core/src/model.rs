@@ -50,6 +50,9 @@ pub struct Server {
     /// Отпечаток картинки. Старая база о картинках не знает.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<String>,
+    /// Номер канала присутствия: сменяется, когда кого-то исключают. Старая база его не знает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     pub channels: Vec<Channel>,
     pub members: Vec<Profile>,
 }
@@ -92,9 +95,7 @@ pub struct Contact {
 }
 
 /// Запечатанное письмо: внутри него — [`Letter`].
-#[derive(Deserialize)]
 pub struct Envelope {
-    pub mail: String,
     pub id: Uuid,
     pub to: String,
     pub from: String,
@@ -219,6 +220,8 @@ pub struct State {
     pub stage: Stage,
     pub problem: Option<String>,
     pub guard: Option<Guard>,
+    /// Приложение закрывается паролем: на стадии `Locked` его ждут.
+    pub locked: bool,
     pub bases: Vec<BaseView>,
     pub call: Option<CallView>,
     pub incoming: Option<Caller>,
@@ -236,8 +239,12 @@ pub struct BaseView {
     pub signed: bool,
     pub online: bool,
     pub me: Profile,
-    /// `Changed` — в аккаунт вошло новое устройство, и его ещё не подтвердили.
+    /// `Changed` — в аккаунте есть устройство, которое ещё не подтвердили.
     pub trust: Trust,
+    /// Код для сверки своих устройств: нужен, только пока есть неподтверждённые.
+    pub code: Option<String>,
+    /// Пароль этого аккаунта сервер когда-то получал как есть: его стоит сменить.
+    pub old_password: bool,
     pub chats: Vec<ChatView>,
     pub servers: Vec<ServerView>,
     /// Это не база, а жизнь без аккаунта.

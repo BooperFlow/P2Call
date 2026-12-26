@@ -5,6 +5,7 @@
 
 mod account;
 mod chat;
+mod clean;
 mod core;
 mod crest;
 mod face;

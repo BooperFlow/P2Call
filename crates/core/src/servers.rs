@@ -19,6 +19,14 @@ fn check_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+/// Канал присутствия сервера: тот же, что в базе считает `p2call.topic`.
+fn topic(server: &Server) -> String {
+    match &server.room {
+        Some(room) => format!("server:{}:{room}", server.id),
+        None => format!("server:{}", server.id),
+    }
+}
+
 /// Кто сидит в канале. Человек показан один раз, даже если его устройств там несколько.
 fn speakers(here: &[(&String, String, &Whereabouts)], channel: &str) -> Vec<Speaker> {
     let mut people: Vec<Speaker> = Vec::new();
@@ -54,10 +62,20 @@ impl Core {
             here.keys().cloned().collect()
         };
         let new: BTreeSet<String> = servers.iter().map(|server| server.id.clone()).collect();
-        for gone in old.difference(&new) {
-            realtime.leave(format!("server:{gone}"));
-            online.here.lock().remove(gone);
-        }
+        // После исключения участника канал другой. Кто был на связи, помним: на новый все перейдут
+        // не разом, а разговор от этого прерываться не должен.
+        let moved: Vec<String> = {
+            let mut topics = online.topics.lock();
+            for gone in old.difference(&new) {
+                topics.remove(gone).into_iter().for_each(|topic| realtime.leave(topic));
+                online.here.lock().remove(gone);
+            }
+            let moved =
+                servers.iter().filter(|server| topics.get(&server.id) != Some(&topic(server)));
+            moved.map(|server| server.id.clone()).collect()
+        };
+        let topics: Vec<(String, String)> =
+            servers.iter().map(|server| (server.id.clone(), topic(server))).collect();
         let saved = self.change_account(online, |account| {
             for member in servers.iter().flat_map(|server| &server.members) {
                 if let Some(person) = account.people.get_mut(&member.id) {
@@ -73,10 +91,12 @@ impl Core {
             tracing::warn!("серверы: {error:#}");
         }
         if let Some(device) = online.device() {
-            for fresh in new.difference(&old) {
-                online.here.lock().insert(fresh.clone(), Here::new());
-                realtime.join(format!("server:{fresh}"), Some(device.clone()));
-                self.tell_place(online, fresh);
+            for (id, topic) in topics.into_iter().filter(|(id, _)| moved.contains(id)) {
+                online.here.lock().entry(id.clone()).or_default();
+                realtime.join(topic.clone(), Some(device.clone()));
+                let before = online.topics.lock().insert(id.clone(), topic);
+                before.into_iter().for_each(|topic| realtime.leave(topic));
+                self.tell_place(online, &id);
             }
         }
         // Новый участник мог появиться на канале раньше, чем в списке: узнаём его ключи теперь.
@@ -98,9 +118,16 @@ impl Core {
         let place = self.voice.whereabouts(&online.base, server);
         let urgent = place.channel.is_some();
         let state = serde_json::to_value(place).unwrap_or_default();
-        if let Way::Base { realtime, .. } = &online.way {
-            realtime.track(format!("server:{server}"), state, urgent);
+        let topic = online.topics.lock().get(server).cloned();
+        if let (Way::Base { realtime, .. }, Some(topic)) = (&online.way, topic) {
+            realtime.track(topic, state, urgent);
         }
+    }
+
+    /// Чей это канал присутствия. Прежний канал, с которого уже ушли, ничей.
+    pub(crate) fn server_of(&self, online: &Online, topic: &str) -> Option<String> {
+        let topics = online.topics.lock();
+        topics.iter().find(|(_, known)| *known == topic).map(|(server, _)| server.clone())
     }
 
     pub(crate) fn tell_places(&self) {
@@ -115,7 +142,9 @@ impl Core {
         let strangers = || {
             self.account(online, |account| {
                 let known = |device: &String| {
-                    account.people.values().any(|person| person.devices.contains_key(device))
+                    account.people.values().any(|person| {
+                        person.devices.contains_key(device) || person.strangers.contains_key(device)
+                    })
                 };
                 here.keys().any(|device| !known(device))
             })

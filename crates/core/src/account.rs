@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use p2c_crypto::login_key;
 use p2c_net::{Client, Connection, Session};
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use crate::core::Core;
 use crate::model::{OwnDevice, Profile};
 use crate::store::{Base, Saved};
 
-const MIN_PASSWORD: usize = 8;
+const MIN_PASSWORD: usize = 10;
 /// Версия функций в базе, с которой умеет работать это приложение.
 const SCHEMA: u32 = 1;
 const GONE: &str = "Эта база больше не подключена";
@@ -25,6 +27,23 @@ fn check_login(login: &str) -> Result<String> {
         bail!("Логин — от 3 до 24 знаков: латинские буквы, цифры, точка и подчёркивание");
     }
     Ok(login)
+}
+
+/// Сервер стойкость пароля не проверит: самого пароля он не видит.
+fn check_password(login: &str, password: &str) -> Result<()> {
+    if password.chars().count() < MIN_PASSWORD {
+        bail!("Пароль слишком короткий: нужно хотя бы {MIN_PASSWORD} символов");
+    }
+    if password.to_lowercase().contains(login) {
+        bail!("Пароль не должен содержать логин");
+    }
+    let mut signs: Vec<char> = password.chars().collect();
+    signs.sort_unstable();
+    signs.dedup();
+    if signs.len() < 5 {
+        bail!("Пароль слишком простой: в нём повторяются одни и те же знаки");
+    }
+    Ok(())
 }
 
 fn check_title(title: &str) -> Result<Option<String>> {
@@ -127,32 +146,75 @@ impl Core {
         Ok(())
     }
 
-    pub async fn sign_in(self: &Arc<Self>, base: &str, login: &str, password: &str) -> Result<()> {
+    /// То, что вместо пароля узнаёт сервер. Считается долго нарочно: чтобы перебирать было дорого.
+    async fn login_key(base: &str, login: &str, password: &str) -> Result<Zeroizing<String>> {
+        let (base, login) = (base.to_owned(), login.to_owned());
+        let password = Zeroizing::new(password.to_owned());
+        tokio::task::spawn_blocking(move || login_key(&password, &base, &login)).await?
+    }
+
+    /// `plain` — отправить пароль как есть: так входили до 0.10.1, и старый аккаунт иначе не
+    /// откроется. Решает это только человек: сервер мог бы и соврать, что пароль не подошёл.
+    pub async fn sign_in(
+        self: &Arc<Self>,
+        base: &str,
+        login: &str,
+        password: &str,
+        plain: bool,
+    ) -> Result<()> {
         let login = check_login(login)?;
+        let hidden = self.vault()?.store.read(|saved| {
+            let accounts = saved.accounts.iter().filter(|(_, account)| account.hidden_password);
+            let mut accounts = accounts
+                .filter(|(id, _)| id.rsplit_once('/').is_some_and(|(host, _)| host == base));
+            accounts.any(|(_, account)| account.me.as_ref().is_some_and(|me| me.username == login))
+        });
+        if plain && hidden {
+            bail!("Пароль этого аккаунта сервер уже не видит, и отправлять его незачем");
+        }
         let client = self.client(base, None)?;
-        client.sign_in(&login, password).await?;
-        self.enter(base, client).await
+        if plain {
+            client.sign_in(&login, password).await?;
+        } else {
+            client.sign_in(&login, &Self::login_key(base, &login, password).await?).await?;
+        }
+        self.enter(base, client, !plain).await
     }
 
     pub async fn sign_up(self: &Arc<Self>, base: &str, login: &str, password: &str) -> Result<()> {
         let login = check_login(login)?;
-        if password.chars().count() < MIN_PASSWORD {
-            bail!("Пароль слишком короткий: нужно хотя бы {MIN_PASSWORD} символов");
-        }
-        if password.to_lowercase().contains(&login) {
-            bail!("Пароль не должен содержать логин");
-        }
+        check_password(&login, password)?;
         let client = self.client(base, None)?;
-        client.sign_up(&login, password).await?;
-        self.enter(base, client).await
+        client.sign_up(&login, &Self::login_key(base, &login, password).await?).await?;
+        self.enter(base, client, true).await
     }
 
-    async fn enter(self: &Arc<Self>, base: &str, client: Arc<Client>) -> Result<()> {
+    async fn enter(self: &Arc<Self>, base: &str, client: Arc<Client>, hidden: bool) -> Result<()> {
         let user = client.user().context("сервер не назвал пользователя")?;
         let me: Profile = client.call("me", json!({})).await?;
         self.go_online(base, client, user)?;
         let online = self.online(base)?;
-        self.change_account(&online, |account| account.me = Some(me))
+        self.change_account(&online, |account| {
+            account.me = Some(me);
+            account.hidden_password = hidden;
+        })
+    }
+
+    /// Меняет пароль; новый сервер уже не увидит. Прежний нужен, если его можно проверить, не
+    /// отправляя: у старых аккаунтов сервер попросил бы его как есть.
+    pub async fn change_password(&self, base: &str, old: &str, new: &str) -> Result<()> {
+        let online = self.online(base)?;
+        let client = online.client()?;
+        let (login, hidden) = self.account(&online, |account| {
+            (account.me.as_ref().map(|me| me.username.clone()), account.hidden_password)
+        });
+        let login = login.context("Вы не вошли в аккаунт")?;
+        check_password(&login, new)?;
+        if hidden {
+            client.sign_in(&login, &Self::login_key(base, &login, old).await?).await?;
+        }
+        client.set_password(&Self::login_key(base, &login, new).await?).await?;
+        self.change_account(&online, |account| account.hidden_password = true)
     }
 
     pub async fn sign_out(&self, base: &str) -> Result<()> {
@@ -231,7 +293,16 @@ impl Core {
         if Some(device) == online.device().as_deref() {
             bail!("Это устройство отвязывается выходом из аккаунта");
         }
-        online.client()?.call("remove_device", json!({ "p_device": device })).await
+        online.client()?.call::<()>("remove_device", json!({ "p_device": device })).await?;
+        // Если с него войдут снова, спросим заново: устройство могло попасть в чужие руки.
+        self.change_account(&online, |account| {
+            if let Some(me) = account.people.get_mut(&online.user) {
+                let key = me.devices.remove(device).or_else(|| me.strangers.remove(device));
+                me.sure.retain(|sure| Some(sure) != key.as_ref());
+            }
+        })?;
+        online.mail.lock().hang_up_device(device);
+        Ok(())
     }
 }
 
@@ -244,6 +315,15 @@ mod tests {
         assert_eq!(check_login("  Vasya_1. ").unwrap(), "vasya_1.");
         for bad in ["ab", "вася", "a b c", "x@y.zz", &"a".repeat(25)] {
             assert!(check_login(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn weak_passwords_are_refused_here_because_the_server_cannot_see_them() {
+        assert!(check_password("anna", "верный пароль").is_ok());
+        for weak in ["короткий", "моя Anna 2026", "аааааааааааааа", "1212121212"]
+        {
+            assert!(check_password("anna", weak).is_err(), "{weak}");
         }
     }
 }

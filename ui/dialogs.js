@@ -98,14 +98,14 @@ export async function safety(person) {
   if (!got) return;
   const { code, trust, devices } = got.value;
   const mark = (verified, words) => async () => {
-    if (await please("trust", { base, user: person.id, verified })) {
+    if (await please("trust", { base, user: person.id, verified, code })) {
       dialog.close();
       notice(words);
     }
   };
   const state = {
-    verified: tr("Вы сверили этот код. Если у собеседника появится новое устройство, приложение остановит переписку и предупредит вас."),
-    changed: tr("После сверки у собеседника появилось новое устройство. Спросите о нём лично: если он ничего не менял, не продолжайте разговор."),
+    verified: tr("Вы сверили этот код. Если у собеседника появится новое устройство, приложение предупредит и ничего на него не отправит без вашего согласия."),
+    changed: tr("У собеседника появилось новое устройство, и подтвердить его некому. Спросите о нём лично: если он ничего не менял, не соглашайтесь."),
     unchecked: tr("Сравните код голосом или при встрече. Если у вас обоих он одинаковый, между вами никто не встал."),
   }[trust];
   const dialog = open(tr`Шифрование с ${person.name}`, [
@@ -269,6 +269,46 @@ export function mediaPart(base, close) {
     h("div.actions", button(tr("Отключить медиасервер"), async () => { close(); if (await please("drop_media", { base })) notice(tr("Медиасервер отключён")); })));
 }
 
+export function newPassword(id) {
+  const base = baseOf(id);
+  const secret = (autocomplete) => text({ type: "password", autocomplete });
+  const [old, fresh, again] = [secret("current-password"), secret("new-password"), secret("new-password")];
+  form(tr("Сменить пароль"), [
+    h("p.soft", tr("Забытый пароль восстановить нельзя, поэтому сохраните его. На других устройствах придётся войти заново, и там нужна версия 0.10.1 или новее.")),
+    !base.old_password && h("label.field", tr("Прежний пароль"), old),
+    h("label.field", tr("Новый пароль"), fresh), h("label.field", tr("Пароль ещё раз"), again),
+  ], tr("Сменить пароль"), async () => {
+    if (fresh.value !== again.value) throw tr("Пароли не совпадают");
+    await ask("change_password", { base: id, old: old.value, new: fresh.value });
+    notice(tr("Пароль сменён"));
+  });
+}
+
+/** Пароль на запуск приложения: поставить, сменить или снять. */
+function lockPart(android, close) {
+  const { locked } = app.state;
+  const change = (remove) => () => {
+    close();
+    const secret = (autocomplete) => text({ type: "password", autocomplete });
+    const [old, fresh, again] = [secret("current-password"), secret("new-password"), secret("new-password")];
+    form(remove ? tr("Снять пароль") : tr("Пароль на запуск"), [
+      !remove && h("p.soft", tr("Забытый пароль восстановить нельзя: переписка и ключи на этом устройстве останутся закрытыми навсегда.")),
+      locked && h("label.field", tr("Прежний пароль"), old),
+      !remove && [h("label.field", tr("Новый пароль"), fresh), h("label.field", tr("Пароль ещё раз"), again)],
+    ], remove ? tr("Снять пароль") : tr("Сохранить"), async () => {
+      if (!remove && fresh.value !== again.value) throw tr("Пароли не совпадают");
+      await ask("lock_with", { old: old.value, new: remove ? "" : fresh.value });
+      notice(tr("Сохранено"));
+    });
+  };
+  return h("div.stack",
+    h("p.soft", android
+      ? tr("Можно закрыть приложение паролем: он понадобится после перезагрузки или остановки приложения. Пока его не ввели, звонки и сообщения не приходят.")
+      : tr("Можно закрыть приложение паролем: он понадобится при каждом запуске. Пока его не ввели, звонки и сообщения не приходят.")),
+    h("div.actions", button(locked ? tr("Сменить пароль на запуск") : tr("Поставить пароль на запуск"), change(false)),
+      locked && button(tr("Снять пароль"), change(true))));
+}
+
 /** Свой аккаунт в базе и сама база. */
 export function baseCard(id) {
   const base = baseOf(id);
@@ -282,6 +322,11 @@ export function baseCard(id) {
     if (await confirmed(title, about, yes)) please(what, { base: id });
   };
   const own_devices = h("div.choices");
+  const own_code = h("div.stack", { hidden: true });
+  const drawCode = ({ code, devices }) => {
+    own_code.hidden = devices < 2;
+    own_code.replaceChildren(h("p.soft.small", tr("Код ваших устройств. На каждом из них он должен быть одинаковым: значит, лишних в списке нет.")), h("div.code", code));
+  };
   const when = (at) => new Date(at).toLocaleDateString(locale, { day: "numeric", month: "long" });
   const drawDevices = (list) => own_devices.replaceChildren(...list.map((one) => h("div.row", h("div.grow", one.current ? tr("Это устройство") : tr("Другое устройство"), h("div.soft.small", tr`Добавлено ${when(one.created)}, заходило ${when(one.seen)}`)),
     !one.current && button(tr("Отвязать"), async () => {
@@ -289,7 +334,7 @@ export function baseCard(id) {
     }))));
   // Карточка открывается сразу: при плохой связи ответа ждать долго.
   own_devices.replaceChildren(h("p.soft.small", tr("Загружаем…")));
-  if (base.signed) ask("own_devices", { base: id }).then(drawDevices, () => own_devices.replaceChildren(h("p.soft.small", tr("Список сейчас не загрузился: нет связи с сервером"))));
+  if (base.signed) ask("own_devices", { base: id }).then((list) => { drawDevices(list); ask("safety", { base: id, user: base.me.id }).then(drawCode, () => {}); }, () => own_devices.replaceChildren(h("p.soft.small", tr("Список сейчас не загрузился: нет связи с сервером"))));
 
   const looks = base.signed && lookPart(id, () => baseOf(id)?.me, { open, button, text });
   const dialog = open(base.name, [
@@ -298,7 +343,11 @@ export function baseCard(id) {
     h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", tr("Название базы, его видите только вы"), h("div.row", title, save()))),
     h("section", h("h3", tr("Код подключения")), h("p.soft", tr("Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт.")),
       h("div.actions", button(tr("Скопировать код подключения"), async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
-    base.signed && h("section", h("h3", tr("Ваши устройства")), h("p.soft", tr("Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится.")), own_devices),
+    base.signed && h("section", h("h3", tr("Ваши устройства")), h("p.soft", tr("Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится.")), own_devices, own_code),
+    base.signed && h("section", h("h3", tr("Пароль")), h("p.soft", base.old_password
+      ? tr("Этот пароль база получала как есть, и её владелец мог его увидеть. Смените его: новый не покинет устройство.")
+      : tr("Пароль не покидает это устройство: база знает только вычисленный из него ключ.")),
+      h("div.actions", button(tr("Сменить пароль"), () => { dialog.close(); newPassword(id); }, base.old_password ? "main" : ""))),
     base.signed && mediaPart(id, () => dialog.close()),
     h("section", h("div.actions",
       base.signed && button(tr("Удалить аккаунт"), act(tr("Удалить аккаунт навсегда?"), tr`Из базы «${base.name}» исчезнут профиль и ваши серверы, а с этого устройства — переписка в ней. Вернуть их будет нельзя.`, tr("Удалить аккаунт"), "delete_account"), "danger"),
@@ -513,7 +562,7 @@ export async function settings() {
       : [starts, flag(tr("Сразу прятаться в трей"), null, options, "start_hidden"), flag(tr("При закрытии окна оставаться на связи"), null, options, "tray")]),
     h("section", h("h3", tr("Обновления")), update, flag(tr("Скачивать обновления самому"), null, options, "auto_update")),
     crashes,
-    h("section", h("h3", tr("Безопасность")), h("p.soft", guard), h("p.soft", tr("Во время звонка собеседники видят IP-адреса друг друга: соединение прямое."))),
+    h("section", h("h3", tr("Безопасность")), h("p.soft", guard), lockPart(android, () => dialog.close()), h("p.soft", tr("Во время звонка собеседники видят IP-адреса друг друга: соединение прямое."))),
   ], {
     wide: true,
     onclose: () => {

@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::clean::clean;
 use crate::core::{Core, Online};
 use crate::files;
 use crate::history::{Body, Message};
@@ -150,6 +151,9 @@ pub fn file_name(name: &str) -> String {
         (stem, false) => format!("{stem}{extension}"),
     }
 }
+
+const DIRTY: &str = "Из этого фото не убрать место съёмки и другие скрытые данные: файл повреждён или необычный. \
+     Если это не страшно, отправьте его в архиве";
 
 /// Размеры картинки, если её можно показать в переписке.
 pub(crate) fn picture(data: &[u8]) -> Option<[u32; 2]> {
@@ -294,7 +298,9 @@ impl Core {
                     if imagesize::image_type(&head).is_ok() {
                         let mut whole = vec![0; size as usize];
                         read_at(&file, &mut whole, 0)?;
-                        photo = picture(&whole).map(|size| (whole, size));
+                        if let Some(size) = picture(&whole) {
+                            photo = Some((clean(&whole).context(DIRTY)?, size));
+                        }
                     }
                 }
                 if photo.is_none() && size > 0 {
@@ -323,6 +329,7 @@ impl Core {
         let size = data.len() as u64;
         let photo = picture(&data).filter(|_| size <= MAX_PHOTO);
         let photo = photo.context("Такую картинку отсюда не отправить: выберите её файлом")?;
+        let data = clean(&data).context(DIRTY)?;
         let held = Held { size, whole: true, ..Held::default() };
         self.share(base, chat, name, held, Some((data, photo))).await
     }
@@ -337,6 +344,10 @@ impl Core {
     ) -> Result<()> {
         let online = self.online(base)?;
         let id = Uuid::new_v4();
+        if let Some((data, _)) = &photo {
+            // Без скрытых данных фото стало меньше.
+            held.size = data.len() as u64;
+        }
         let mut card = FileCard { name: file_name(name), size: held.size, photo: None };
         if let Some((data, size)) = photo {
             self.keep_photo(id, &data)?;

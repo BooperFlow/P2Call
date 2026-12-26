@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
 use p2c_crypto::{Identity, PublicKey, Sealer};
@@ -15,9 +16,10 @@ use crate::core::dm;
 use crate::crest::Crest;
 use crate::face::Worn;
 use crate::files;
-use crate::keys::{self, Guard};
+use crate::keys::{self, Guard, Opened};
 use crate::mail::Parcel;
 use crate::model::{Contact, Profile, Server};
+use crate::open::OPEN;
 use crate::road::MediaServer;
 
 const FILE: &str = "vault.bin";
@@ -90,6 +92,9 @@ impl Saved {
             account.shown_to = known.collect();
             account.before_privacy = false;
         }
+        // Без аккаунта ключ узнают один раз, при знакомстве, и сменить его никто не может.
+        let bases = self.accounts.iter_mut().filter(|(id, _)| *id != OPEN);
+        bases.flat_map(|(_, account)| account.people.values_mut()).for_each(Person::carry_over);
         let (code, session) = (self.server.take(), self.session.take());
         let Some(code) = code.filter(|_| self.bases.is_empty()) else { return };
         if let Ok(connection) = Connection::parse(&code) {
@@ -106,6 +111,8 @@ pub struct Account {
     pub(crate) private_key: String,
     pub(crate) public_key: String,
     pub device: Option<String>,
+    /// Сервер знает не пароль, а то, что из него вычислено.
+    pub hidden_password: bool,
     pub people: BTreeMap<String, Person>,
     pub servers: Vec<Server>,
     pub chats: BTreeMap<String, Chat>,
@@ -178,8 +185,19 @@ pub struct Person {
     pub blocked: bool,
     /// Незнакомый человек хочет написать и ждёт разрешения.
     pub asks: bool,
-    /// Устройства и их ключи: запоминаются с первого раза, перемены видны.
+    /// Устройства и их ключи, которым можно писать и звонить.
     pub devices: BTreeMap<String, String>,
+    /// Устройства, о которых сказал только сервер: им ничего не уходит, и от них ничего не
+    /// принимается, пока человек не согласится или за них не поручится уже известное устройство.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub strangers: BTreeMap<String, String>,
+    /// Ключи, которым поверили. Кого убрали из списка, того забываем: отвязанное устройство могло
+    /// попасть в чужие руки, и, вернувшись, оно спросит заново.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub sure: BTreeSet<String>,
+    /// Видели ли устройства этого человека: с первого раза им верят, дальше уже нет.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub listed: bool,
     pub trust: Trust,
     /// Друг без аккаунта: общий секрет для места встречи и узлы, которые он слушает.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -203,34 +221,90 @@ pub enum Trust {
     #[default]
     Unchecked,
     Verified,
-    /// Сверяли, но с тех пор появилось новое устройство.
+    /// Появилось новое устройство, и его ещё не подтвердили.
     Changed,
 }
 
+/// Столько ключей одного человека помним: устройств у людей немного.
+const MAX_KEYS: usize = 64;
+
 impl Person {
+    /// Все ключи, о которых говорит сервер, вместе с неподтверждёнными: их и сверяют кодом.
     pub fn keys(&self) -> Vec<PublicKey> {
-        self.devices.values().filter_map(|key| PublicKey::parse(key).ok()).collect()
+        let all = self.devices.values().chain(self.strangers.values());
+        all.filter_map(|key| PublicKey::parse(key).ok()).collect()
     }
 
-    /// Запоминает устройства, о которых сказал сервер. `true` — у знакомого появилось новое.
+    /// Что показать человеку: сверен ли код и не появилось ли незнакомых устройств.
+    pub fn standing(&self) -> Trust {
+        if self.strangers.is_empty() { self.trust } else { Trust::Changed }
+    }
+
+    /// Запоминает устройства, о которых сказал сервер. `true` — появилось незнакомое.
+    /// Соседям по серверу верим и дальше: кто на нём состоит, всё равно решает его база.
     pub fn meet(&mut self, devices: BTreeMap<String, String>) -> bool {
-        let known = !self.devices.is_empty();
-        let fresh = devices.iter().any(|(id, key)| self.devices.get(id) != Some(key));
-        self.devices = devices;
-        if known && fresh && self.trust == Trust::Verified {
-            self.trust = Trust::Changed;
+        if !self.contact && self.trust == Trust::Unchecked && self.strangers.is_empty() {
+            self.listed |= !devices.is_empty();
+            self.sure = devices.values().cloned().collect();
+            self.devices = devices;
+            return false;
         }
-        known && fresh
+        if !self.listed && !devices.is_empty() {
+            self.sure.extend(devices.values().cloned());
+        }
+        self.sort_out(devices)
     }
 
-    /// То же о себе: это устройство новым для самого себя не бывает.
-    pub fn meet_own(&mut self, devices: BTreeMap<String, String>, own: Option<&str>) -> bool {
-        if !self.devices.is_empty()
-            && let Some((id, key)) = own.and_then(|own| devices.get_key_value(own))
-        {
-            self.devices.insert(id.clone(), key.clone());
+    /// То же о себе. Своим без вопросов бывает только это устройство: про остальные, даже
+    /// увиденные впервые, решает человек.
+    pub fn meet_own(&mut self, devices: BTreeMap<String, String>, own: &str) -> bool {
+        self.sure.insert(own.to_owned());
+        self.sort_out(devices)
+    }
+
+    fn sort_out(&mut self, devices: BTreeMap<String, String>) -> bool {
+        self.listed |= !devices.is_empty();
+        self.sure.retain(|key| devices.values().any(|listed| listed == key));
+        let (known, strangers) = devices.into_iter().partition(|(_, key)| self.sure.contains(key));
+        let before = std::mem::replace(&mut self.strangers, strangers);
+        self.devices = known;
+        self.strangers.values().any(|key| !before.values().any(|known| known == key))
+    }
+
+    /// Человек согласился с новыми устройствами.
+    pub fn accept(&mut self) {
+        self.sure.extend(self.strangers.values().cloned());
+        self.devices.append(&mut self.strangers);
+    }
+
+    /// За ключи поручилось известное устройство того же человека. `true` — кого-то признали.
+    pub fn vouch(&mut self, keys: impl IntoIterator<Item = String>) -> bool {
+        for key in keys {
+            if self.sure.len() < MAX_KEYS {
+                self.sure.insert(key);
+            }
         }
-        self.meet(devices)
+        let before = self.devices.len();
+        let sure = |key: &String| self.sure.contains(key);
+        let (known, strangers) =
+            std::mem::take(&mut self.strangers).into_iter().partition(|(_, key)| sure(key));
+        self.strangers = strangers;
+        self.devices.extend::<BTreeMap<_, _>>(known);
+        self.devices.len() > before
+    }
+
+    /// Устройства, которые знала прежняя версия: признанные остаются признанными.
+    fn carry_over(&mut self) {
+        if self.listed || self.devices.is_empty() {
+            return;
+        }
+        self.listed = true;
+        if self.trust == Trust::Changed {
+            self.trust = Trust::Unchecked;
+            self.strangers = std::mem::take(&mut self.devices);
+        } else {
+            self.sure = self.devices.values().cloned().collect();
+        }
     }
 }
 
@@ -500,13 +574,15 @@ pub struct Store {
     path: PathBuf,
     sealer: Sealer,
     pub guard: Guard,
+    /// Нужен ли пароль при запуске.
+    pub locked: AtomicBool,
     saved: Mutex<Saved>,
 }
 
 impl Store {
-    pub fn open(dir: &Path, guard: Guard) -> Result<Self> {
+    pub fn open(dir: &Path, guard: Guard, password: Option<&str>) -> Result<Self> {
         files::folder(dir)?;
-        let (sealer, guard) = keys::unlock(dir, guard)?;
+        let Opened { sealer, guard, locked } = keys::unlock(dir, guard, password)?;
         let path = dir.join(FILE);
         let mut saved: Saved = match files::read(&path)? {
             Some(sealed) => {
@@ -516,7 +592,7 @@ impl Store {
             None => Saved::default(),
         };
         saved.upgrade();
-        Ok(Self { path, sealer, guard, saved: Mutex::new(saved) })
+        Ok(Self { path, sealer, guard, locked: locked.into(), saved: Mutex::new(saved) })
     }
 
     pub fn sealer(&self) -> Sealer {
@@ -551,31 +627,82 @@ mod tests {
     }
 
     #[test]
-    fn this_device_is_not_news_to_itself() {
+    fn only_this_device_is_ours_without_a_question() {
         let mut me = Person::default();
-        let one = devices(&[("pc", "a"), ("phone", "b")]);
-        assert!(!me.meet_own(one.clone(), Some("pc")), "первая встреча");
-        me.trust = Trust::Verified;
-        let moved = devices(&[("pc2", "a"), ("phone", "b")]);
-        assert!(!me.meet_own(moved.clone(), Some("pc2")), "вошли здесь же заново");
-        assert_eq!(me.trust, Trust::Verified);
-        assert!(me.meet_own(one, Some("pc2")), "а это кто-то другой");
-        assert_eq!(me.trust, Trust::Changed);
+        assert!(!me.meet_own(devices(&[("pc", "a")]), "a"), "первый вход в новый аккаунт");
+        assert!(!me.meet_own(devices(&[("pc2", "a")]), "a"), "вошли здесь же заново");
+        assert_eq!(me.standing(), Trust::Unchecked);
+        assert!(me.meet_own(devices(&[("pc2", "a"), ("phone", "b")]), "a"), "а это кто-то другой");
+        assert_eq!(me.standing(), Trust::Changed);
+        assert_eq!(me.devices, devices(&[("pc2", "a")]), "ему ничего не уходит");
+        assert!(!me.meet_own(devices(&[("pc2", "a"), ("phone", "b")]), "a"), "об этом уже сказали");
+        me.accept();
+        assert_eq!((me.standing(), me.devices.len()), (Trust::Unchecked, 2));
+
+        // На новом устройстве список тоже пришёл с сервера, и верить ему рано.
+        let mut phone = Person::default();
+        assert!(phone.meet_own(devices(&[("pc2", "a"), ("phone", "b")]), "b"));
+        assert_eq!(phone.strangers, devices(&[("pc2", "a")]));
     }
 
     #[test]
-    fn new_device_of_a_verified_person_is_noticed() {
-        let mut person = Person::default();
-        assert!(!person.meet(devices(&[("1", "a")])), "первое знакомство — не перемена");
+    fn new_device_of_a_friend_gets_nothing_until_accepted() {
+        let mut person = Person { contact: true, ..Person::default() };
+        assert!(!person.meet(devices(&[("1", "a")])), "первому знакомству верим");
         assert!(!person.meet(devices(&[("1", "a")])));
         assert!(person.meet(devices(&[("1", "a"), ("2", "b")])));
-        assert_eq!(person.trust, Trust::Unchecked);
+        assert_eq!((person.standing(), person.trust), (Trust::Changed, Trust::Unchecked));
+        assert_eq!(person.devices, devices(&[("1", "a")]), "прежнее устройство работает дальше");
+        assert_eq!(person.keys().len(), 0, "ненастоящие ключи в код не попадают");
+
+        // Устройство осталось тем же, хотя номер у него новый, а незнакомое ушло.
+        assert!(!person.meet(devices(&[("4", "a")])));
+        assert_eq!(person.standing(), Trust::Unchecked);
+        // Пустой список не повод знакомиться с начала.
+        assert!(!person.meet(devices(&[])));
+        assert!(person.meet(devices(&[("3", "подменили")])));
+        assert!(person.devices.is_empty());
+        // Отвязанное устройство вернулось: в чьих оно руках, неизвестно.
+        assert!(person.meet(devices(&[("4", "a")])));
+        person.accept();
 
         person.trust = Trust::Verified;
-        assert!(!person.meet(devices(&[("1", "a")])), "устройство ушло — бояться нечего");
-        assert_eq!(person.trust, Trust::Verified);
-        assert!(person.meet(devices(&[("1", "подменили")])));
-        assert_eq!(person.trust, Trust::Changed);
+        assert!(person.meet(devices(&[("4", "a"), ("5", "c")])));
+        assert!(!person.vouch(["x".to_owned()]), "поручились за кого-то другого");
+        assert!(person.vouch(["c".to_owned()]));
+        assert_eq!((person.standing(), person.devices.len()), (Trust::Verified, 2));
+    }
+
+    #[test]
+    fn neighbours_are_pinned_only_after_becoming_friends() {
+        let mut person = Person::default();
+        person.meet(devices(&[("1", "a")]));
+        assert!(!person.meet(devices(&[("2", "b")])));
+        assert_eq!(person.devices, devices(&[("2", "b")]));
+        person.contact = true;
+        assert!(person.meet(devices(&[("2", "b"), ("3", "c")])));
+        // Убрали из друзей, а вопрос остался: молча его не снимаем.
+        person.contact = false;
+        assert!(!person.meet(devices(&[("2", "b"), ("3", "c")])));
+        assert_eq!(person.standing(), Trust::Changed);
+    }
+
+    #[test]
+    fn devices_known_to_an_older_version_stay_known() {
+        let person = |trust| Person { devices: devices(&[("1", "a")]), trust, ..Person::default() };
+        let mut saved = Saved::default();
+        let account = saved.accounts.entry("base/me".to_owned()).or_default();
+        account.people.insert("known".into(), person(Trust::Verified));
+        account.people.insert("doubted".into(), person(Trust::Changed));
+        let open = saved.accounts.entry(OPEN.to_owned()).or_default();
+        open.people.insert("friend".into(), person(Trust::Verified));
+        (0..2).for_each(|_| saved.upgrade());
+        let people = &saved.accounts["base/me"].people;
+        assert_eq!(people["known"].standing(), Trust::Verified);
+        assert!(people["known"].sure.contains("a"));
+        assert_eq!(people["doubted"].standing(), Trust::Changed);
+        assert!(people["doubted"].devices.is_empty(), "прежний вопрос ещё не решён");
+        assert!(!saved.accounts[OPEN].people["friend"].listed);
     }
 
     #[test]
@@ -653,7 +780,7 @@ mod tests {
     #[test]
     fn vault_keeps_the_identity_and_hides_everything() {
         let dir = files::tests::folder();
-        let store = Store::open(&dir, Guard::File).unwrap();
+        let store = Store::open(&dir, Guard::File, None).unwrap();
         let first = store.change(|saved| {
             let code = "p2call1.secret".to_owned();
             saved.bases.push(Base { id: "secret".into(), title: None, code, session: None });
@@ -661,7 +788,7 @@ mod tests {
         });
         drop(store);
 
-        let store = Store::open(&dir, Guard::File).unwrap();
+        let store = Store::open(&dir, Guard::File, None).unwrap();
         assert_eq!(
             store.read(|saved| saved.base("secret").unwrap().code.clone()),
             "p2call1.secret"
@@ -677,7 +804,7 @@ mod tests {
     #[test]
     fn a_vault_of_the_last_version_opens_without_losses() {
         let dir = files::tests::folder();
-        let store = Store::open(&dir, Guard::File).unwrap();
+        let store = Store::open(&dir, Guard::File, None).unwrap();
         let identity = Identity::generate().unwrap();
         let person = serde_json::json!({
             "username": "boris", "name": "Борис", "contact": true, "blocked": false, "asks": false,
@@ -709,7 +836,7 @@ mod tests {
 
         // Открыли, записали уже новой версией и открыли ещё раз.
         for _ in 0..2 {
-            let store = Store::open(&dir, Guard::File).unwrap();
+            let store = Store::open(&dir, Guard::File, None).unwrap();
             store.change(|saved| {
                 assert!(saved.open.is_none(), "без аккаунта никто не просил");
                 assert_eq!(saved.base("b.example").unwrap().title.as_deref(), Some("Дом"));

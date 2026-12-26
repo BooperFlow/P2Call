@@ -565,10 +565,6 @@ impl Room {
 
     fn tell_own(&self, online: &Arc<Online>, news: &OwnNews) {
         let Ok(core) = self.core() else { return };
-        // Неподтверждённому устройству незачем знать, с кем мы говорим.
-        if core.has_stranger(online) {
-            return;
-        }
         for (device, key) in core.own_others(online) {
             if let Err(error) = whisper(online, &device, &key, news) {
                 tracing::warn!("свои устройства: {error:#}");
@@ -586,9 +582,6 @@ impl Room {
         sealed: &str,
     ) -> Result<()> {
         if user != online.user || Uuid::parse_str(id).is_err() || !self.first_time(id) {
-            return Ok(());
-        }
-        if self.core()?.has_stranger(&online) {
             return Ok(());
         }
         let own = online.device().context("нет устройства")?;

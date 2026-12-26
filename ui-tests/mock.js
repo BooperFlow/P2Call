@@ -9,7 +9,8 @@
 
   const state = {
     stage: query.get("stage") ?? "main",
-    problem: query.get("stage") === "locked" ? "Связка ключей закрыта" : null,
+    problem: query.get("stage") === "locked" && !query.has("password") ? "Связка ключей закрыта" : null,
+    locked: query.has("password"),
     guard: "system",
     bases: [{ id: "example.supabase.co", title: null, signed: true, online: true, me, trust: "unchecked", chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
     servers: [{
@@ -177,6 +178,12 @@
     base_code: () => "p2call1.test",
     renew_invite: ({ base: home, server }) => { state.bases.find((one) => one.id === home).servers.find((one) => one.id === server).invite = "new1-new2-new3"; change({}); return "new1-new2-new3"; },
     check_update: () => ({ state: "none" }),
+    unlock_with: ({ password }) => {
+      if (password !== "верный пароль") throw "Пароль не подходит";
+      change({ stage: "main" });
+    },
+    lock_with: ({ new: password }) => change({ locked: Boolean(password) }),
+    change_password: ({ base: home }) => { state.bases.find((one) => one.id === home).old_password = false; change({}); },
     sign_in: ({ base: home, password }) => {
       if (password !== "верный пароль") throw "Неверный логин или пароль";
       change({ stage: "main", bases: state.bases.map((one) => (one.id === home ? { ...one, signed: true } : one)) });

@@ -16,14 +16,26 @@ const NONCE: usize = 24;
 const MEMORY: u32 = 64 * 1024;
 const PASSES: u32 = 3;
 
-fn cipher(password: &str, salt: &[u8]) -> Result<XChaCha20Poly1305> {
+fn stretch(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let failed = |error| anyhow!("пароль не обработать: {error}");
     let params = Params::new(MEMORY, PASSES, 1, Some(32)).map_err(failed)?;
     let mut key = Zeroizing::new([0; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(password.as_bytes(), salt, key.as_mut_slice())
         .map_err(failed)?;
-    Ok(XChaCha20Poly1305::new((&*key).into()))
+    Ok(key)
+}
+
+fn cipher(password: &str, salt: &[u8]) -> Result<XChaCha20Poly1305> {
+    Ok(XChaCha20Poly1305::new((&*stretch(password, salt)?).into()))
+}
+
+/// Что вместо пароля получает сервер. Сам пароль из этого не достать, а к другому серверу или
+/// логину оно не подходит: и адрес, и логин подмешаны в соль.
+pub fn login_key(password: &str, host: &str, login: &str) -> Result<Zeroizing<String>> {
+    let key = stretch(password, format!("p2call/login/1\n{host}\n{login}").as_bytes())?;
+    // Сервер может требовать в пароле буквы, цифры и знаки: начало годится под любые правила.
+    Ok(Zeroizing::new(format!("P2c-1.{}", crate::encode(key.as_slice()))))
 }
 
 pub fn seal_backup(password: &str, data: &[u8]) -> Result<Vec<u8>> {
@@ -49,6 +61,22 @@ pub fn open_backup(password: &str, file: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_gets_neither_the_password_nor_a_key_for_another_server() {
+        let key = login_key("верный пароль", "a.example", "anna").unwrap();
+        assert_eq!(key, login_key("верный пароль", "a.example", "anna").unwrap());
+        assert!(!key.contains("пароль"));
+        // Больше 72 байт сервер молча отрезал бы.
+        assert!(key.len() <= 72, "{}", key.len());
+        for (password, host, login) in [
+            ("верный парол", "a.example", "anna"),
+            ("верный пароль", "b.example", "anna"),
+            ("верный пароль", "a.example", "boris"),
+        ] {
+            assert_ne!(key, login_key(password, host, login).unwrap());
+        }
+    }
 
     #[test]
     fn backup_opens_only_with_its_password() {
