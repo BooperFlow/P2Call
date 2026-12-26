@@ -315,7 +315,7 @@ impl Worker {
             let started = Instant::now();
             match self.session().await {
                 Ok(()) => return,
-                Err(error) => tracing::info!("узел {}: {error:#}", self.address),
+                Err(error) => tracing::info!("узел: {error:#}"),
             }
             if self.shared.mark(&self.address, false) {
                 let _ = self.shared.news.send(NodeNews::Lost);
@@ -486,7 +486,7 @@ impl Worker {
             "CLOSED" if ours => bail!("отказал в подписке: {}", reason(&message[2])),
             "OK" => {
                 if message[2] != true {
-                    tracing::info!("узел {} отказал: {}", self.address, reason(&message[3]));
+                    tracing::info!("узел отказал: {}", reason(&message[3]));
                 } else if let Some(id) = message[1].as_str()
                     && let Some(waiting) = self.shared.waiting.lock().get(id)
                 {

@@ -153,6 +153,17 @@ pub enum Ask {
         user: String,
         blocked: bool,
     },
+    /// Видят ли участники сервера наш сетевой адрес.
+    ShowAddress {
+        base: String,
+        server: String,
+        on: bool,
+    },
+    HideAddress {
+        base: String,
+        user: String,
+        hidden: bool,
+    },
     Safety {
         base: String,
         user: String,
@@ -336,6 +347,10 @@ pub enum Ask {
         on: bool,
     },
     MicChannels,
+    /// Android: светлая ли тема под системными значками.
+    Bars {
+        light: bool,
+    },
     Autostart {
         on: Option<bool>,
     },
@@ -493,6 +508,10 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::SetBlocked { base, user, blocked } => {
             json!(core.set_blocked(&base, &user, blocked).await?)
         }
+        Ask::ShowAddress { base, server, on } => json!(core.show_address(&base, &server, on)?),
+        Ask::HideAddress { base, user, hidden } => {
+            json!(core.hide_address(&base, &user, hidden)?)
+        }
         Ask::Safety { base, user } => json!(core.safety(&base, &user).await?),
         Ask::Trust { base, user, verified } => json!(core.trust(&base, &user, verified)?),
         Ask::History { base, chat, before } => json!(core.history(&base, &chat, before)?),
@@ -564,6 +583,13 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::SetSettings { settings } => json!(core.set_settings(*settings)?),
         Ask::Sound => sound().await?,
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),
+        Ask::Bars { light } => {
+            #[cfg(target_os = "android")]
+            crate::notify::bars_on(light).await?;
+            #[cfg(not(target_os = "android"))]
+            let _ = light;
+            done
+        }
         Ask::MicChannels => json!(voice.audio.microphone_channels()),
         Ask::Autostart { on } => autostart(app, on)?,
         Ask::Background { ask } => background(ask).await?,

@@ -138,6 +138,11 @@ object Notifier {
     }
 
     @JvmStatic
+    fun barsOn(light: Boolean) {
+        mainThread.post { MainActivity.current?.get()?.barsOn(light) }
+    }
+
+    @JvmStatic
     fun stayConnected(stay: Boolean) {
         LinkService.keep(app, stay)
         if (!stay || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return

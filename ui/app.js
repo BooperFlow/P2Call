@@ -1,7 +1,7 @@
 // Интерфейс P2Call. Приложение присылает состояние целиком, а страница его рисует.
 
 import { copy, h, icon, linked, tool } from "./dom.js";
-import { dress } from "./design.js";
+import { dress, isLight } from "./design.js";
 import { face } from "./faces.js";
 import { baseCard, confirmed, newBase, newChannel, newPerson, newServer, personCard, safety, serverCard, settings, signIn, startStream } from "./dialogs.js";
 import { ask, notice, please } from "./link.js";
@@ -427,7 +427,7 @@ function renderHead() {
       server.mine && tool("more", "Канал", () => channelCard(server, channel)),
     ]).filter(Boolean),
   );
-  const warning = person && caution(base, person);
+  const warning = person ? caution(base, person) : exposure(base, server);
   frame.caution.hidden = !warning;
   if (warning) frame.caution.replaceChildren(...warning);
 }
@@ -442,8 +442,25 @@ function caution(base, person) {
     return [icon("chat"), h("span.grow", `${person.name} хочет написать вам. Сообщения идут напрямую, поэтому собеседник увидит ваш IP-адрес.`),
       act("Заблокировать", block(true)), act("Принять", () => please("open_chat", { base: base.id, user: person.id }), "main")];
   }
+  if (person.hidden && !base.detour) {
+    return [icon("shield"), h("span.grow", "Вы прячете свой IP-адрес от этого человека, а медиасервера в этой базе нет. Поэтому соединиться с ним нельзя, и сообщения ждут."),
+      act("Не прятать", () => please("hide_address", { base: base.id, user: person.id, hidden: false }))];
+  }
   if (person.unreachable) return [icon("clock"), h("span.grow", "Собеседник в сети, но напрямую соединиться не выходит: мешает одна из сетей. Сообщения подождут здесь и уйдут, как только получится. Обычно помогает версия 0.6.0 у обоих, а если нет — медиасервер.")];
   return null;
+}
+
+/** Соседи по серверу незнакомы: показывать ли им свой адрес, решает сам человек. */
+function exposure(base, server) {
+  const known = new Set(base.chats.filter((chat) => !chat.asks).map((chat) => chat.id));
+  const strangers = server.members.some((member) => member.id !== base.me.id && !known.has(member.id));
+  if (!strangers || server.shown || (server.shown === false && base.detour)) return null;
+  const act = (label, on, extra = "") => h("button.button", { type: "button", class: extra, onclick: () => please("show_address", { base: base.id, server: server.id, on }) }, label);
+  if (server.shown === false) return [icon("shield"), h("span.grow", "Вы прячете свой IP-адрес, а медиасервера в этой базе нет. С незнакомыми участниками соединиться нельзя."), act("Показывать адрес", true)];
+  return [icon("shield"), h("span.grow", base.detour
+    ? "Показать участникам ваш IP-адрес? С ним соединение быстрее, а без него разговор пойдёт через медиасервер."
+    : "Сообщения и звонки идут напрямую, поэтому участники увидят ваш IP-адрес. Если спрятать его, с незнакомыми участниками соединиться не получится."),
+    act("Спрятать", false), act("Показывать", true, "main")];
 }
 
 async function channelCard(server, channel) {
@@ -1040,6 +1057,11 @@ document.addEventListener("contextmenu", (event) => {
 const start = await ask("start");
 adopt(start.state);
 Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
+if (app.platform === "android") {
+  const bars = () => ask("bars", { light: isLight() }).catch(() => {});
+  document.addEventListener("dressed", bars);
+  bars();
+}
 await ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); }, () => {});
 render();
 requested(start.chat);

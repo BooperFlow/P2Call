@@ -126,3 +126,36 @@ async fn call_goes_past_the_node() {
     anna.close();
     boris.close();
 }
+
+/// Спрятали адрес от друга — напрямую с ним больше не соединяемся, пока не передумаем.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hidden_address_is_never_given_away() {
+    let relay = Relay::start().await;
+    let mut anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+    anna.say(&boris_id, "напрямую").await;
+    boris.hears(&anna_id, "напрямую").await;
+
+    let read = |app: &App, from: &str, text: &str| {
+        let messages = app.core.history(OPEN, &format!("dm:{from}"), None).unwrap().messages;
+        messages.iter().any(|m| matches!(&m.body, Body::Text { text: known } if known == text))
+    };
+    anna.core.hide_address(OPEN, &boris_id, true).unwrap();
+    assert!(anna.view().chats[0].hidden && !anna.view().detour);
+    anna.say(&boris_id, "меня не видно").await;
+    boris.say(&anna_id, "и сам не достучусь").await;
+    sleep(Duration::from_secs(6)).await;
+    assert!(!read(&boris, &anna_id, "меня не видно"));
+    assert!(!read(&anna, &boris_id, "и сам не достучусь"));
+
+    // Через посредника — пожалуйста: он и нужен для таких случаев.
+    if let Some(server) = server(false) {
+        anna.core.set_media(OPEN, Some(server)).await.unwrap();
+        assert!(anna.view().detour);
+    } else {
+        anna.core.hide_address(OPEN, &boris_id, false).unwrap();
+    }
+    boris.hears(&anna_id, "меня не видно").await;
+    anna.hears(&boris_id, "и сам не достучусь").await;
+}

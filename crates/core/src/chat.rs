@@ -742,7 +742,11 @@ impl Core {
             }
         };
         if letter.channel.is_none() && !person.contact {
-            self.change_account(online, |account| account.set_contact(&letter.from, true))?;
+            // Знакомым показывают свой адрес, поэтому решает человек, а не чужое письмо.
+            self.change_account(online, |account| match account.shows_address(&letter.from) {
+                true => account.set_contact(&letter.from, true),
+                false => account.people.entry(letter.from.clone()).or_default().asks = true,
+            })?;
             online.contacts.notify_one();
         }
         let alert = self.alert(online, &chat, &letter.from, &message.body);

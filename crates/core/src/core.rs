@@ -642,6 +642,7 @@ impl Core {
                         blocked: person.blocked,
                         asks: person.asks && !person.contact,
                         unreachable: lost(id),
+                        hidden: person.hidden,
                         trust: person.trust,
                         unread: chat.unread,
                         last: chat.last,
@@ -660,7 +661,9 @@ impl Core {
             (me, trust, chats, servers.collect())
         });
         let connected = *online.connected.lock();
-        BaseView { signed: true, online: connected, me, trust, chats, servers, media, ..view }
+        let detour = online.has_relay();
+        let (signed, online) = (true, connected);
+        BaseView { signed, online, me, trust, chats, servers, media, detour, ..view }
     }
 
     pub fn settings(&self) -> Settings {

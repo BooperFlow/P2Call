@@ -65,6 +65,9 @@ impl Core {
                 }
             }
             account.servers = servers;
+            let known: BTreeSet<&String> =
+                account.servers.iter().map(|server| &server.id).collect();
+            account.shown_to.retain(|id, _| known.contains(id));
         });
         if let Err(error) = saved {
             tracing::warn!("серверы: {error:#}");
@@ -189,6 +192,7 @@ impl Core {
             channels: channels.collect(),
             members: members.collect(),
             here: present,
+            shown: account.shown_to.get(&server.id).copied(),
         }
     }
 

@@ -64,7 +64,11 @@ export function dress(design) {
   root.classList.toggle("dense", Boolean(now.dense));
   root.classList.toggle("bubbles", Boolean(now.bubbles));
   root.style.fontSize = `${(16 * Math.min(SIZES[1], Math.max(SIZES[0], now.size || 100))) / 100}px`;
+  document.dispatchEvent(new Event("dressed"));
 }
+
+/** Светлая ли сейчас тема. */
+export const isLight = () => document.documentElement.dataset.theme === "light";
 
 system.addEventListener("change", () => dress());
 dress();

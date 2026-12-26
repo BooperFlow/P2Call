@@ -128,6 +128,13 @@ class MainActivity : TauriActivity() {
         if (keepScreenOn) window.addFlags(flag) else window.clearFlags(flag)
     }
 
+    /** Тема приложения может спорить с темой телефона: значки системы должны быть видны на ней. */
+    fun barsOn(light: Boolean) {
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        bars.isAppearanceLightStatusBars = light
+        bars.isAppearanceLightNavigationBars = light
+    }
+
     /** Стрим на весь экран: без системных полос, а широкий — набок, как бы ни держали телефон. */
     fun fullScreen(on: Boolean, wide: Boolean) {
         val bars = WindowCompat.getInsetsController(window, window.decorView)

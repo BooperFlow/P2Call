@@ -99,10 +99,15 @@ pub(crate) struct Media {
 }
 
 impl Online {
-    /// Как искать дорогу.
-    pub(crate) fn plan(&self, stun: Vec<SocketAddr>) -> Plan {
+    /// Есть ли посредник: свой медиасервер или тот, что назначил владелец базы.
+    pub(crate) fn has_relay(&self) -> bool {
+        self.plan(Vec::new(), true).relay.is_some()
+    }
+
+    /// Как искать дорогу; `open` — можно ли собеседнику видеть наш адрес.
+    fn plan(&self, stun: Vec<SocketAddr>, open: bool) -> Plan {
         let media = self.media.lock();
-        let only_relay = media.server.as_ref().is_some_and(|server| server.always);
+        let only_relay = !open || media.server.as_ref().is_some_and(|server| server.always);
         // Свой сервер важнее того, что назначил владелец базы.
         let relay = match &media.server {
             Some(_) => media.relay.clone(),
@@ -112,8 +117,8 @@ impl Online {
     }
 
     /// Посредники для движка звонков и можно ли ему искать прямой путь.
-    pub(crate) fn detours(&self, device: &str) -> (Vec<IceServer>, bool) {
-        let plan = self.plan(Vec::new());
+    fn detours(&self, device: &str, open: bool) -> (Vec<IceServer>, bool) {
+        let plan = self.plan(Vec::new(), open);
         let mut servers = Vec::new();
         if let Some(relay) = plan.relay {
             let login = (relay.user, relay.password);
@@ -251,6 +256,66 @@ impl Core {
             next = next.min(self.hand_over(online, &own, place, key, Lane::Media, &[])?);
         }
         Ok(next)
+    }
+
+    // ---------------------------------------------------------------- кому виден наш адрес
+
+    /// Прямое соединение раскрывает сетевой адрес: можно ли раскрыть его этому человеку.
+    pub(crate) fn shows_address(&self, online: &Online, user: &str) -> bool {
+        user == online.user || self.account(online, |account| account.shows_address(user))
+    }
+
+    /// Можно ли вообще соединиться с ним, не раскрывая адреса без разрешения.
+    pub(crate) fn can_meet(&self, online: &Online, user: &str) -> bool {
+        online.has_relay() || self.shows_address(online, user)
+    }
+
+    /// Как искать дорогу к этому человеку. Все соединения начинаются отсюда.
+    pub(crate) fn plan_for(&self, online: &Online, user: &str) -> Plan {
+        online.plan(self.voice.stun(online), self.shows_address(online, user))
+    }
+
+    /// То же для движка звонков: посредники и можно ли ему искать прямой путь.
+    pub(crate) fn detours_for(&self, online: &Online, device: &str) -> (Vec<IceServer>, bool) {
+        // Хозяина устройства ищем у себя. Не нашли или их вдруг двое — прячемся на всякий случай.
+        let owners: Vec<String> = self.account(online, |account| {
+            let people = account.people.iter();
+            let owners = people.filter(|(_, person)| person.devices.contains_key(device));
+            owners.map(|(user, _)| user.clone()).collect()
+        });
+        let open = !owners.is_empty() && owners.iter().all(|user| self.shows_address(online, user));
+        online.detours(device, open)
+    }
+
+    /// Показывать ли свой адрес участникам сервера, с которыми мы не знакомы.
+    pub fn show_address(&self, base: &str, server: &str, on: bool) -> Result<()> {
+        let online = self.online(base)?;
+        let members = self.change_account(&online, |account| {
+            account.shown_to.insert(server.to_owned(), on);
+            let known = account.servers.iter().find(|known| known.id == server);
+            let members = known.into_iter().flat_map(|server| &server.members);
+            members.map(|member| member.id.clone()).collect::<Vec<_>>()
+        })?;
+        self.meet_again(&online, &members);
+        Ok(())
+    }
+
+    /// Прятать ли свой адрес от одного человека, даже знакомого.
+    pub fn hide_address(&self, base: &str, user: &str, hidden: bool) -> Result<()> {
+        let online = self.online(base)?;
+        self.change_account(&online, |account| {
+            account.people.entry(user.to_owned()).or_default().hidden = hidden;
+        })?;
+        self.meet_again(&online, &[user.to_owned()]);
+        Ok(())
+    }
+
+    /// Правило сменилось: прежние соединения ему уже не подходят.
+    fn meet_again(&self, online: &Online, users: &[String]) {
+        users.iter().for_each(|user| online.mail.lock().hang_up(Some(user)));
+        online.mailbox.notify_one();
+        online.lorry.notify_one();
+        online.roads.notify_one();
     }
 
     /// Подключает свой медиасервер, сначала проверив, что он пускает; `None` — отключает.

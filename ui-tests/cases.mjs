@@ -892,6 +892,37 @@ export default {
     }
   },
 
+  "защита: кому виден адрес": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      const base = (more) => page.run(`void mock.changeBase(${more})`);
+      const servers = (more) => `servers: mock.state.bases[0].servers.map((one) => ({ ...one, ...${JSON.stringify(more)} }))`;
+      const banner = "document.querySelector('.caution')";
+      await page.click(".item", "общий");
+      await base(`{ ${servers({ shown: null })} }`);
+      await page.until(`${banner}.hidden`, "все участники знакомы: спрашивать не о чем");
+      await base("{ chats: mock.state.bases[0].chats.filter((one) => one.id !== 'vera') }");
+      await page.until(`${banner}.textContent.includes('участники увидят ваш IP-адрес')`, "вопрос о сервере");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "address-phone" : "address");
+      await page.click(".caution button", "Спрятать");
+      assert.deepEqual((await page.called("show_address")).at(-1), { base: await page.run("mock.base"), server: "s1", on: false });
+      await base(`{ ${servers({ shown: false })} }`);
+      await page.until(`${banner}.textContent.includes('медиасервера в этой базе нет')`, "спрятан, а посредника нет");
+      await base("{ detour: true }");
+      await page.until(`${banner}.hidden`, "посредник есть — всё в порядке");
+      await base(`{ detour: false, ${servers({ shown: true })}, chats: mock.state.bases[0].chats.map((one) => ({ ...one, hidden: one.id === "anna" })) }`);
+      if (size) await page.click("[aria-label='К списку']");
+      await page.click(".item", "Анна");
+      await page.until(`${banner}.textContent.includes('Вы прячете свой IP-адрес от этого человека')`);
+      await page.click("[aria-label='О человеке']");
+      await page.until("document.querySelector('dialog input[type=checkbox]')?.checked");
+      await page.shot(size ? "person-address-phone" : "person-address");
+      await page.run("void document.querySelector('dialog input[type=checkbox]').click()");
+      assert.equal((await page.called("hide_address")).at(-1).hidden, false);
+    }
+  },
+
   "звук: эквалайзер и каналы звуковой карты": async (page, assert) => {
     for (const size of [undefined, phone]) {
       await page.open("", size);

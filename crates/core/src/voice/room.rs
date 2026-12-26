@@ -820,7 +820,8 @@ impl Room {
         let voice = self.voice.upgrade().context("приложение закрывается")?;
         let link = self.links.get(&id).context("соединение уже закрыто")?;
         let home = self.home()?;
-        let (mut servers, direct) = home.detours(&link.device);
+        let core = self.core()?;
+        let (mut servers, direct) = core.detours_for(&home, &link.device);
         if direct {
             let own = home.ice.read();
             let open = if own.is_empty() { &voice.servers.read() } else { &*own };
@@ -965,6 +966,10 @@ impl Room {
         if !core.may_ring(&online, &user) {
             tracing::info!("звонок от незнакомого человека пропущен");
             return Ok(());
+        }
+        if !core.can_meet(&online, &user) {
+            // Ответив, мы раскрыли бы свой адрес: пусть человек сначала это разрешит.
+            return core.ask_permission(&online, &user);
         }
         // Позвонили друг другу одновременно: остаётся вызов устройства с меньшим номером.
         if self.at_home(&online)

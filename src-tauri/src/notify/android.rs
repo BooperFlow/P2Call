@@ -60,6 +60,14 @@ pub async fn ring_screen(ask: bool) -> Result<bool> {
     .await
 }
 
+/// Светлая ли у приложения тема: от этого зависит цвет системных значков поверх него.
+pub async fn bars_on(light: bool) -> Result<()> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "barsOn", "(Z)V", &[light.into()])?.v()
+    })
+    .await
+}
+
 /// Прячет системные полосы; `wide` — ещё и поворачивает экран набок.
 pub async fn full_screen(on: bool, wide: bool) -> Result<()> {
     JAVA.call(move |env, class| {

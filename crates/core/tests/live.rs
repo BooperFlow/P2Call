@@ -421,7 +421,7 @@ async fn private_call_with_a_stream() {
 #[tokio::test(flavor = "multi_thread")]
 async fn server_with_text_and_voice_channels() {
     need_server!();
-    let (mut a, mut b, c) = tokio::join!(App::new("ann"), App::new("ben"), App::new("cat"));
+    let (mut a, mut b, mut c) = tokio::join!(App::new("ann"), App::new("ben"), App::new("cat"));
     let server = a.core.create_server(&a.base, "Дом").await.unwrap();
     let state = a.until("сервер", |state| !state.servers.is_empty()).await;
     let invite = state.servers[0].invite.clone();
@@ -431,6 +431,18 @@ async fn server_with_text_and_voice_channels() {
     let three = |state: &View| state.servers.first().is_some_and(|s| s.here.len() == 3);
     let (state, ..) =
         tokio::join!(a.until("все на связи", three), b.until("все", three), c.until("все", three));
+    // Свой сетевой адрес незнакомым соседям никто не показывает, пока сам не разрешит.
+    assert_eq!(state.servers[0].shown, None);
+    let first = state.servers[0].channels.iter().find(|c| c.channel.kind == ChannelKind::Text);
+    let quiet = format!("ch:{}", first.unwrap().channel.id);
+    a.core.send(&a.base, &quiet, "меня не видно").await.unwrap();
+    sleep(Duration::from_secs(4)).await;
+    assert!(b.core.history(&b.base, &quiet, None).unwrap().messages.is_empty());
+    for app in [&a, &b, &c] {
+        app.core.show_address(&app.base, &server, true).unwrap();
+    }
+    b.message(&quiet, is("меня не видно")).await;
+    c.message(&quiet, is("меня не видно")).await;
 
     let find = |kind| {
         let mut channels = state.servers[0].channels.iter().map(|view| &view.channel);

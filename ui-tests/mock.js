@@ -4,7 +4,7 @@
   const person = (id, name, more) => ({ id, username: id, name, ...more });
   const me = person("me", "Саша");
   const [anna, boris, vera] = [person("anna", "Анна"), person("boris", "Борис"), person("vera", "Вера с очень длинным именем, которое никуда не влезает")];
-  const chat = (who, more = {}) => ({ ...who, blocked: false, asks: false, unreachable: false, trust: "unchecked", unread: 0, last: now, ...more });
+  const chat = (who, more = {}) => ({ ...who, blocked: false, asks: false, unreachable: false, hidden: false, trust: "unchecked", unread: 0, last: now, ...more });
   const query = new URLSearchParams(location.search);
 
   const state = {
@@ -13,7 +13,7 @@
     guard: "system",
     bases: [{ id: "example.supabase.co", title: null, signed: true, online: true, me, trust: "unchecked", chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
     servers: [{
-      id: "s1", name: "Друзья", mine: true, owner: "me", invite: "abcd-efgh-jkmn", here: ["anna"], members: [me, anna, boris, vera],
+      id: "s1", name: "Друзья", mine: true, owner: "me", invite: "abcd-efgh-jkmn", shown: true, here: ["anna"], members: [me, anna, boris, vera],
       channels: [
         { id: "general", name: "общий", kind: "text", unread: 0, people: [] },
         { id: "room", name: "Гостиная", kind: "voice", unread: 1, people: [{ device: "da", user: "anna", live: true }] },
@@ -30,7 +30,7 @@
   const other = {
     id: "second.supabase.co", title: "Работа", signed: !query.get("bases")?.includes("out"), online: true, me: person("work", "Александра"),
     chats: [chat(person("anna", "Анна Петровна"), { unread: 1 })],
-    servers: [{ id: "s1", name: "Отдел", mine: false, owner: "anna", invite: "work", here: [], members: [person("work", "Александра"), person("anna", "Анна Петровна")], channels: [{ id: "room", name: "Планёрка", kind: "voice", unread: 0, people: [] }] }],
+    servers: [{ id: "s1", name: "Отдел", mine: false, owner: "anna", invite: "work", shown: true, here: [], members: [person("work", "Александра"), person("anna", "Анна Петровна")], channels: [{ id: "room", name: "Планёрка", kind: "voice", unread: 0, people: [] }] }],
   };
   if (query.has("bases")) state.bases.push(other);
   const friend = person("f1", "Глеб", { username: "" });

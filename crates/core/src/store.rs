@@ -81,8 +81,14 @@ impl Saved {
         self.bases.iter_mut().find(|base| base.id == id)
     }
 
-    /// Переносит единственную базу из хранилища прежних версий.
+    /// Переносит то, что прежние версии хранили иначе.
     fn upgrade(&mut self) {
+        for account in self.accounts.values_mut().filter(|account| account.before_privacy) {
+            // Прежним серверам всё остаётся как было, а о новых уже спросим.
+            let known = account.servers.iter().map(|server| (server.id.clone(), true));
+            account.shown_to = known.collect();
+            account.before_privacy = false;
+        }
         let (code, session) = (self.server.take(), self.session.take());
         let Some(code) = code.filter(|_| self.bases.is_empty()) else { return };
         if let Ok(connection) = Connection::parse(&code) {
@@ -118,6 +124,15 @@ pub struct Account {
     pub(crate) worn: Worn,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) shown: BTreeMap<String, i64>,
+    /// Серверы, про которые человек решил, видеть ли их участникам наш сетевой адрес.
+    pub(crate) shown_to: BTreeMap<String, bool>,
+    /// Хранилище из версии до 0.7: там адрес видели участники всех серверов.
+    #[serde(default = "yes")]
+    before_privacy: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Файл из переписки: где он лежит или у кого его просить.
@@ -169,6 +184,9 @@ pub struct Person {
     pub nodes: Vec<String>,
     #[serde(skip_serializing_if = "Worn::is_plain")]
     pub(crate) worn: Worn,
+    /// Не показывать этому человеку свой сетевой адрес.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +336,17 @@ impl Default for Settings {
 
 impl Account {
     /// Добавляет человека в знакомые или убирает; об этом узнают и другие свои устройства.
+    /// Можно ли раскрыть человеку свой сетевой адрес. Знакомым — да, если не решили иначе, а
+    /// соседям по серверу — только когда это разрешили для всего сервера.
+    pub fn shows_address(&self, user: &str) -> bool {
+        let Some(person) = self.people.get(user).filter(|one| !one.blocked && !one.hidden) else {
+            return false;
+        };
+        let shown = |server: &&Server| self.shown_to.get(&server.id) == Some(&true);
+        let mut members = self.servers.iter().filter(shown).flat_map(|server| &server.members);
+        person.contact || members.any(|member| member.id == user)
+    }
+
     pub fn set_contact(&mut self, user: &str, on: bool) {
         let person = self.people.entry(user.to_owned()).or_default();
         if person.contact != on {
@@ -485,6 +514,35 @@ mod tests {
     }
 
     #[test]
+    fn address_is_shown_only_to_those_who_were_allowed() {
+        let member = |id: &str| Profile { id: id.to_owned(), ..Profile::default() };
+        let server = |id: &str, members| Server {
+            id: id.to_owned(),
+            members,
+            ..serde_json::from_value(serde_json::json!({
+                "id": "", "name": "", "owner": "", "invite": "", "channels": [], "members": [],
+            }))
+            .unwrap()
+        };
+        let servers = vec![server("s1", vec![member("a")]), server("s2", vec![member("b")])];
+        let mut account = Account { servers, ..Account::default() };
+        for user in ["a", "b", "friend"] {
+            account.people.entry(user.to_owned()).or_default();
+        }
+        account.set_contact("friend", true);
+        let shown = |account: &Account| {
+            ["a", "b", "friend", "stranger"].map(|user| account.shows_address(user))
+        };
+        assert_eq!(shown(&account), [false, false, true, false]);
+        account.shown_to.insert("s1".to_owned(), true);
+        account.shown_to.insert("s2".to_owned(), false);
+        assert_eq!(shown(&account), [true, false, true, false]);
+        account.people.get_mut("friend").unwrap().hidden = true;
+        account.people.get_mut("a").unwrap().blocked = true;
+        assert_eq!(shown(&account), [false; 4]);
+    }
+
+    #[test]
     fn vault_keeps_the_identity_and_hides_everything() {
         let dir = files::tests::folder();
         let store = Store::open(&dir, Guard::File).unwrap();
@@ -524,7 +582,10 @@ mod tests {
         let account = serde_json::json!({
             "me": { "id": "u1", "username": "anna", "name": "Анна" },
             "private_key": *identity.private_text(), "public_key": identity.public.to_text(),
-            "device": "d0", "people": { "u2": person }, "servers": [],
+            "device": "d0", "people": { "u2": person }, "servers": [{
+                "id": "s1", "name": "Дом", "owner": "u1", "invite": "i", "channels": [],
+                "members": [],
+            }],
             "chats": { "dm:u2": { "file": "f", "unread": 3, "last": 7 } },
             "contacts_pending": {}, "contacts_synced": true, "outbox": [letter],
         });
@@ -549,6 +610,7 @@ mod tests {
                 assert!(account.identity().unwrap().public == identity.public);
                 let person = &account.people["u2"];
                 assert!(person.contact && person.trust == Trust::Verified);
+                assert!(account.shown_to["s1"], "прежним серверам всё остаётся как было");
                 assert_eq!((person.devices.len(), account.outbox.len()), (1, 1));
                 assert_eq!((account.chats["dm:u2"].unread, account.chats["dm:u2"].last), (3, 7));
             });

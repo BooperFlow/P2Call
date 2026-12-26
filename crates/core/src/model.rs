@@ -229,6 +229,8 @@ pub struct BaseView {
     pub open: Option<OpenView>,
     /// Свой медиасервер.
     pub media: Option<MediaView>,
+    /// Есть ли посредник, через которого можно соединиться, не показывая своего адреса.
+    pub detour: bool,
 }
 
 /// Что показать тому, кто без аккаунта, сверх обычного.
@@ -308,6 +310,8 @@ pub struct ChatView {
     pub asks: bool,
     /// Человек на связи, но напрямую до него не достучаться.
     pub unreachable: bool,
+    /// Прячем ли от него свой сетевой адрес.
+    pub hidden: bool,
     pub trust: Trust,
     pub unread: u32,
     pub last: i64,
@@ -326,6 +330,8 @@ pub struct ServerView {
     pub members: Vec<Profile>,
     /// Кто сейчас на связи.
     pub here: Vec<String>,
+    /// Видят ли участники, с которыми мы не знакомы, наш сетевой адрес; пусто — ещё не решено.
+    pub shown: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]

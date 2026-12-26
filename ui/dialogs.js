@@ -117,6 +117,8 @@ export async function personCard(person, device) {
   const dialog = open(person.name, [
     h("div.row", face(person, "large"), h("div.grow", h("div.soft.cut", handle(person)), person.look?.about && h("div.about", person.look.about)), badge(base)),
     got && [volume("Громкость голоса", person, false, got.value), volume("Громкость стрима", person, true, got.value)],
+    chat && !chat.asks && h("label.row", h("input", { type: "checkbox", checked: Boolean(chat.hidden), onchange: (event) => please("hide_address", { base, user: person.id, hidden: event.target.checked }) }),
+      h("span.grow", "Прятать мой IP-адрес от этого человека", h("div.soft.small", baseOf(base).detour ? "Соединяться будем только через медиасервер." : "Нужен свой медиасервер: без него соединиться не получится."))),
     h("div.actions",
       app.chat !== dm(person) && button("Написать", talk),
       button("Проверить шифрование", act(() => safety(person))),
@@ -201,6 +203,8 @@ export function serverCard(server) {
       h("div.choices", server.members.map((person) => h("div.row",
         h("button.item.grow", { type: "button", onclick: () => { dialog.close(); personCard(person); } }, face(person, `small ${server.here.includes(person.id) ? "here" : ""}`), h("span.grow.cut", person.name), person.id === server.owner && h("span.soft.small", "владелец")),
         server.mine && person.id !== server.owner && tool("close", `Исключить ${person.name}`, () => kick(person)))))),
+    h("section", h("label.row", h("input", { type: "checkbox", checked: server.shown === true, onchange: (event) => please("show_address", { base, server: id, on: event.target.checked }) }),
+      h("span.grow", "Показывать участникам мой IP-адрес", h("div.soft.small", "Нужно для прямого соединения. Тем, с кем у вас есть личная переписка, он виден и так.")))),
     h("section", h("div.actions", server.mine
       ? [button("Переименовать", rename), button("Удалить сервер", act(`Удалить «${server.name}»?`, "Сервер и его каналы исчезнут у всех участников.", "Удалить сервер", "delete_server"), "danger")]
       : button("Выйти с сервера", act(`Выйти с «${server.name}»?`, "Вернуться можно будет по приглашению.", "Выйти", "leave_server"), "danger"))),

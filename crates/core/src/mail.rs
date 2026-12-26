@@ -602,7 +602,7 @@ impl Core {
     ) -> Result<()> {
         let own = online.device().context("Нет связи с сервером")?;
         let kind = lane.kind(online, user);
-        let doors = Doors::open(&online.plan(self.voice.stun(online))).await?;
+        let doors = Doors::open(&self.plan_for(online, user)).await?;
         let name = Uuid::new_v4().to_string();
         let note = Invitation { at: now(), way: doors.way() };
         let binding = Binding { id: &name, place: kind, from_device: &own, to_device: device };
@@ -673,6 +673,9 @@ impl Core {
         } else if !self.may_ring(online, &user) {
             return self.ask_permission(online, &user);
         }
+        if !self.can_meet(online, &user) {
+            return Ok(());
+        }
         let turn = {
             let mut mail = online.mail.lock();
             if !mail.first_time(name) {
@@ -692,7 +695,7 @@ impl Core {
             turn
         };
         let way = note.way;
-        let doors = Doors::open(&online.plan(self.voice.stun(online))).await?;
+        let doors = Doors::open(&self.plan_for(online, &user)).await?;
         let (secret, answer) = received.accept()?;
         let mut tunnel = Tunnel::new(&secret, false);
         // Версии до 0.6 ждут просто список адресов.
@@ -885,7 +888,7 @@ impl Core {
     }
 
     /// Незнакомый человек хочет написать: показываем его и ждём, что решит хозяин.
-    fn ask_permission(&self, online: &Online, user: &str) -> Result<()> {
+    pub(crate) fn ask_permission(&self, online: &Online, user: &str) -> Result<()> {
         let person = self.person(online, user).unwrap_or_default();
         if person.blocked || person.asks || person.trust == Trust::Changed {
             return Ok(());
