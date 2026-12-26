@@ -165,6 +165,8 @@ impl App {
         let read = all.into_iter().filter(|(_, unread)| *unread == 0).map(|(chat, _)| chat);
         spawn("уведомления", notify::keep(read.collect()));
         #[cfg(not(target_os = "android"))]
+        crate::reserve::hold(state.call.is_some());
+        #[cfg(not(target_os = "android"))]
         if let Ok(handle) = self.handle() {
             crate::tray::set_unread(&handle, _unread);
             let people = state.call.iter().flat_map(|call| &call.people);

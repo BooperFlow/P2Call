@@ -11,6 +11,8 @@ mod java;
 #[cfg(target_os = "android")]
 mod logcat;
 mod notify;
+#[cfg(not(target_os = "android"))]
+mod reserve;
 mod share;
 #[cfg(not(target_os = "android"))]
 mod tray;

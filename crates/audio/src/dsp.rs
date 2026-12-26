@@ -4,7 +4,7 @@
 //! автогромкость → эквалайзер → гейт → компрессор → лимитер. Автогромкость и гейт стоят после
 //! шумодава: иначе первая поднимала бы и шум, а порог второго сравнивался бы с ним же.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nnnoiseless::DenoiseState;
 use p2c_shared::{BANDS, MAX_BAND, MicLevel, NoiseSuppression, VoiceProcessing};
@@ -164,7 +164,9 @@ struct VoiceFilter {
     deep: Option<DeepFilter>,
     /// Средняя длительность обработки кадра, мс.
     cost: f32,
-    too_slow: bool,
+    /// Процессор был занят другим: до этого времени работает лёгкий.
+    rest_until: Option<Instant>,
+    rest: Duration,
     paused: bool,
 }
 
@@ -175,8 +177,19 @@ impl VoiceFilter {
     /// В проверках соседние тесты занимают весь процессор.
     const LIMIT_MS: f32 = if cfg!(test) { 1000.0 } else { 7.0 };
 
+    /// Через сколько попробовать снова. С каждым разом ждём вдвое дольше.
+    const REST: Duration = Duration::from_secs(20);
+    const MOST_REST: Duration = Duration::from_secs(600);
+
     fn new() -> Self {
-        Self { light: DenoiseState::new(), deep: None, cost: 0.0, too_slow: false, paused: false }
+        Self {
+            light: DenoiseState::new(),
+            deep: None,
+            cost: 0.0,
+            rest_until: None,
+            rest: Self::REST,
+            paused: false,
+        }
     }
 
     fn process(&mut self, mode: NoiseSuppression, frame: &mut [f32; FRAME]) {
@@ -207,8 +220,13 @@ impl VoiceFilter {
     }
 
     fn deep(&mut self, frame: &mut [f32; FRAME]) -> bool {
-        if self.too_slow {
-            return false;
+        if let Some(until) = self.rest_until {
+            if Instant::now() < until {
+                return false;
+            }
+            self.rest_until = None;
+            // Если занят до сих пор, поймём это быстрее, чем в первый раз.
+            self.cost = Self::LIMIT_MS / 2.0;
         }
         if self.deep.is_none() {
             self.deep = DeepFilter::new();
@@ -217,17 +235,22 @@ impl VoiceFilter {
         let started = Instant::now();
         if let Err(error) = deep.process(frame) {
             tracing::warn!("шумодав остановлен: {error:#}");
-            self.too_slow = true;
+            self.give_way();
             return true;
         }
         // Среднее примерно за две секунды: одиночные заминки не в счёт.
         self.cost += (started.elapsed().as_secs_f32() * 1000.0 - self.cost) * 0.005;
         if self.cost > Self::LIMIT_MS {
             tracing::warn!("шумодав не успевает: {:.1} мс из 10, включаем лёгкий", self.cost);
-            self.too_slow = true;
-            self.deep = None;
+            self.give_way();
         }
         true
+    }
+
+    fn give_way(&mut self) {
+        self.deep = None;
+        self.rest_until = Some(Instant::now() + self.rest);
+        self.rest = (self.rest * 2).min(Self::MOST_REST);
     }
 
     fn light(&mut self, frame: &mut [f32; FRAME]) {
@@ -472,6 +495,20 @@ mod tests {
             assert!(started.elapsed().as_secs() < 60, "сеть не запустилась");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn the_network_comes_back_after_an_overload() {
+        wait_for_the_network();
+        let mut filter = VoiceFilter::new();
+        let mut frame = [0.0; FRAME];
+        assert!(filter.deep(&mut frame));
+        filter.give_way();
+        assert!(!filter.deep(&mut frame), "во время перегрузки работает лёгкий");
+        filter.rest_until = Some(Instant::now());
+        assert!(filter.deep(&mut frame), "сеть вернулась");
+        filter.give_way();
+        assert_eq!(filter.rest, VoiceFilter::REST * 4);
     }
 
     #[test]

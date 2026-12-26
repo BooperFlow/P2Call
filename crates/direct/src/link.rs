@@ -30,6 +30,8 @@ const KEEP: Duration = Duration::from_secs(12);
 const SILENT: Duration = Duration::from_secs(20);
 /// Сколько ждать ответа, если есть повод думать, что у кого-то из двоих сменился адрес.
 const DOUBT: Duration = Duration::from_secs(4);
+/// Пакет, пришедший сразу после вопроса, мог выйти ещё до обрыва: успокаивает только более поздний.
+const STALE: Duration = Duration::from_millis(500);
 /// Если сообщение в пути, а от собеседника столько ничего не слышно, дороги больше нет.
 const DEAF: Duration = Duration::from_secs(8);
 /// Звонок ещё идёт, если его пакеты были так недавно.
@@ -465,7 +467,7 @@ impl Work {
         if self.settled.is_some_and(|when| now - when < SETTLING) {
             self.say(&[PING]).await?;
         }
-        self.doubt.take_if(|asked| self.heard > *asked);
+        self.doubt.take_if(|asked| self.heard > *asked + STALE);
         if now - self.heard > SILENT || self.doubt.is_some_and(|asked| now - asked > DOUBT) {
             bail!("собеседник пропал");
         }

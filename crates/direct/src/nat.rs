@@ -212,6 +212,26 @@ async fn homes_meet_at_once() {
     talk(&mut one, &mut two).await;
 }
 
+/// Адрес сменился, а следом дошёл пакет, отправленный ещё до этого: он не значит, что связь есть.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_packet_does_not_calm_the_doubt() {
+    let internet = Internet::default();
+    let one = doors(&internet, Router::Home).await;
+    let two = doors(&internet, Router::Home).await;
+    let (mut one, mut two) = meet(one, two);
+    assert_eq!(tokio::join!(found(&mut one), found(&mut two)), (true, true));
+    talk(&mut one, &mut two).await;
+    let started = Instant::now();
+    one.link.check();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    two.link.carrier().carry(vec![1]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    move_everyone(&internet);
+    while !matches!(one.events.recv().await.unwrap(), Event::Down { reached: true }) {}
+    let noticed = started.elapsed();
+    assert!(noticed < Duration::from_secs(6), "{noticed:?}");
+}
+
 /// Динамические адреса сменились сразу у обоих посреди разговора: каждый замечает это сам, и по
 /// новым адресам они встречаются снова.
 #[tokio::test(flavor = "multi_thread")]

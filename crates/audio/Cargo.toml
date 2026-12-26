@@ -21,7 +21,8 @@ cpal = { version = "0.18.2", features = ["pulseaudio"] }
 pulseaudio = "0.3.2"
 
 [target.'cfg(not(any(target_os = "linux", target_os = "android")))'.dependencies]
-cpal = "0.18.2"
+# Без этого звук на Windows шёл бы с обычным приоритетом и под нагрузкой хрипел.
+cpal = { version = "0.18.2", features = ["realtime"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
