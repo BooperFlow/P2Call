@@ -89,7 +89,7 @@ const languages = readdirSync("ui/words").map((name) => name.replace(".js", ""))
 for (const language of languages) compare(language, "страница", needed, (await import(`../ui/words/${language}.js`)).default);
 
 // Программа: каждая фраза таблицы должна ещё встречаться в коде.
-const roots = [...readdirSync("crates").map((name) => `crates/${name}/src`), "src-tauri/src", "src-tauri/gen/android/app/src/main/java/app/p2call"];
+const roots = [...readdirSync("crates").filter((name) => !name.endsWith(".rs")).map((name) => `crates/${name}/src`), "src-tauri/src", "src-tauri/gen/android/app/src/main/java/app/p2call"];
 const code = roots.flatMap((root) => readdirSync(root, { recursive: true }).map((name) => `${root}/${name}`))
   .filter((name) => /\.(rs|kt)$/.test(name))
   .map((name) => readFileSync(name, "utf8").replace(/\\\n\s*/g, "").replace(/\\"/g, '"').replace(/\{[^{}"\n]*\}|\$\w+/g, "{}")).join("\n");
