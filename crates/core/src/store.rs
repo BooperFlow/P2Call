@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
-use p2c_crypto::{Identity, PublicKey, Sealer};
+use p2c_crypto::{Identity, PublicKey, Sealer, digest, encode};
 use p2c_net::{Connection, Session};
 use p2c_shared::{AudioSettings, StreamQuality};
 use parking_lot::Mutex;
@@ -135,6 +135,9 @@ pub struct Account {
     pub(crate) worn: Worn,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) shown: BTreeMap<String, i64>,
+    /// О каких своих устройствах уже рассказали каждому чужому.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) vouched: BTreeMap<String, String>,
     /// Сменные секреты с каждым чужим устройством.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) seals: BTreeMap<String, Vec<Seal>>,
@@ -532,7 +535,14 @@ impl Default for Settings {
 }
 
 impl Account {
-    /// Добавляет человека в знакомые или убирает; об этом узнают и другие свои устройства.
+    /// Отпечаток списка своих устройств; пусто — устройство одно, и ручаться не за кого.
+    pub(crate) fn voucher(&self, user: &str) -> Option<String> {
+        let me = self.people.get(user).filter(|me| me.devices.len() > 1)?;
+        let mut keys: Vec<&str> = me.devices.values().map(String::as_str).collect();
+        keys.sort_unstable();
+        Some(encode(&digest(keys.concat().as_bytes())[..8]))
+    }
+
     /// Можно ли раскрыть человеку свой сетевой адрес. Знакомым — да, если не решили иначе, а
     /// соседям по серверу — только когда это разрешили для всего сервера.
     pub fn shows_address(&self, user: &str) -> bool {
@@ -544,6 +554,7 @@ impl Account {
         person.contact || members.any(|member| member.id == user)
     }
 
+    /// Добавляет человека в знакомые или убирает; об этом узнают и другие свои устройства.
     pub fn set_contact(&mut self, user: &str, on: bool) {
         let person = self.people.entry(user.to_owned()).or_default();
         if person.contact != on {

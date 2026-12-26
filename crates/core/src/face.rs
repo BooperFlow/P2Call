@@ -210,12 +210,15 @@ impl Core {
         }
     }
 
-    /// Устройства, которым стоит показать новую внешность: знакомых и свои.
+    /// Устройства, которым стоит показать новую внешность или рассказать о новом своём
+    /// устройстве: знакомых и свои.
     pub(crate) fn unseen(&self, online: &Online) -> Vec<(String, String, PublicKey)> {
         let own = online.device();
         self.account(online, |account| {
             let at = account.worn.look.at;
-            if at == 0 {
+            let voucher =
+                if online.open().is_none() { account.voucher(&online.user) } else { None };
+            if at == 0 && voucher.is_none() {
                 return Vec::new();
             }
             let known = |(id, person): &(&String, &Person)| {
@@ -226,7 +229,10 @@ impl Core {
             });
             devices
                 .filter(|(_, device, _)| Some(*device) != own.as_ref())
-                .filter(|(_, device, _)| account.shown.get(*device).is_none_or(|seen| *seen < at))
+                .filter(|(_, device, _)| {
+                    account.shown.get(*device).is_none_or(|seen| *seen < at) && at > 0
+                        || voucher.is_some() && account.vouched.get(*device) != voucher.as_ref()
+                })
                 .filter_map(|(id, device, key)| {
                     Some((id.clone(), device.clone(), PublicKey::parse(key).ok()?))
                 })

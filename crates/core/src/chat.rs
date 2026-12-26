@@ -334,6 +334,8 @@ impl Core {
         })??;
         if own {
             self.vouch(&online);
+            // С кем соединения сейчас нет, тех позовёт почта.
+            online.mail.lock().show_again();
             // Вдруг на этом устройстве идёт разговор, который можно продолжить здесь.
             self.voice.look_elsewhere(online.clone());
         }
@@ -364,7 +366,18 @@ impl Core {
         let me = self.person(online, &online.user).unwrap_or_default();
         if me.devices.len() > 1 {
             let keys: Vec<&String> = me.devices.values().collect();
-            self.say(online, device, &json!({ "t": "own", "keys": keys }));
+            let word = json!({ "t": "own", "keys": keys });
+            let said = online.mail.lock().whisper(device, &word);
+            let news = |account: &Account| {
+                let voucher = account.voucher(&online.user)?;
+                (account.vouched.get(device) != Some(&voucher)).then_some(voucher)
+            };
+            if said && let Some(voucher) = self.account(online, news) {
+                let mark = |a: &mut Account| a.vouched.insert(device.to_owned(), voucher);
+                if let Err(error) = self.change_account(online, mark) {
+                    tracing::warn!("свои устройства: {error:#}");
+                }
+            }
         }
     }
 

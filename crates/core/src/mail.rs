@@ -399,15 +399,17 @@ impl Post {
     }
 
     /// Говорит устройству то, что повторять незачем: не дошло сейчас — скажем при новой встрече.
-    pub fn whisper(&mut self, device: &str, body: &Value) {
+    /// `false` — сказать сейчас некому.
+    pub fn whisper(&mut self, device: &str, body: &Value) -> bool {
         let tag = self.turn();
         let peer = self.peers.get(&(device.to_owned(), Lane::Letters));
         if let Some(peer) = peer.filter(|peer| peer.up && peer.modern)
             && let Stage::Open(link) = &peer.stage
             && let Ok(data) = serde_json::to_vec(&json!({ "signal": body }))
         {
-            let _ = link.send(tag, data);
+            return link.send(tag, data).is_ok();
         }
+        false
     }
 
     pub fn fitting(&mut self, device: &str) -> &mut Fitting {
