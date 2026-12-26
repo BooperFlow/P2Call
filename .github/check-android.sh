@@ -60,9 +60,13 @@ sees() {
   echo "На экране нет текста «$1»"
   return 1
 }
-sees "Подключение к базе"
-# Закрыли и открыли снова: хранилище читается.
+# Система эмулятора английская, и язык при первом запуске взят из неё.
+sees "Connect to a database"
+[ "$(adb shell run-as "$package" cat language | tr -d '\r')" = en ] || { echo "Язык системы не запомнился"; exit 1; }
+# Дальше по-русски: выбранный язык главнее системного и на странице, и в окне вызова.
 adb shell am force-stop "$package"
+adb shell "run-as $package sh -c 'printf ru > language'"
+# Закрыли и открыли снова: хранилище читается.
 adb shell am start -W -n "$package/app.p2call.MainActivity"
 sees "Подключение к базе"
 alive="$(adb shell pidof "$package" || true)"
