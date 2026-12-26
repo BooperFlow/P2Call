@@ -17,6 +17,7 @@ mod model;
 mod open;
 mod post;
 mod road;
+mod seals;
 mod servers;
 mod shelf;
 mod store;

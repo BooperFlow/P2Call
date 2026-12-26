@@ -21,6 +21,7 @@ use crate::mail::Parcel;
 use crate::model::{Contact, Profile, Server};
 use crate::open::OPEN;
 use crate::road::MediaServer;
+use crate::seals::Seal;
 
 const FILE: &str = "vault.bin";
 const LABEL: &str = "vault/1";
@@ -92,6 +93,7 @@ impl Saved {
             account.shown_to = known.collect();
             account.before_privacy = false;
         }
+        self.accounts.values_mut().for_each(Account::drop_stale_seals);
         // Без аккаунта ключ узнают один раз, при знакомстве, и сменить его никто не может.
         let bases = self.accounts.iter_mut().filter(|(id, _)| *id != OPEN);
         bases.flat_map(|(_, account)| account.people.values_mut()).for_each(Person::carry_over);
@@ -132,6 +134,9 @@ pub struct Account {
     pub(crate) worn: Worn,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) shown: BTreeMap<String, i64>,
+    /// Сменные секреты с каждым чужим устройством.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) seals: BTreeMap<String, Vec<Seal>>,
     /// Картинки серверов.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) crests: BTreeMap<String, Crest>,

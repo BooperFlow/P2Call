@@ -901,15 +901,19 @@ impl Core {
         let name = Uuid::new_v4().to_string();
         let note = Invitation { at: now(), way: doors.way() };
         let binding = Binding { id: &name, place: kind, from_device: &own, to_device: device };
-        let (offer, sealed) = online.identity.offer(key, binding, &serde_json::to_vec(&note)?)?;
+        let sealed = self.seal_offer(online, device, key, binding, &serde_json::to_vec(&note)?)?;
         {
             let mut mail = online.mail.lock();
             let Some(peer) = mail.known(device, lane, turn) else { return Ok(()) };
             peer.since = Instant::now();
-            peer.stage =
-                Stage::Asked { name: name.clone(), offer: Box::new(offer), doors: Box::new(doors) };
+            peer.stage = Stage::Asked {
+                name: name.clone(),
+                offer: Box::new(sealed.offer),
+                doors: Box::new(doors),
+            };
         }
-        online.signal(&own, device, &json!({ "t": kind, "link": name, "hs": sealed })).await
+        let body = json!({ "t": kind, "link": name, "hs": sealed.text, "seal": sealed.seal });
+        online.signal(&own, device, &body).await
     }
 
     /// Сигнал о прямом соединении. Отправителя подставил сервер, а ключи проверит рукопожатие.
@@ -944,7 +948,8 @@ impl Core {
         let own = online.device().context("нет устройства")?;
         let kind = lane.kind(online, &user);
         let binding = Binding { id: name, place: kind, from_device: &device, to_device: &own };
-        let (received, note) = online.identity.receive(&key, binding, text("hs")?)?;
+        let opened = self.open_offer(online, &device, &key, binding, text("hs")?, &body["seal"])?;
+        let Some((received, note)) = opened else { return Ok(()) };
         let note: Invitation = serde_json::from_slice(&note)?;
         if (now() - note.at).abs() > STALE {
             bail!("приглашение просрочено или часы сбиты");
@@ -1156,6 +1161,10 @@ impl Core {
                     let known = lane == Lane::Letters;
                     return if known { self.on_vouch(online, user, &body) } else { Ok(()) };
                 }
+                if body["t"] == "seal" {
+                    let known = lane == Lane::Letters;
+                    return if known { self.on_seal(online, device, &body) } else { Ok(()) };
+                }
                 if body["t"] == "look" {
                     // Только отсюда: такому же сигналу с сервера верить нельзя.
                     let known = lane == Lane::Letters;
@@ -1218,6 +1227,7 @@ impl Core {
         }
         if meet {
             self.vouch_to(online, device);
+            self.renew_seal(online, device)?;
             self.say_look(online, user, device);
             self.ask_crests(online, user, device);
         }
@@ -1281,7 +1291,12 @@ impl Core {
             let mut devices: Vec<_> = wanted
                 .flat_map(|(id, person)| {
                     let kind = Lane::Letters.kind(online, id);
-                    person.devices.keys().map(move |device| (device.clone(), kind))
+                    // Свои неподтверждённые тоже должны узнать, что в аккаунт вошли: кроме самого
+                    // приветствия им ничего не говорим.
+                    let strangers = (**id == online.user).then_some(&person.strangers);
+                    let devices = person.devices.keys();
+                    let devices = devices.chain(strangers.into_iter().flat_map(|all| all.keys()));
+                    devices.map(move |device| (device.clone(), kind))
                 })
                 .filter(|(device, _)| *device != own)
                 .collect();

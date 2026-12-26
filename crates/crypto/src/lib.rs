@@ -27,6 +27,8 @@ pub use vault::Sealer;
 
 const MESSAGE: &str = "Noise_K_25519_ChaChaPoly_BLAKE2s";
 const CALL: &str = "Noise_KK_25519_ChaChaPoly_BLAKE2s";
+/// То же, когда у сторон есть ещё и сменный общий секрет.
+const SEALED_CALL: &str = "Noise_KKpsk0_25519_ChaChaPoly_BLAKE2s";
 /// Длина сообщения не должна выдавать его содержание, поэтому она округляется.
 const PADDING: usize = 256;
 /// Больше не помещается в одно сообщение Noise.
@@ -155,8 +157,15 @@ impl Identity {
     }
 
     /// Начинает звонок: возвращает незаконченное рукопожатие и предложение для собеседника.
-    pub fn offer(&self, to: &PublicKey, context: Binding, note: &[u8]) -> Result<(Offer, String)> {
-        let mut state = self.call(to, context)?.build_initiator()?;
+    /// `secret` — сменный секрет: без него предложение открыл бы и позже украденный ключ.
+    pub fn offer(
+        &self,
+        to: &PublicKey,
+        context: Binding,
+        note: &[u8],
+        secret: Option<&Secret>,
+    ) -> Result<(Offer, String)> {
+        let mut state = self.call(to, context, secret)?.build_initiator()?;
         let first = write(&mut state, note)?;
         Ok((Offer(state), encode(&first)))
     }
@@ -167,14 +176,21 @@ impl Identity {
         from: &PublicKey,
         context: Binding,
         offer: &str,
+        secret: Option<&Secret>,
     ) -> Result<(Received, Vec<u8>)> {
-        let mut state = self.call(from, context)?.build_responder()?;
+        let mut state = self.call(from, context, secret)?.build_responder()?;
         let note = read(&mut state, &decode(offer)?)?;
         Ok((Received(state), note))
     }
 
-    fn call<'a>(&'a self, other: &'a PublicKey, context: Binding) -> Result<CallBuilder<'a>> {
-        Ok(CallBuilder { identity: self, other, prologue: context.prologue("p2call/call/1") })
+    fn call<'a>(
+        &'a self,
+        other: &'a PublicKey,
+        context: Binding,
+        secret: Option<&'a Secret>,
+    ) -> Result<CallBuilder<'a>> {
+        let prologue = context.prologue("p2call/call/1");
+        Ok(CallBuilder { identity: self, other, prologue, secret })
     }
 }
 
@@ -182,14 +198,19 @@ struct CallBuilder<'a> {
     identity: &'a Identity,
     other: &'a PublicKey,
     prologue: Vec<u8>,
+    secret: Option<&'a Secret>,
 }
 
 impl CallBuilder<'_> {
     fn builder(&self) -> Result<Builder<'_>> {
-        Ok(noise(CALL)?
+        let builder = noise(if self.secret.is_some() { SEALED_CALL } else { CALL })?
             .local_private_key(&self.identity.private)?
             .remote_public_key(&self.other.0)?
-            .prologue(&self.prologue)?)
+            .prologue(&self.prologue)?;
+        Ok(match self.secret {
+            Some(secret) => builder.psk(0, secret.as_bytes())?,
+            None => builder,
+        })
     }
 
     fn build_initiator(&self) -> Result<HandshakeState> {
@@ -346,8 +367,8 @@ mod tests {
         let (alice, bob) = pair();
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let (offer, first) = alice.offer(&bob.public, HERE, b"voice").unwrap();
-            let (received, note) = bob.receive(&alice.public, HERE, &first).unwrap();
+            let (offer, first) = alice.offer(&bob.public, HERE, b"voice", None).unwrap();
+            let (received, note) = bob.receive(&alice.public, HERE, &first, None).unwrap();
             assert_eq!(note, b"voice");
             let (key, answer) = received.accept().unwrap();
             assert_eq!(*offer.finish(&answer).unwrap(), *key);
@@ -361,13 +382,13 @@ mod tests {
     fn nobody_can_step_into_a_call() {
         let (alice, bob) = pair();
         let eve = Identity::generate().unwrap();
-        let (offer, first) = alice.offer(&bob.public, HERE, b"").unwrap();
-        assert!(eve.receive(&alice.public, HERE, &first).is_err());
-        let (_, forged) = eve.offer(&bob.public, HERE, b"").unwrap();
-        assert!(bob.receive(&alice.public, HERE, &forged).is_err());
+        let (offer, first) = alice.offer(&bob.public, HERE, b"", None).unwrap();
+        assert!(eve.receive(&alice.public, HERE, &first, None).is_err());
+        let (_, forged) = eve.offer(&bob.public, HERE, b"", None).unwrap();
+        assert!(bob.receive(&alice.public, HERE, &forged, None).is_err());
         // Ответ от другого рукопожатия не подходит.
-        let (_, other) = alice.offer(&bob.public, HERE, b"").unwrap();
-        let (received, _) = bob.receive(&alice.public, HERE, &other).unwrap();
+        let (_, other) = alice.offer(&bob.public, HERE, b"", None).unwrap();
+        let (received, _) = bob.receive(&alice.public, HERE, &other, None).unwrap();
         let (_, answer) = received.accept().unwrap();
         assert!(offer.finish(&answer).is_err());
     }
@@ -393,5 +414,20 @@ mod tests {
         let copy = Identity::restore(&alice.private_text(), &alice.public.to_text()).unwrap();
         let sealed = bob.seal(&alice.public, HERE, b"hi").unwrap();
         assert_eq!(copy.open(&bob.public, HERE, &sealed).unwrap(), b"hi");
+    }
+
+    /// Кто украл долгий ключ, но не сменный секрет, записанное предложение не откроет.
+    #[test]
+    fn a_stolen_key_alone_does_not_open_a_sealed_offer() {
+        let [alice, bob] = [Identity::generate().unwrap(), Identity::generate().unwrap()];
+        let secret = Secret::generate().unwrap();
+        let (offer, first) = alice.offer(&bob.public, HERE, b"address", Some(&secret)).unwrap();
+        assert!(bob.receive(&alice.public, HERE, &first, None).is_err());
+        let other = Secret::generate().unwrap();
+        assert!(bob.receive(&alice.public, HERE, &first, Some(&other)).is_err());
+        let (received, note) = bob.receive(&alice.public, HERE, &first, Some(&secret)).unwrap();
+        assert_eq!(note, b"address");
+        let (key, answer) = received.accept().unwrap();
+        assert_eq!(*offer.finish(&answer).unwrap(), *key);
     }
 }

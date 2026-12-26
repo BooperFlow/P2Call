@@ -781,10 +781,10 @@ impl Room {
         let take = self.talk.as_ref().is_some_and(|talk| talk.taking);
         let note = serde_json::to_vec(&Note { at: now(), room, kind: kind_note, take })?;
         let binding = Binding { id: &name, place: "", from_device: &own, to_device: device };
-        let (offer, sealed) = online.identity.offer(key, binding, &note)?;
-        let body = json!({ "t": "offer", "link": name, "hs": sealed });
+        let sealed = self.core()?.seal_offer(&online, device, key, binding, &note)?;
+        let body = json!({ "t": "offer", "link": name, "hs": sealed.text, "seal": sealed.seal });
         post(&online, device, Post::Other(body.clone()));
-        let stage = Stage::Offered { offer: Box::new(offer), body, sent: Instant::now() };
+        let stage = Stage::Offered { offer: Box::new(sealed.offer), body, sent: Instant::now() };
         self.add_link(name, device, kind, stage);
         Ok(())
     }
@@ -894,7 +894,8 @@ impl Room {
         let text = |name: &str| body[name].as_str().unwrap_or_default();
         let link = text("link");
         match text("t") {
-            "offer" => self.on_offer(online, user, device, key, link.to_owned(), text("hs")).await,
+            "offer" => self.on_offer(online, user, device, key, link.to_owned(), &body).await,
+            "reseal" => self.core()?.on_reseal(&online, &device, &key, &body),
             "own" => self.on_own(online, &user, device, &key, text("id"), text("box")).await,
             "bye" => self.on_bye(&online, &device, link, text("why")).await,
             // Остальное касается только идущего разговора, а он — в своей базе.
@@ -928,7 +929,7 @@ impl Room {
         device: String,
         key: PublicKey,
         name: String,
-        sealed: &str,
+        body: &Value,
     ) -> Result<()> {
         if let Some(incoming) = &mut self.incoming
             && incoming.link == name
@@ -943,7 +944,9 @@ impl Room {
         let core = self.core()?;
         let own = online.device().context("нет устройства")?;
         let binding = Binding { id: &name, place: "", from_device: &device, to_device: &own };
-        let (received, note) = online.identity.receive(&key, binding, sealed)?;
+        let sealed = body["hs"].as_str().unwrap_or_default();
+        let opened = core.open_offer(&online, &device, &key, binding, sealed, &body["seal"])?;
+        let Some((received, note)) = opened else { return Ok(()) };
         let note: Note = serde_json::from_slice(&note)?;
         if (now() - note.at).abs() > STALE {
             bail!("предложение разговора просрочено или часы сбиты");

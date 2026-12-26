@@ -47,6 +47,10 @@ async fn two_without_an_account() {
 
     anna.say(&boris_id, "привет без сервера").await;
     boris.hears(&anna_id, "привет без сервера").await;
+    // Сеть моргнула: приглашения теперь закрыты ещё и печатью, о которой договорились при встрече.
+    sleep(Duration::from_secs(1)).await;
+    anna.core.network_changed();
+    boris.core.network_changed();
     boris.say(&anna_id, "и тебе").await;
     anna.hears(&boris_id, "и тебе").await;
 
