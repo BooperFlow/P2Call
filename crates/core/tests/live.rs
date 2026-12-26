@@ -335,6 +335,8 @@ async fn own_messages_reach_all_own_devices() {
     phone.core.send(&phone.base, &to_b, "с телефона").await.unwrap();
     b.message(&to_a, is("с телефона")).await;
     a.until("ответили с телефона", |state| chat(state) == 0).await;
+    // Собеседник сейчас уйдёт, и подтвердить полученное потом будет некому.
+    phone.until_received(&to_b).await;
 
     // Собеседника нет: своё устройство получило, но доставленным это сообщение не считается.
     b.core.sign_out(&b.base).await.unwrap();
