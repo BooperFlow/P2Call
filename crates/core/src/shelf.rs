@@ -122,6 +122,60 @@ fn free_name(wanted: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
     names.find(|path| !taken(path)).expect("имён бесконечно много")
 }
 
+/// Телефоны пишут в имя снимка день и время съёмки. Убираем их оттуда, а остальное имя оставляем.
+fn undated(name: &str, plain: &str) -> String {
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) => (stem, format!(".{extension}")),
+        None => (name, String::new()),
+    };
+    let signs: Vec<char> = stem.chars().collect();
+    let digit = |at: usize| signs.get(at).is_some_and(char::is_ascii_digit);
+    let number = |at: usize, long: usize| {
+        let part: String = signs.get(at..at + long)?.iter().collect();
+        part.chars().all(|sign| sign.is_ascii_digit()).then(|| part.parse::<u32>().ok()).flatten()
+    };
+    // Где кончается дата, если она начинается здесь.
+    let date = |at: usize| {
+        if at > 0 && digit(at - 1) {
+            return None;
+        }
+        let gap = |at: usize| usize::from(signs.get(at).is_some_and(|sign| "-_. ".contains(*sign)));
+        number(at, 4).filter(|year| (1990..2100).contains(year))?;
+        let month = at + 4 + gap(at + 4);
+        number(month, 2).filter(|month| (1..=12).contains(month))?;
+        let day = month + 2 + gap(month + 2);
+        number(day, 2).filter(|day| (1..=31).contains(day))?;
+        Some(day + 2)
+    };
+    // Секунды или тысячные с 1970 года: так называют снимки мессенджеры.
+    let stamp = |at: usize| {
+        let long = (at..).take_while(|at| digit(*at)).count();
+        let whole = at == 0 || !digit(at - 1);
+        (whole && signs[at] == '1' && matches!(long, 10 | 13)).then_some(at + long)
+    };
+    let Some((start, mut end)) =
+        (0..signs.len()).find_map(|at| Some((at, date(at).or_else(|| stamp(at))?)))
+    else {
+        return name.to_owned();
+    };
+    // За днём обычно идёт время: «_123456», «-12-30-15», « в 12.30.15».
+    loop {
+        let gap = (end..).take_while(|at| signs.get(*at).is_some_and(|c| "-_.: ,Tв~".contains(*c)));
+        let next = end + gap.count();
+        let long = (next..).take_while(|at| digit(*at)).count();
+        if long == 0 {
+            break;
+        }
+        end = next + long;
+    }
+    let gap = |sign: char| "-_. ,".contains(sign);
+    let (before, after): (String, String) =
+        (signs[..start].iter().collect(), signs[end..].iter().collect());
+    let left = format!("{}{after}", before.trim_end_matches(gap));
+    let left = left.trim_matches(gap);
+    format!("{}{extension}", if left.is_empty() { plain } else { left })
+}
+
 /// Имя придумал собеседник: оно не должно ни вывести из папки, ни притвориться чем-то другим.
 pub fn file_name(name: &str) -> String {
     let hidden = |c: char| {
@@ -345,17 +399,21 @@ impl Core {
                         .context("Сначала скачайте этот файл на устройство")?;
                 }
                 let scrub = photo.is_none() && !raw;
-                if scrub && matches!(film::scrub(&reader(&file), size)?, Look::Odd) {
+                let look = if scrub { film::scrub(&reader(&file), size)? } else { Look::Other };
+                if matches!(look, Look::Odd) {
                     return Ok(None);
                 }
-                Ok(Some((size, changed, photo, scrub)))
+                let shot = !raw && (photo.is_some() || matches!(look, Look::Known(_)));
+                Ok(Some((size, changed, photo, scrub, shot)))
             });
             let look = look.await?.with_context(|| format!("Файл «{name}» не открылся"));
-            let Some((size, changed, photo, scrub)) = look? else {
+            let Some((size, changed, photo, scrub, shot)) = look? else {
                 odd.push((place, name));
                 continue;
             };
             let held = Held { size, changed, place, scrub, whole: true, ..Held::default() };
+            let plain = if photo.is_some() { "photo" } else { "video" };
+            let name = if shot { undated(&name, plain) } else { name };
             self.share(base, chat, &name, held, photo).await?;
         }
         Ok(odd)
@@ -374,7 +432,7 @@ impl Core {
         let photo = photo.context("Такую картинку отсюда не отправить: выберите её файлом")?;
         let data = clean(&data).context(DIRTY)?;
         let held = Held { size, whole: true, ..Held::default() };
-        self.share(base, chat, name, held, Some((data, photo))).await
+        self.share(base, chat, &undated(name, "photo"), held, Some((data, photo))).await
     }
 
     async fn share(
@@ -984,6 +1042,27 @@ mod tests {
         }
         let long = file_name(&format!("{}.tar", "ы".repeat(500)));
         assert!(long.len() < 200 && long.ends_with("ы.tar"));
+    }
+
+    #[test]
+    fn the_name_of_a_shot_does_not_tell_when_it_was_made() {
+        for (name, left) in [
+            ("IMG_20260101_123456.jpg", "IMG.jpg"),
+            ("20260101_123456.heic", "photo.heic"),
+            ("PXL_20260101_123456789.MP.jpg", "PXL.MP.jpg"),
+            ("Отпуск 2026-01-02.jpg", "Отпуск.jpg"),
+            ("Снимок экрана от 2026-01-02 12-30-15.png", "Снимок экрана от.png"),
+            ("IMG-20260101-WA0007.jpg", "IMG-WA0007.jpg"),
+            ("1767225600123.jpg", "photo.jpg"),
+            ("FB_IMG_1767225600123.jpg", "FB_IMG.jpg"),
+            // Не даты: имя остаётся своим.
+            ("закат.jpg", "закат.jpg"),
+            ("IMG_4821.JPG", "IMG_4821.JPG"),
+            ("проект 12345678.png", "проект 12345678.png"),
+            ("2026.jpg", "2026.jpg"),
+        ] {
+            assert_eq!(undated(name, "photo"), left, "{name}");
+        }
     }
 
     #[test]

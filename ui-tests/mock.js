@@ -11,7 +11,7 @@
     stage: query.get("stage") ?? "main",
     problem: query.get("stage") === "locked" && !query.has("password") ? "Связка ключей закрыта" : null,
     locked: query.has("password"),
-    guard: "system",
+    guard: query.has("bare") ? "file" : "system",
     bases: [{ id: "example.supabase.co", title: null, signed: true, online: true, me, trust: "unchecked", friend_code: "me#7K3QMZA-9XW2TB-4HNC5R-1DEFGH0", chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
     servers: [{
       id: "s1", name: "Друзья", guard: "sealed", outside: ["vera"], mine: true, owner: "me", invite: "abcd-efgh-jkmn", shown: true, here: ["anna"], members: [me, anna, boris, vera],

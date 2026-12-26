@@ -44,7 +44,65 @@ fn check_password(login: &str, password: &str) -> Result<()> {
     if signs.len() < 5 {
         bail!("Пароль слишком простой: в нём повторяются одни и те же знаки");
     }
+    if is_guessable(password) {
+        bail!("Такой пароль подберут первым. Возьмите несколько случайных слов");
+    }
     Ok(())
+}
+
+/// Пароли, с которых начинают перебор: одни цифры, ряды клавиш и самые частые слова. Знаки вокруг
+/// них почти ничего не меняют.
+fn is_guessable(password: &str) -> bool {
+    const ROWS: [&str; 8] = [
+        "01234567890",
+        "abcdefghijklmnopqrstuvwxyz",
+        "qwertyuiopasdfghjklzxcvbnm",
+        "1q2w3e4r5t6y7u8i9o0p",
+        "1qaz2wsx3edc4rfv5tgb6yhn7ujm",
+        "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+        "йцукенгшщзхъфывапролджэячсмитьбю",
+        "zaqwsxcderfvbgtyhnmjuik",
+    ];
+    const WORDS: [&str; 16] = [
+        "password",
+        "passw0rd",
+        "p@ssword",
+        "iloveyou",
+        "welcome",
+        "football",
+        "princess",
+        "dragon",
+        "letmein",
+        "p2call",
+        "admin",
+        "пароль",
+        "привет",
+        "любовь",
+        "gfhjkm",
+        "ghbdtn",
+    ];
+    let text = password.to_lowercase();
+    if text.chars().all(|sign| sign.is_ascii_digit()) && text.len() < 16 {
+        return true;
+    }
+    // Что останется, если убрать всё предсказуемое.
+    let mut rest = WORDS.iter().fold(text, |text, word| text.replace(word, " "));
+    for row in ROWS {
+        let back: String = row.chars().rev().collect();
+        for line in [row.to_owned(), back] {
+            let line: Vec<char> = line.chars().collect();
+            for long in (4..=line.len()).rev() {
+                for part in line.windows(long) {
+                    let part: String = part.iter().collect();
+                    if rest.contains(&part) {
+                        rest = rest.replace(&part, " ");
+                    }
+                }
+            }
+        }
+    }
+    let left = rest.chars().filter(|sign| !sign.is_whitespace()).count();
+    rest != password.to_lowercase() && left < 6
 }
 
 fn check_title(title: &str) -> Result<Option<String>> {
@@ -154,7 +212,7 @@ impl Core {
         tokio::task::spawn_blocking(move || password_keys(&password, &base, &login)).await?
     }
 
-    /// `plain` — отправить пароль как есть: так входили до 0.10.1, и старый аккаунт иначе не
+    /// `plain` — отправить пароль как есть: так входили до 0.11.0, и старый аккаунт иначе не
     /// откроется. Решает это только человек: сервер мог бы и соврать, что пароль не подошёл.
     pub async fn sign_in(
         self: &Arc<Self>,
@@ -340,8 +398,25 @@ mod tests {
     #[test]
     fn weak_passwords_are_refused_here_because_the_server_cannot_see_them() {
         assert!(check_password("anna", "верный пароль").is_ok());
-        for weak in ["короткий", "моя Anna 2026", "аааааааааааааа", "1212121212"]
+        for good in
+            ["конь батарея скрепка", "Tr7#kQ9v!mLx", "зимой 2026 холодно", "password-жираф-лампа"]
         {
+            assert!(check_password("anna", good).is_ok(), "{good}");
+        }
+        for weak in [
+            "короткий",
+            "моя Anna 2026",
+            "аааааааааааааа",
+            "1212121212",
+            "1234567890",
+            "8901234567",
+            "Password123!",
+            "qwerty123456",
+            "йцукен2026",
+            "0987654321qwe",
+            "Пароль12345",
+            "1q2w3e4r5t",
+        ] {
             assert!(check_password("anna", weak).is_err(), "{weak}");
         }
     }

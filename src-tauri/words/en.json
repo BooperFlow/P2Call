@@ -297,5 +297,6 @@
  "Сначала закончите разговор": "End the call first",
  "Сначала поставьте пароль на запуск": "Set a startup password first",
  "Приложение закрыто паролем": "The app is locked with a password",
- "Приглашение повреждено: скопируйте его целиком": "The invite is damaged: copy it in full"
+ "Приглашение повреждено: скопируйте его целиком": "The invite is damaged: copy it in full",
+  "Такой пароль подберут первым. Возьмите несколько случайных слов": "This password would be guessed first. Use several random words"
 }

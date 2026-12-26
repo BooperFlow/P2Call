@@ -164,7 +164,7 @@ export function credentials(fresh) {
   const value = (part) => part.querySelector("input").value;
   // Решает только человек: сервер мог бы и соврать, что пароль не подошёл.
   const plain = h("input", { type: "checkbox" });
-  const old = !fresh && h("label.check", { hidden: true }, plain, h("span", tr("Аккаунт создан до версии 0.10.1, и пароль с тех пор не меняли"),
+  const old = !fresh && h("label.check", { hidden: true }, plain, h("span", tr("Аккаунт создан до версии 0.11.0, и пароль с тех пор не меняли"),
     h("div.soft.small", tr("Тогда вход старый: владелец базы сможет увидеть пароль. После входа смените его."))));
   return {
     about: fresh ? tr("Почта и телефон не нужны. Забытый пароль восстановить нельзя, поэтому сохраните его.") : null,

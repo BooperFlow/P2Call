@@ -4,6 +4,9 @@
 //! их закрывает, но тот, кто записал их и позже украл ключ, узнал бы старые адреса. Поэтому
 //! устройства при встрече, внутри туннеля с одноразовыми ключами, договариваются о новом секрете,
 //! а прежний стирают: открыть старое становится нечем.
+//!
+//! Пока общего секрета нет, адресов не отправляем вовсе. Сначала идёт приглашение без них, и секрет
+//! приходит в ответе: он закрыт одноразовыми ключами обеих сторон.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,8 +71,11 @@ impl Account {
         let seals = self.seals_of(device);
         seals.retain(|known| known.id != seal.id);
         seals.push(seal);
-        let extra = seals.len().saturating_sub(KEPT);
-        seals.drain(..extra);
+        while seals.len() > KEPT {
+            // Нынешняя печать остаётся, сколько бы новых ни предлагали.
+            let last = seals.iter().rposition(|seal| seal.sure);
+            seals.remove(usize::from(last == Some(0)));
+        }
     }
 
     /// Обе стороны знают новую печать: прежние больше не нужны.
@@ -90,6 +96,35 @@ impl Account {
 }
 
 impl Core {
+    /// Есть ли печать, под которой можно отправить адреса.
+    pub(crate) fn has_seal(&self, online: &Online, device: &str) -> bool {
+        self.account(online, |account| {
+            account.seals.get(device).is_some_and(|seals| seals.iter().any(|seal| seal.sure))
+        })
+    }
+
+    /// Придумывает печать в ответ на приглашение без адресов. Дошла ли она, покажет приглашение,
+    /// которое придёт уже под ней.
+    pub(crate) fn first_seal(&self, online: &Online, device: &str, id: &str) -> Result<String> {
+        let key = Secret::generate()?.to_text();
+        let seal = Seal { id: id.to_owned(), key: key.clone(), at: now(), sure: false };
+        self.change_account(online, |account| account.add_seal(device, seal))?;
+        Ok(key)
+    }
+
+    /// Печать из ответа на наше приглашение без адресов.
+    pub(crate) fn take_seal(
+        &self,
+        online: &Online,
+        device: &str,
+        id: &str,
+        key: &str,
+    ) -> Result<()> {
+        let key = Secret::parse(key)?.to_text();
+        let seal = Seal { id: id.to_owned(), key, at: now(), sure: true };
+        self.change_account(online, |account| account.add_seal(device, seal))
+    }
+
     /// Запечатывает приглашение самым свежим, что есть у обоих.
     pub(crate) fn seal_offer(
         &self,
@@ -300,7 +335,7 @@ mod tests {
         for id in ["3", "4", "5"] {
             account.add_seal("d", seal(id, false));
         }
-        assert_eq!(ids(&account).len(), KEPT);
+        assert_eq!(ids(&account), ["2", "4", "5"], "нынешнюю печать новыми не вытеснить");
     }
 
     #[test]

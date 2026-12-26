@@ -114,7 +114,7 @@ pub enum Ask {
         base: String,
         login: String,
         password: String,
-        /// Отправить пароль как есть: так входили до 0.10.1.
+        /// Отправить пароль как есть: так входили до 0.11.0.
         #[serde(default)]
         plain: bool,
     },

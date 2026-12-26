@@ -7,10 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use p2c_crypto::{Sealer, decode, encode};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::core::{Core, Online, dm, now};
@@ -128,6 +128,20 @@ impl Account {
             (person.contact, person.blocked) = (true, blocked.contains(id));
             let chat = self.chats.entry(dm(id)).or_default();
             chat.last = chat.last.max(note.at);
+        }
+    }
+
+    /// Список новее нашего, полученный от своего устройства.
+    fn catch_up(&mut self, version: i64, notes: BTreeMap<String, Note>) {
+        // Пока его открывали, такой же мог прийти и из базы.
+        if self.book.as_ref().is_none_or(|book| book.version >= version) {
+            return;
+        }
+        let blocked = self.people.iter().filter(|(_, person)| person.blocked);
+        let blocked = blocked.map(|(id, _)| id.clone()).collect();
+        self.adopt_notes(&notes, &blocked);
+        if let Some(book) = &mut self.book {
+            (book.notes, book.version) = (notes, version);
         }
     }
 
@@ -274,6 +288,35 @@ impl Core {
         bail!("список знакомых всё время меняется")
     }
 
+    /// Говорит своему устройству, какой список знакомых у нас, а если оно отстало — и сам список.
+    /// Новому устройству база могла отдать старый, и по ней одной этого не узнать.
+    pub(crate) fn say_book(&self, online: &Online, device: &str, whole: bool) {
+        let book = self.account(online, |account| account.book.clone());
+        let Some(book) = book.filter(|book| book.version > 0) else { return };
+        let sealed = || book.seal(&online.user, book.version, &book.notes).ok();
+        let word = json!({ "t": "book", "v": book.version, "list": whole.then(sealed).flatten() });
+        online.mail.lock().whisper(device, &word);
+    }
+
+    /// Слово о списке. Годится только изнутри соединения со своим подтверждённым устройством.
+    pub(crate) fn on_book(&self, online: &Online, device: &str, body: &Value) -> Result<()> {
+        let version = body["v"].as_i64().context("список без номера")?;
+        let Some(book) = self.account(online, |account| account.book.clone()) else {
+            return Ok(());
+        };
+        if version < book.version {
+            self.say_book(online, device, true);
+            return Ok(());
+        }
+        let Some(sealed) = body["list"].as_str().filter(|_| version > book.version) else {
+            return Ok(());
+        };
+        let (notes, _) = book.open(&online.user, version, sealed)?;
+        self.change_account(online, |account| account.catch_up(version, notes))?;
+        self.touch();
+        Ok(())
+    }
+
     /// Эти перемены записаны. Пока база отвечала, человек мог и передумать.
     fn settle_pending(&self, online: &Online, done: &BTreeMap<String, bool>) -> Result<()> {
         self.change_account(online, |account| {
@@ -289,6 +332,24 @@ mod tests {
 
     fn set(keys: &[&str]) -> BTreeSet<String> {
         keys.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    /// База отдала новому устройству старый список, и там ещё есть человек, которого убрали.
+    #[test]
+    fn another_own_device_brings_the_newer_list() {
+        let note = |name: &str| Note { username: name.to_owned(), ..Note::default() };
+        let old: BTreeMap<_, _> =
+            [("anna".to_owned(), note("anna")), ("eva".to_owned(), note("eva"))].into();
+        let mut account = Account { book: Some(Book::default()), ..Account::default() };
+        account.catch_up(3, old.clone());
+        assert!(account.people["eva"].contact);
+        let mut fresh = old.clone();
+        fresh.remove("eva");
+        account.catch_up(5, fresh);
+        assert!(account.people["anna"].contact && !account.people["eva"].contact);
+        // Прежний список обратно уже не возьмём.
+        account.catch_up(4, old);
+        assert!(!account.people["eva"].contact && account.book.unwrap().version == 5);
     }
 
     #[test]

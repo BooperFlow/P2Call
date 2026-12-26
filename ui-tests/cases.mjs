@@ -959,11 +959,20 @@ export default {
     await page.shot("server-unsealed");
     await page.click(".side .stranger button", "Закрыть");
     await page.click("dialog button", "Закрыть ключом");
+    // Вписать человека могла и сама база, поэтому видно, кому достанется ключ.
+    assert.match(await page.text("dialog:last-of-type"), /Ключ получат: .*Анна.*@/);
     await page.click("dialog:last-of-type button.main", "Закрыть");
     await page.until("window.mock.calls.some(([n]) => n === 'rekey_server')");
     await page.until("!document.querySelector('.side .stranger')");
     assert.match(await page.text("dialog"), /Названия закрыты ключом/);
     await page.shot("server-sealed");
+    await page.open("?bare");
+    await page.until("/лежит в обычном файле/.test(document.querySelector('.side .stranger')?.textContent)");
+    await page.shot("key-in-a-file");
+    await page.click(".side .stranger button", "Поставить пароль на запуск");
+    for (const index of [0, 1]) await page.run(`void (document.querySelectorAll("dialog input")[${index}].value = "три случайных слова")`);
+    await page.click("dialog button.main", "Сохранить");
+    await page.until("window.mock.calls.some(([n]) => n === 'lock_with') && !document.querySelector('.side .stranger')");
     await page.open("?guard=lost");
     await page.click(".rail .spot[aria-label^='Закрытый сервер']");
     await page.until("document.querySelector('.side .stranger')");

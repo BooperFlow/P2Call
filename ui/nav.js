@@ -2,7 +2,7 @@
 
 import { h, icon, tool } from "./dom.js";
 import { crest, face } from "./faces.js";
-import { baseCard, newBase, newChannel, newPassword, newPerson, inviteCard, newServer, personCard, serverCard, signIn } from "./dialogs.js";
+import { baseCard, newBase, newChannel, newPassword, newPerson, inviteCard, newServer, personCard, serverCard, signIn, lockForm } from "./dialogs.js";
 import { ask, please } from "./link.js";
 import { appearance } from "./look.js";
 import { OPEN, begin, drawOpen, openCard } from "./open.js";
@@ -203,7 +203,11 @@ function drawHome() {
         base.open ? tool("more", tr("Без аккаунта"), openCard) : tool("more", tr`База ${base.name}`, () => baseCard(base.id))),
       folded ? base.chats.filter((chat) => chat.unread || app.chat === dm(chat)).map(friend) : inside());
   });
-  return [pinned(), ...drawn.flat(), h("section.group",
+  const bare = state.guard === "file" && !state.locked && !later.has("key") && h("section.stranger",
+    h("p", tr("Ключ от вашей переписки лежит в обычном файле: в системе нет связки ключей. Закройте его паролем.")),
+    h("div.actions", h("button.button", { type: "button", data: { key: "key/later" }, onclick: () => { later.add("key"); renderNav(); } }, tr("Позже")),
+      h("button.button.main", { type: "button", data: { key: "key/lock" }, onclick: () => lockForm() }, tr("Поставить пароль на запуск"))));
+  return [bare, pinned(), ...drawn.flat(), h("section.group",
     !baseOf(OPEN) && h("button.item", { type: "button", data: { key: "open" }, onclick: begin }, icon("people"), tr("Друзья без аккаунта")),
     h("button.item", { type: "button", data: { key: "base" }, onclick: newBase }, icon("plus"), state.bases.some((base) => !base.open) ? tr("Подключить ещё одну базу") : tr("Подключить базу")))].filter(Boolean);
 }

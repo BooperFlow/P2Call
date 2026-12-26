@@ -170,7 +170,9 @@ function invitation(server) {
 
 /** Кто может прочесть названия сервера и вписать в него человека. */
 function hallPart(server) {
-  const { base, id, mine } = server;
+  const { base, id, mine, members } = server;
+  // Ключ получат все, кто числится в сервере, а вписать туда человека могла и сама база.
+  const names = members.map((one) => (one.username ? `${one.name} (@${one.username})` : one.name)).join(", ");
   const renew = (title, about, yes) => async (event) => {
     const { target } = event;
     target.disabled = true;
@@ -181,7 +183,7 @@ function hallPart(server) {
     sealed: [tr("Названия закрыты ключом, который знают только участники. Владелец базы их не прочтёт и никого сюда не впишет.")],
     open: mine
       ? [tr("Владелец базы видит названия этого сервера и может вписать в него кого угодно. Закройте сервер ключом: его получат только нынешние участники."),
-        button(tr("Закрыть ключом"), renew(tr("Закрыть сервер ключом?"), tr("Всем участникам нужна версия 0.10.1 или новее: со старой они перестанут видеть названия и новые сообщения в каналах."), tr("Закрыть")), "main")]
+        button(tr("Закрыть ключом"), renew(tr("Закрыть сервер ключом?"), tr("Всем участникам нужна версия 0.11.0 или новее: со старой они перестанут видеть названия и новые сообщения в каналах.") + " " + tr`Ключ получат: ${names}. Если кого-то не знаете, сначала исключите этого человека.`, tr("Закрыть")), "main")]
       : [tr("Владелец базы видит названия этого сервера и может вписать в него кого угодно. Закрыть сервер ключом может его владелец.")],
     lost: mine
       ? [tr("На этом устройстве нет ключа сервера. Подтвердите это устройство на другом своём, и ключ придёт сам. Если другого нет, выпустите новый ключ."),
@@ -310,7 +312,7 @@ export function newPassword(id) {
   const secret = (autocomplete) => text({ type: "password", autocomplete });
   const [old, fresh, again] = [secret("current-password"), secret("new-password"), secret("new-password")];
   form(tr("Сменить пароль"), [
-    h("p.soft", tr("Забытый пароль восстановить нельзя, поэтому сохраните его. На других устройствах придётся войти заново, и там нужна версия 0.10.1 или новее.")),
+    h("p.soft", tr("Забытый пароль восстановить нельзя, поэтому сохраните его. На других устройствах придётся войти заново, и там нужна версия 0.11.0 или новее.")),
     !base.old_password && h("label.field", tr("Прежний пароль"), old),
     h("label.field", tr("Новый пароль"), fresh), h("label.field", tr("Пароль ещё раз"), again),
   ], tr("Сменить пароль"), async () => {
@@ -321,22 +323,24 @@ export function newPassword(id) {
 }
 
 /** Пароль на запуск приложения: поставить, сменить или снять. */
+export function lockForm(remove = false) {
+  const { locked } = app.state;
+  const secret = (autocomplete) => text({ type: "password", autocomplete });
+  const [old, fresh, again] = [secret("current-password"), secret("new-password"), secret("new-password")];
+  form(remove ? tr("Снять пароль") : tr("Пароль на запуск"), [
+    !remove && h("p.soft", tr("Забытый пароль восстановить нельзя: переписка и ключи на этом устройстве останутся закрытыми навсегда.")),
+    locked && h("label.field", tr("Прежний пароль"), old),
+    !remove && [h("label.field", tr("Новый пароль"), fresh), h("label.field", tr("Пароль ещё раз"), again)],
+  ], remove ? tr("Снять пароль") : tr("Сохранить"), async () => {
+    if (!remove && fresh.value !== again.value) throw tr("Пароли не совпадают");
+    await ask("lock_with", { old: old.value, new: remove ? "" : fresh.value });
+    notice(tr("Сохранено"));
+  });
+}
+
 function lockPart(android, close) {
   const { locked } = app.state;
-  const change = (remove) => () => {
-    close();
-    const secret = (autocomplete) => text({ type: "password", autocomplete });
-    const [old, fresh, again] = [secret("current-password"), secret("new-password"), secret("new-password")];
-    form(remove ? tr("Снять пароль") : tr("Пароль на запуск"), [
-      !remove && h("p.soft", tr("Забытый пароль восстановить нельзя: переписка и ключи на этом устройстве останутся закрытыми навсегда.")),
-      locked && h("label.field", tr("Прежний пароль"), old),
-      !remove && [h("label.field", tr("Новый пароль"), fresh), h("label.field", tr("Пароль ещё раз"), again)],
-    ], remove ? tr("Снять пароль") : tr("Сохранить"), async () => {
-      if (!remove && fresh.value !== again.value) throw tr("Пароли не совпадают");
-      await ask("lock_with", { old: old.value, new: remove ? "" : fresh.value });
-      notice(tr("Сохранено"));
-    });
-  };
+  const change = (remove) => () => { close(); lockForm(remove); };
   return h("div.stack",
     h("p.soft", android
       ? tr("Можно закрыть приложение паролем: он понадобится после перезагрузки или остановки приложения. Пока его не ввели, звонки и сообщения не приходят.")

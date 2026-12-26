@@ -297,5 +297,6 @@
  "Сначала закончите разговор": "Beende zuerst das Gespräch",
  "Сначала поставьте пароль на запуск": "Leg zuerst ein Startpasswort fest",
  "Приложение закрыто паролем": "Die App ist mit einem Passwort gesperrt",
- "Приглашение повреждено: скопируйте его целиком": "Die Einladung ist beschädigt: Kopiere sie vollständig"
+ "Приглашение повреждено: скопируйте его целиком": "Die Einladung ist beschädigt: Kopiere sie vollständig",
+  "Такой пароль подберут первым. Возьмите несколько случайных слов": "Dieses Passwort wird zuerst erraten. Nimm mehrere zufällige Wörter"
 }

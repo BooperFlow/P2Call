@@ -4,13 +4,13 @@
 //! ключами. Пока собеседника нет на связи,
 //! письмо ждёт здесь, в запечатанном хранилище отправителя, и уходит, когда в сети оба.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use p2c_crypto::{Binding, Offer, PublicKey, decode, encode};
+use p2c_crypto::{Binding, Offer, PublicKey, Received, decode, encode};
 use p2c_direct::{Doors, Event as LinkEvent, FileId, Link, Portion, Tunnel, Way};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,10 @@ const ANSWER: Duration = Duration::from_secs(8);
 const MISSED: Duration = Duration::from_secs(3);
 /// Собеседник вернулся только что: если приглашение его застало, ответ придёт за это время.
 const JUST_BACK: Duration = Duration::from_secs(1);
+/// Письма, файлы и звонок зовут устройство разом, а договориться о печати хватит одного раза.
+const SAME_GREETING: Duration = Duration::from_millis(900);
+/// Сколько приглашений без адресов ждут ответа от одного устройства.
+const GREETINGS_WAITING: usize = 3;
 /// Сколько опаздывают приглашения. Дольше помнить нельзя: часы собеседника могли перевести.
 const OVERTAKEN: Duration = Duration::from_secs(30);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
@@ -167,6 +171,17 @@ struct Invitation {
     at: i64,
     #[serde(flatten)]
     way: Way,
+    /// Адресов здесь нет: сначала договоримся о печати. Версии до 0.11 этого слова не знают и
+    /// отвечают как на обычное приглашение — по ответу их и видно.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    first: bool,
+}
+
+/// Приглашение без адресов, на которое ждём ответа.
+struct Greeting {
+    name: String,
+    offer: Offer,
+    since: Instant,
 }
 
 #[derive(Default)]
@@ -176,6 +191,10 @@ pub(crate) struct Post {
     peers: HashMap<(String, Lane), Peer>,
     /// Устройства, с которыми сейчас идёт разговор.
     pub roads: BTreeMap<String, Road>,
+    greetings: HashMap<String, Vec<Greeting>>,
+    /// Устройства с версией до 0.11: о печати до встречи с ними не договориться. Подделать такой
+    /// ответ сервер не может, он запечатан ключом устройства.
+    plain: HashSet<String>,
     /// Виденные приглашения: повторно на них не отвечают.
     seen: VecDeque<String>,
     /// Метки недавних сигналов: один мог прийти и напрямую, и через сервер. Отдельно от
@@ -248,6 +267,8 @@ impl Online {
 
 enum Stage {
     Idle,
+    /// Договариваемся о печати.
+    Greeting,
     /// Готовим приглашение.
     Opening,
     Asked {
@@ -318,7 +339,7 @@ impl Peer {
     /// Одна из сторон только что вернулась на связь, и отправленное приглашение могло пропасть.
     fn again(&mut self) {
         self.hurry();
-        if matches!(self.stage, Stage::Asked { .. }) {
+        if matches!(self.stage, Stage::Asked { .. } | Stage::Greeting) {
             self.patience = self.patience.min(self.since.elapsed() + JUST_BACK);
         }
     }
@@ -457,7 +478,9 @@ impl Post {
     fn may_offer(&mut self, device: &str) -> bool {
         match self.peers.get(&(device.to_owned(), Lane::Letters)) {
             Some(Peer { stage: Stage::Open(_), .. }) => false,
-            Some(Peer { stage: Stage::Opening | Stage::Asked { .. }, .. }) => true,
+            Some(Peer {
+                stage: Stage::Greeting | Stage::Opening | Stage::Asked { .. }, ..
+            }) => true,
             Some(peer) if peer.retry > Instant::now() => false,
             _ => self.offered.insert(device.to_owned()),
         }
@@ -510,6 +533,23 @@ impl Post {
         self.peers
             .iter()
             .any(|((_, lane), peer)| *lane == Lane::Letters && peer.user == user && peer.lost >= 2)
+    }
+
+    /// Можно ли отправить этому устройству адреса без печати.
+    fn is_plain(&self, device: &str) -> bool {
+        self.plain.contains(device)
+    }
+
+    /// Договорились или узнали, что не выйдет: приглашения с адресами могут уходить.
+    fn greeted(&mut self, device: &str) {
+        self.greetings.remove(device);
+        self.offered.remove(device);
+        for (_, peer) in self.peers.iter_mut().filter(|((known, _), _)| known == device) {
+            if matches!(peer.stage, Stage::Greeting) {
+                peer.stage = Stage::Idle;
+                peer.hurry();
+            }
+        }
     }
 
     fn turn(&mut self) -> u64 {
@@ -865,10 +905,12 @@ impl Core {
                 mail.next = tag;
                 Ok(QUIET)
             }
-            Stage::Opening | Stage::Asked { .. } if peer.since.elapsed() < peer.patience => {
+            Stage::Greeting | Stage::Opening | Stage::Asked { .. }
+                if peer.since.elapsed() < peer.patience =>
+            {
                 Ok(peer.patience.saturating_sub(peer.since.elapsed()))
             }
-            Stage::Asked { .. } if peer.patience < ANSWER => {
+            Stage::Greeting | Stage::Asked { .. } if peer.patience < ANSWER => {
                 // Приглашение его не застало: зовём заново без паузы.
                 if own < device {
                     peer.set_aside();
@@ -879,7 +921,7 @@ impl Core {
                 peer.patience = ANSWER;
                 Ok(Duration::from_millis(10))
             }
-            Stage::Opening | Stage::Asked { .. } => {
+            Stage::Greeting | Stage::Opening | Stage::Asked { .. } => {
                 peer.rest(false);
                 Ok(peer.retry - Instant::now())
             }
@@ -915,11 +957,18 @@ impl Core {
     ) -> Result<()> {
         let own = online.device().context("Нет связи с сервером")?;
         let kind = lane.kind(online, user);
+        if !self.has_seal(online, device) && !online.mail.lock().is_plain(device) {
+            return self.invite_first(online, lane, (&own, device), kind, key, turn).await;
+        }
         let doors = Doors::open(&self.plan_for(online, user)).await?;
         let name = Uuid::new_v4().to_string();
-        let note = Invitation { at: now(), way: doors.way() };
+        let note = Invitation { at: now(), way: doors.way(), first: false };
         let binding = Binding { id: &name, place: kind, from_device: &own, to_device: device };
         let sealed = self.seal_offer(online, device, key, binding, &serde_json::to_vec(&note)?)?;
+        if sealed.seal.is_none() && !online.mail.lock().is_plain(device) {
+            // Печать пропала, пока открывались сокеты.
+            bail!("общего секрета уже нет");
+        }
         {
             let mut mail = online.mail.lock();
             let Some(peer) = mail.known(device, lane, turn) else { return Ok(()) };
@@ -932,6 +981,78 @@ impl Core {
         }
         let body = json!({ "t": kind, "link": name, "hs": sealed.text, "seal": sealed.seal });
         online.signal(&own, device, &body).await
+    }
+
+    /// Зовёт устройство, с которым ещё нет общего секрета: без адресов.
+    async fn invite_first(
+        &self,
+        online: &Online,
+        lane: Lane,
+        (own, device): (&str, &str),
+        kind: &str,
+        key: &PublicKey,
+        turn: u64,
+    ) -> Result<()> {
+        let name = Uuid::new_v4().to_string();
+        let way = Way { hard: Some(false), ..Way::default() };
+        let note = serde_json::to_vec(&Invitation { at: now(), way, first: true })?;
+        let binding = Binding { id: &name, place: kind, from_device: own, to_device: device };
+        let (offer, text) = online.identity.offer(key, binding, &note, None)?;
+        {
+            let mut mail = online.mail.lock();
+            let Some(peer) = mail.known(device, lane, turn) else { return Ok(()) };
+            (peer.stage, peer.since) = (Stage::Greeting, Instant::now());
+            let waiting = mail.greetings.entry(device.to_owned()).or_default();
+            waiting.retain(|one| one.since.elapsed() < ANSWER);
+            if waiting.last().is_some_and(|one| one.since.elapsed() < SAME_GREETING) {
+                return Ok(());
+            }
+            if waiting.len() >= GREETINGS_WAITING {
+                waiting.remove(0);
+            }
+            waiting.push(Greeting { name: name.clone(), offer, since: Instant::now() });
+        }
+        online.signal(own, device, &json!({ "t": kind, "link": name, "hs": text })).await
+    }
+
+    /// Нас позвали без адресов: отвечаем только печатью.
+    async fn on_first(
+        &self,
+        online: &Online,
+        (own, device): (&str, &str),
+        kind: &str,
+        name: &str,
+        received: Received,
+    ) -> Result<()> {
+        let (secret, answer) = received.accept()?;
+        let key = self.first_seal(online, device, name)?;
+        online.mail.lock().plain.remove(device);
+        let word = serde_json::to_vec(&json!({ "seal": key }))?;
+        let sealed = encode(&Tunnel::new(&secret, false).seal(&word)?);
+        let reply = json!({ "t": kind, "link": name, "yes": answer, "box": sealed });
+        online.signal(own, device, &reply).await
+    }
+
+    /// Ответ на приглашение без адресов: в нём печать или, у старых версий, их адреса.
+    fn on_first_answer(
+        &self,
+        online: &Online,
+        device: &str,
+        (name, offer): (&str, Offer),
+        answer: &str,
+        sealed: &str,
+    ) -> Result<()> {
+        let mut tunnel = Tunnel::new(&offer.finish(answer)?, true);
+        let word: Value = serde_json::from_slice(&tunnel.open(&decode(sealed)?)?)?;
+        match word["seal"].as_str() {
+            Some(key) => self.take_seal(online, device, name, key)?,
+            None => drop(online.mail.lock().plain.insert(device.to_owned())),
+        }
+        online.mail.lock().greeted(device);
+        online.mailbox.notify_one();
+        online.lorry.notify_one();
+        online.roads.notify_one();
+        Ok(())
     }
 
     /// Сигнал о прямом соединении. Отправителя подставил сервер, а ключи проверит рукопожатие.
@@ -986,6 +1107,12 @@ impl Core {
         }
         if !self.can_meet(online, &user) {
             return Ok(());
+        }
+        if note.first {
+            if !online.mail.lock().first_time(name) {
+                return Ok(());
+            }
+            return self.on_first(online, (&own, &device), kind, name, received).await;
         }
         let polite = lane != Lane::Media && self.is_polite(online, &user);
         let turn = {
@@ -1042,6 +1169,17 @@ impl Core {
         sealed: &str,
     ) -> Result<()> {
         let place = (device.to_owned(), lane);
+        let greeting = {
+            let mut mail = online.mail.lock();
+            let waiting = mail.greetings.get_mut(device);
+            waiting.and_then(|list| {
+                let index = list.iter().position(|one| one.name == link)?;
+                Some(list.remove(index).offer)
+            })
+        };
+        if let Some(offer) = greeting {
+            return self.on_first_answer(online, device, (link, offer), answer, sealed);
+        }
         let (former, turn, offer, doors) = {
             let mut mail = online.mail.lock();
             let Some(peer) = mail.peers.get_mut(&place) else { return Ok(()) };
@@ -1183,6 +1321,10 @@ impl Core {
                     let known = lane == Lane::Letters;
                     return if known { self.on_seal(online, device, &body) } else { Ok(()) };
                 }
+                if body["t"] == "book" {
+                    let own = lane == Lane::Letters && user == online.user;
+                    return if own { self.on_book(online, device, &body) } else { Ok(()) };
+                }
                 if body["t"] == "look" {
                     // Только отсюда: такому же сигналу с сервера верить нельзя.
                     let known = lane == Lane::Letters;
@@ -1248,6 +1390,9 @@ impl Core {
             self.renew_seal(online, device)?;
             self.say_look(online, user, device);
             self.ask_crests(online, user, device);
+            if user == online.user {
+                self.say_book(online, device, false);
+            }
         }
         if gone {
             // Пропал собеседник или это у нас другой адрес? Заодно узнаем, жива ли связь, по

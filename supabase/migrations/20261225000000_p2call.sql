@@ -562,7 +562,7 @@ language sql stable security definer set search_path = '' as $$
 $$;
 
 -- Номера сервера и каналов придумывает приложение: названия закрыты вместе с ними. `p_channels` —
--- список `{id, name, kind}`. Версии до 0.10.1 присылают только открытое название.
+-- список `{id, name, kind}`. Версии до 0.11.0 присылают только открытое название.
 drop function if exists public.create_server(text);
 create or replace function public.create_server(
   p_name text, p_server uuid default null, p_channels jsonb default null

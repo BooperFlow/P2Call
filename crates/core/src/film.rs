@@ -1,5 +1,5 @@
-//! Убирает скрытые данные из видео MP4 и MOV и снимков HEIC: место и время съёмки, модель камеры,
-//! подписи и дорожку с координатами.
+//! Убирает скрытые данные из видео MP4, MOV, MKV, WebM и AVI и снимков HEIC: место и время съёмки,
+//! модель камеры, подписи и дорожку с координатами.
 //!
 //! Файл не переписываем и не копируем: он бывает на десятки гигабайт. Вместо этого запоминаем, какие
 //! байты заменить, пока его отдают. Длина и места остальных данных прежние, поэтому видео не портится.
@@ -202,6 +202,16 @@ pub(crate) fn scrub(file: &impl Bytes, size: u64) -> io::Result<Look<Patches>> {
         return Ok(Look::Other);
     }
     file.read(0, &mut head)?;
+    if head[..4] == [0x1a, 0x45, 0xdf, 0xa3] {
+        return Ok(settled(matroska(file, size)?));
+    }
+    if &head[..4] == b"RIFF" && &head[8..12] == b"AVI " {
+        return Ok(settled(avi(file, size)?));
+    }
+    // Записи WMV и видеокамер хранят время и место прямо среди кадров: сами мы их не вычистим.
+    if head[..8] == [0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11] || is_stream(file, size)? {
+        return Ok(Look::Odd);
+    }
     let brand = &head[8..12];
     let still = [b"heic", b"heix", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis"];
     let still = &head[4..8] == b"ftyp" && still.iter().any(|known| *known == brand);
@@ -240,7 +250,226 @@ pub(crate) fn scrub(file: &impl Bytes, size: u64) -> io::Result<Look<Patches>> {
     }
     // Хвост, который не похож на коробки, тоже дописывают телефоны.
     patches.zeros(end..size);
-    Ok(patches.settle().map_or(Look::Odd, Look::Known))
+    Ok(settled(Some(patches)))
+}
+
+fn settled(patches: Option<Patches>) -> Look<Patches> {
+    patches.and_then(Patches::settle).map_or(Look::Odd, Look::Known)
+}
+
+/// Поток MPEG-TS: пакеты ровной длины, и каждый начинается с одного и того же знака.
+fn is_stream(file: &impl Bytes, size: u64) -> io::Result<bool> {
+    for (first, step) in [(0, 188), (4, 192)] {
+        let mut same = size >= first + step * 4;
+        for place in 0..4 {
+            let mut mark = [0];
+            if same {
+                file.read(first + place * step, &mut mark)?;
+                same = mark[0] == 0x47;
+            }
+        }
+        if same {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Элемент Matroska: номер, длина и содержимое. Длины может и не быть: так пишут на ходу.
+struct Element {
+    id: u64,
+    start: u64,
+    body: u64,
+    end: Option<u64>,
+}
+
+/// Столько кусков бывает в записи на несколько суток.
+const MAX_ELEMENTS: usize = 4_000_000;
+
+fn element(file: &impl Bytes, at: u64, limit: u64) -> io::Result<Option<Element>> {
+    let mut head = [0; 12];
+    let have = limit.saturating_sub(at).min(12) as usize;
+    file.read(at, &mut head[..have])?;
+    let parsed = || {
+        let long = head[0].leading_zeros() as usize + 1;
+        let id = head.get(..long).filter(|_| long <= 4)?;
+        let id = id.iter().fold(0, |sum, byte| sum << 8 | u64::from(*byte));
+        let first = *head.get(long)?;
+        let wide = first.leading_zeros() as usize + 1;
+        let rest = head.get(long + 1..long + wide).filter(|_| wide <= 8 && long + wide <= have)?;
+        let mask = (0xff_u16 >> wide) as u8;
+        let whole = rest.iter().fold(u64::from(first & mask), |sum, b| sum << 8 | u64::from(*b));
+        let body = at + (long + wide) as u64;
+        let end = if whole == (1 << (7 * wide)) - 1 {
+            None
+        } else {
+            Some(body.checked_add(whole).filter(|end| *end <= limit)?)
+        };
+        Some(Element { id, start: at, body, end })
+    };
+    Ok(parsed())
+}
+
+impl Patches {
+    /// Превращает элемент в пустой той же длины.
+    fn void(&mut self, one: &Element) -> Option<()> {
+        let end = one.end?;
+        let wide = (one.body - one.start - 1).min(8);
+        let left = end - one.start - 1 - wide;
+        if wide == 0 || left >= (1 << (7 * wide)) - 1 {
+            return None;
+        }
+        let long = (left | 1 << (7 * wide)).to_be_bytes();
+        self.bytes(one.start, &[&[0xec], &long[8 - wide as usize..]].concat());
+        self.zeros(one.start + 1 + wide..end);
+        Some(())
+    }
+}
+
+/// MKV и WebM. `None` — разобрать до конца не вышло.
+fn matroska(file: &impl Bytes, size: u64) -> io::Result<Option<Patches>> {
+    const SEGMENT: u64 = 0x1853_8067;
+    const INFO: u64 = 0x1549_a966;
+    const TRACKS: u64 = 0x1654_ae6b;
+    const CLUSTER: u64 = 0x1f43_b675;
+    const POINTERS: u64 = 0x114d_9b74;
+    const TAGS: u64 = 0x1254_c367;
+    // Содержание, главы и вложения вроде шрифтов.
+    const REST: [u64; 3] = [0x1c53_bb6b, 0x1043_a770, 0x1941_a469];
+    let mut patches = Patches::default();
+    let mut at = 0;
+    for _ in 0..MAX_ELEMENTS {
+        if at >= size {
+            return Ok(Some(patches));
+        }
+        let Some(one) = element(file, at, size)? else { return Ok(None) };
+        let known = matches!(one.id, SEGMENT | CLUSTER);
+        // Внутрь куска без длины заходим: где он кончился, иначе не узнать.
+        let Some(end) = one.end.filter(|_| one.id != SEGMENT) else {
+            if !known {
+                return Ok(None);
+            }
+            at = one.body;
+            continue;
+        };
+        let done = match one.id {
+            TAGS => patches.void(&one),
+            INFO | TRACKS | POINTERS => {
+                if end - one.body > MAX_HEAD {
+                    return Ok(None);
+                }
+                let mut inner = one.body;
+                let mut fine = Some(());
+                while inner < end && fine.is_some() {
+                    let Some(part) = element(file, inner, end)? else { return Ok(None) };
+                    let Some(last) = part.end else { return Ok(None) };
+                    fine = match (one.id, part.id) {
+                        // Время записи, название, имена файлов и контрольная сумма, которая после
+                        // правки уже не сойдётся.
+                        (INFO, 0x4461 | 0x7ba9 | 0x7384 | 0x3c_83ab | 0x3e_83bb | 0xbf) => {
+                            patches.void(&part)
+                        }
+                        // Чем писали. Без этих строк файл считают испорченным, поэтому пробелы.
+                        (INFO, 0x4d80 | 0x5741) => {
+                            if last - part.body > 4096 {
+                                return Ok(None);
+                            }
+                            patches.bytes(part.body, &vec![b' '; (last - part.body) as usize]);
+                            Some(())
+                        }
+                        (POINTERS, 0xbf) => patches.void(&part),
+                        // Указатель на подписи, которых больше нет.
+                        (POINTERS, 0x4dbb) if leads_to_tags(file, &part, last)? => {
+                            patches.void(&part)
+                        }
+                        (TRACKS, 0xae) => pictures_or_sound(file, &part, last)?,
+                        _ => Some(()),
+                    };
+                    inner = last;
+                }
+                fine
+            }
+            // Содержимое куска, у которого нет длины, тоже попадает сюда.
+            _ => Some(()),
+        };
+        let odd = one.id > 0x1000_0000 && one.id != 0x1a45_dfa3 && !known;
+        if done.is_none()
+            || odd && !REST.contains(&one.id) && !matches!(one.id, INFO | TRACKS | TAGS | POINTERS)
+        {
+            return Ok(None);
+        }
+        at = end;
+    }
+    Ok(None)
+}
+
+fn leads_to_tags(file: &impl Bytes, pointer: &Element, end: u64) -> io::Result<bool> {
+    let mut at = pointer.body;
+    while let Some(one) = element(file, at, end)? {
+        let Some(last) = one.end else { break };
+        if one.id == 0x53ab && last - one.body == 4 {
+            let mut id = [0; 4];
+            file.read(one.body, &mut id)?;
+            return Ok(id == [0x12, 0x54, 0xc3, 0x67]);
+        }
+        at = last;
+    }
+    Ok(false)
+}
+
+/// Дорожка с данными камеры лежит среди кадров, и отсюда её не стереть.
+fn pictures_or_sound(file: &impl Bytes, track: &Element, end: u64) -> io::Result<Option<()>> {
+    let mut at = track.body;
+    while at < end {
+        let Some(one) = element(file, at, end)? else { return Ok(None) };
+        let Some(last) = one.end else { return Ok(None) };
+        if one.id == 0x83 {
+            let mut kind = [0];
+            if last - one.body != 1 {
+                return Ok(None);
+            }
+            file.read(one.body, &mut kind)?;
+            // Видео, звук, оба сразу, заставка и субтитры.
+            return Ok(matches!(kind[0], 1 | 2 | 3 | 0x10 | 0x11).then_some(()));
+        }
+        at = last;
+    }
+    Ok(None)
+}
+
+/// AVI: куски с именем и длиной. Описания превращаем в пустое место.
+fn avi(file: &impl Bytes, size: u64) -> io::Result<Option<Patches>> {
+    let mut patches = Patches::default();
+    let mut at = 0;
+    for _ in 0..MAX_BOXES {
+        if at >= size {
+            return Ok(Some(patches));
+        }
+        let mut head = [0; 12];
+        let have = (size - at).min(12) as usize;
+        file.read(at, &mut head[..have])?;
+        let length = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]]));
+        // Куски выровнены по чётным местам, а последний бывает оборван.
+        let end = (at + 8 + length + length % 2).min(size);
+        let name = &head[..4];
+        if have < 8 {
+            patches.zeros(at..size);
+            return Ok(Some(patches));
+        }
+        let inside =
+            name == b"RIFF" || name == b"LIST" && matches!(&head[8..12], b"hdrl" | b"strl");
+        if inside && have == 12 {
+            at += 12;
+            continue;
+        }
+        let film = name == b"LIST" && matches!(&head[8..12], b"movi" | b"odml");
+        if !film && !matches!(name, b"avih" | b"idx1" | b"strh" | b"strf" | b"indx" | b"vprp") {
+            patches.bytes(at, b"JUNK");
+            patches.zeros(at + 8..end);
+        }
+        at = end;
+    }
+    Ok(None)
 }
 
 /// Стирает время создания и правки. Оно лежит в начале трёх разных коробок одинаково.
@@ -629,10 +858,95 @@ mod tests {
         assert_eq!(clean(&packed), Look::Odd);
     }
 
+    fn piece(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let long = (body.len() as u32 | 1 << 28).to_be_bytes();
+        [id, &long, body].concat()
+    }
+
+    pub fn mkv(endless: bool) -> Vec<u8> {
+        let info = [
+            piece(&[0xbf], b"SECR"),
+            piece(&[0x2a, 0xd7, 0xb1], &[15, 66, 64]),
+            piece(&[0x44, 0x61], b"SECRET!!"),
+            piece(&[0x7b, 0xa9], b"SECRET title"),
+            piece(&[0x4d, 0x80], b"SECRET phone"),
+            piece(&[0x57, 0x41], b"SECRET phone 16"),
+        ];
+        let track =
+            |kind: u8| piece(&[0xae], &[piece(&[0xd7], &[1]), piece(&[0x83], &[kind])].concat());
+        let tracks = [track(1), track(2)].concat();
+        let frames = [piece(&[0xe7], &[0]), piece(&[0xa3], b"image"), piece(&[0xa3], b"sound")];
+        let open = |id: &[u8], body: Vec<u8>| {
+            if endless {
+                [id, &[1, 255, 255, 255, 255, 255, 255, 255], &body].concat()
+            } else {
+                piece(id, &body)
+            }
+        };
+        let pointer = |id: &[u8]| piece(&[0x4d, 0xbb], &piece(&[0x53, 0xab], id));
+        let pointers = [pointer(&[0x15, 0x49, 0xa9, 0x66]), pointer(&[0x12, 0x54, 0xc3, 0x67])];
+        let inner = [
+            piece(&[0x11, 0x4d, 0x9b, 0x74], &pointers.concat()),
+            piece(&[0x15, 0x49, 0xa9, 0x66], &info.concat()),
+            piece(&[0x16, 0x54, 0xae, 0x6b], &tracks),
+            open(&[0x1f, 0x43, 0xb6, 0x75], frames.concat()),
+            open(&[0x1f, 0x43, 0xb6, 0x75], frames.concat()),
+            piece(&[0x12, 0x54, 0xc3, 0x67], b"SECRET location"),
+        ];
+        let head = piece(&[0x1a, 0x45, 0xdf, 0xa3], &piece(&[0x42, 0x82], b"webm"));
+        [head, open(&[0x18, 0x53, 0x80, 0x67], inner.concat())].concat()
+    }
+
+    pub fn old_film() -> Vec<u8> {
+        let chunk = |name: &[u8; 4], body: &[u8]| {
+            let mut all = [name, &(body.len() as u32).to_le_bytes()[..], body].concat();
+            all.resize(all.len().next_multiple_of(2), 0);
+            all
+        };
+        let head = [
+            &b"hdrl"[..],
+            &chunk(b"avih", b"size"),
+            &chunk(b"IDIT", b"SECRET day"),
+            &chunk(
+                b"LIST",
+                &[&b"strl"[..], &chunk(b"strh", b"vids"), &chunk(b"strd", b"SECRET")].concat(),
+            ),
+        ];
+        let body = [
+            &b"AVI "[..],
+            &chunk(b"LIST", &head.concat()),
+            &chunk(b"LIST", b"INFOSECRET camera"),
+            &chunk(b"JUNK", b"SECRET"),
+            &chunk(b"LIST", b"moviimagesound"),
+            &chunk(b"idx1", b"index"),
+        ];
+        chunk(b"RIFF", &body.concat())
+    }
+
+    #[test]
+    fn other_films_lose_the_same() {
+        for film in [mkv(false), mkv(true), old_film()] {
+            let Look::Known(clean) = clean(&film) else {
+                panic!("обычное видео не разобрали")
+            };
+            assert_eq!(clean.len(), film.len());
+            assert!(!has(&clean, b"SECR") && !has(&clean, &[0x12, 0x54, 0xc3, 0x67]));
+            assert!(has(&clean, b"image") && has(&clean, b"sound"));
+            assert_eq!(super::tests::clean(&clean), Look::Known(clean.clone()));
+        }
+        // Дорожку с данными камеры и записи видеокамер сами не чистим, а спрашиваем.
+        let mut data = mkv(false);
+        let kind = data.windows(6).position(|part| part == [0x83, 0x10, 0, 0, 1, 1]).unwrap();
+        data[kind + 5] = 0x21;
+        assert_eq!(clean(&data), Look::Odd);
+        let stream: Vec<u8> = (0..188 * 5).map(|at| if at % 188 == 0 { 0x47 } else { 1 }).collect();
+        assert_eq!(clean(&stream), Look::Odd);
+    }
+
     /// Чужой файл бывает каким угодно: разбор не должен ни упасть, ни зависнуть.
     #[test]
     fn spoiled_files_do_not_break_it() {
-        for whole in [film(), photo()] {
+        for whole in [film(), photo(), mkv(false), mkv(true), old_film()] {
             for at in 0..whole.len() {
                 for value in [0, 1, 0x7f, 0xff] {
                     let mut spoiled = whole.clone();
