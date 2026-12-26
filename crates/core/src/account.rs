@@ -211,6 +211,7 @@ impl Core {
         for (id, held) in account.iter().flat_map(|account| &account.files) {
             self.erase_file(*id, held);
         }
+        account.iter().for_each(|account| self.erase_faces(account));
         self.go_offline(&online);
         Ok(())
     }

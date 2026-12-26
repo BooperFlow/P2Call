@@ -6,6 +6,7 @@
 mod account;
 mod chat;
 mod core;
+mod face;
 mod files;
 mod history;
 mod keys;
@@ -32,7 +33,7 @@ pub use p2c_net::explain;
 pub use p2c_shared as shared;
 pub use road::{MediaServer, MediaView};
 pub use shelf::{Disk, FileCard, Folders, file_name, free_place};
-pub use store::{Settings, Trust};
+pub use store::{Design, Palette, Settings, Trust};
 pub use voice::StreamRequest;
 
 /// Код подключения из адреса проекта Supabase и его публичного ключа.

@@ -1,6 +1,7 @@
 // Жизнь без аккаунта: друзья по ссылке и рядом, резервная копия, свои узлы.
 
 import { h, icon, tool } from "./dom.js";
+import { lookPart } from "./faces.js";
 import { app, ask, baseOf, copied, field, notice, please } from "./app.js";
 import { button, confirmed, form, mediaPart, open, text } from "./dialogs.js";
 
@@ -288,7 +289,9 @@ export function openCard() {
     if (await confirmed("Удалить ключ и друзей?", `С этого устройства исчезнут ключ, друзья и переписка с ними. ${about}`, "Удалить")) please("forget_open");
   };
   const when = now.backup && new Date(now.backup).toLocaleDateString("ru", { day: "numeric", month: "long" });
+  const looks = lookPart(OPEN, () => baseOf(OPEN)?.me, { open, button, text });
   const dialog = open("Без аккаунта", [
+    looks.part,
     h("form.stack", { onsubmit: async (event) => { event.preventDefault(); if (await please("set_name", { base: OPEN, name: name.value })) notice("Сохранено"); } },
       h("label.field", "Как вас зовут", h("div.row", name, h("button.button", { type: "submit" }, "Сохранить")))),
     h("section", h("h3", "Резервная копия"), h("p", WARNING), h("p.soft", when ? `Последняя копия: ${when}.${now.unsaved ? " С тех пор друзья изменились." : ""}` : "Копии ещё нет."),
@@ -299,7 +302,7 @@ export function openCard() {
         h("div.actions", button("Вернуть обычные", () => setNodes([])), button("Сохранить узлы", () => setNodes(list()), "main")))),
     mediaPart(OPEN, () => dialog.close()),
     h("section", h("div.actions", button("Удалить ключ и друзей", forget, "danger"))),
-  ]);
+  ], { onclose: looks.stop });
   follow(dialog, () => status.replaceChildren(...(life()?.nodes ?? []).map((node) =>
     h("div.row", h("span.grow.cut", node.address.replace("wss://", "")), h("span.small", { class: node.ready ? "soft" : "warm" }, node.ready ? "На связи" : "Не отвечает")))));
 }

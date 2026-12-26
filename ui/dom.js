@@ -79,12 +79,6 @@ export function tool(name, label, onclick, extra = "") {
   return h("button.tool", { type: "button", title: label, "aria-label": label, onclick, class: extra }, icon(name));
 }
 
-export function face(person, extra = "") {
-  const tint = [...person.id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7) % 6;
-  const letter = [...(person.name || "?")][0].toUpperCase();
-  return h("span.face", { class: `t${tint} ${extra}`, "aria-hidden": "true" }, letter);
-}
-
 /** Текст, в котором адреса сайтов стали ссылками. */
 export function linked(text, open) {
   const parts = [];

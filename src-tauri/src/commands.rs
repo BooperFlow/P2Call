@@ -115,6 +115,16 @@ pub enum Ask {
         base: String,
         name: String,
     },
+    /// Аватарка в base64; пусто — убрать.
+    SetFace {
+        base: String,
+        data: Option<String>,
+    },
+    SetLook {
+        base: String,
+        tint: Option<u8>,
+        about: String,
+    },
     DeleteAccount {
         base: String,
     },
@@ -325,6 +335,7 @@ pub enum Ask {
     MicTest {
         on: bool,
     },
+    MicChannels,
     Autostart {
         on: Option<bool>,
     },
@@ -363,6 +374,16 @@ pub async fn frame(key: String, after: u32, width: u32) -> tauri::ipc::Response 
         None => Vec::new(),
     };
     tauri::ipc::Response::new(frame)
+}
+
+/// Аватарка человека; пустой ответ — её нет.
+#[tauri::command]
+pub async fn face(base: String, user: String) -> tauri::ipc::Response {
+    let read = tokio::task::spawn_blocking(move || {
+        App::get().context("приложение ещё запускается")?.core.face(&base, &user)
+    });
+    let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
+    tauri::ipc::Response::new(data.unwrap_or_default())
 }
 
 /// Фото из переписки, байт в байт; пустой ответ — его здесь нет.
@@ -457,6 +478,11 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         }
         Ask::SignOut { base } => json!(core.sign_out(&base).await?),
         Ask::SetName { base, name } => json!(core.set_name(&base, &name).await?),
+        Ask::SetFace { base, data } => {
+            let data = data.map(|data| share::read_paste(&data)).transpose()?;
+            json!(core.set_face(&base, data)?)
+        }
+        Ask::SetLook { base, tint, about } => json!(core.set_look(&base, tint, about)?),
         Ask::DeleteAccount { base } => json!(core.delete_account(&base).await?),
         Ask::OwnDevices { base } => json!(core.own_devices(&base).await?),
         Ask::RemoveDevice { base, device } => json!(core.remove_device(&base, &device).await?),
@@ -538,6 +564,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::SetSettings { settings } => json!(core.set_settings(*settings)?),
         Ask::Sound => sound().await?,
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),
+        Ask::MicChannels => json!(voice.audio.microphone_channels()),
         Ask::Autostart { on } => autostart(app, on)?,
         Ask::Background { ask } => background(ask).await?,
         Ask::RingScreen { ask } => ring_screen(ask).await?,

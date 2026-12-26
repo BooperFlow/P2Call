@@ -17,6 +17,28 @@ pub struct Profile {
     pub id: String,
     pub username: String,
     pub name: String,
+    /// Только для показа. Сервер внешности не знает, и слушать о ней его нельзя.
+    #[serde(skip_deserializing, skip_serializing_if = "Look::is_plain")]
+    pub look: Look,
+}
+
+/// Как человек выглядит. Рассказывает об этом он сам и напрямую.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// Когда человек её выбрал: новая сменяет старую, но не наоборот.
+    pub at: i64,
+    /// Цвет кружка; пусто — по номеру человека.
+    pub tint: Option<u8>,
+    pub about: String,
+    /// Есть ли аватарка.
+    pub face: bool,
+}
+
+impl Look {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

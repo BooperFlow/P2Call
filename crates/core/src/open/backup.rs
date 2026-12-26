@@ -109,7 +109,7 @@ impl Core {
             account.device = Some(id.clone());
             if !same {
                 let name = clean_name(&copy.name);
-                account.me = Some(Profile { id, username: String::new(), name });
+                account.me = Some(Profile { id, username: String::new(), name, ..Profile::default() });
             }
             for friend in copy.friends {
                 let Ok(key) = PublicKey::parse(&friend.key) else { continue };

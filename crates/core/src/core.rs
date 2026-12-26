@@ -637,6 +637,7 @@ impl Core {
                             id: id.clone(),
                             username: person.username.clone(),
                             name: person.name.clone(),
+                            look: person.worn.look.clone(),
                         },
                         blocked: person.blocked,
                         asks: person.asks && !person.contact,
@@ -654,7 +655,9 @@ impl Core {
                 .iter()
                 .map(|server| self.server_view(&online, account, server, here.get(&server.id)));
             let trust = account.people.get(&online.user).map(|me| me.trust).unwrap_or_default();
-            (account.me.clone().unwrap_or_default(), trust, chats, servers.collect())
+            let me = account.me.clone().unwrap_or_default();
+            let me = Profile { look: account.worn.look.clone(), ..me };
+            (me, trust, chats, servers.collect())
         });
         let connected = *online.connected.lock();
         BaseView { signed: true, online: connected, me, trust, chats, servers, media, ..view }

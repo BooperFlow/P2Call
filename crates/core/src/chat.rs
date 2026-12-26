@@ -87,7 +87,7 @@ impl Core {
                         .filter(|device| PublicKey::parse(&device.key).is_ok())
                         .map(|device| (device.id, device.key))
                         .collect();
-                    let Profile { id, username, name } = card.profile;
+                    let Profile { id, username, name, .. } = card.profile;
                     online.met.lock().insert(id.clone(), Instant::now());
                     let person = account.people.entry(id.clone()).or_default();
                     (person.username, person.name) = (username, name);
@@ -135,10 +135,11 @@ impl Core {
     pub(crate) fn profile(&self, online: &Online, user: &str) -> Profile {
         self.account(online, |account| {
             if let Some(me) = account.me.as_ref().filter(|me| me.id == user) {
-                return me.clone();
+                return Profile { look: account.worn.look.clone(), ..me.clone() };
             }
             let person = account.people.get(user).cloned().unwrap_or_default();
-            Profile { id: user.to_owned(), username: person.username, name: person.name }
+            let Person { username, name, worn, .. } = person;
+            Profile { id: user.to_owned(), username, name, look: worn.look }
         })
     }
 

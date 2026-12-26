@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::{Core, Online, channel, dm, now};
+use crate::face::Fitting;
 use crate::model::*;
 use crate::road::Road;
 use crate::store::{Account, Trust};
@@ -147,6 +148,8 @@ pub(crate) struct Post {
     /// Метки недавних сигналов: один мог прийти и напрямую, и через сервер. Отдельно от
     /// приглашений, чтобы поток сигналов не вытеснил их и старое не приняли снова.
     marks: VecDeque<String>,
+    /// Кого уже звали посмотреть на новую аватарку: пока устройство молчит, второй раз не зовём.
+    offered: BTreeSet<String>,
     next: u64,
 }
 
@@ -170,6 +173,7 @@ struct Peer {
     told: BTreeMap<u64, oneshot::Sender<()>>,
     /// Понимает ли собеседник сигналы внутри соединения: это умеют с 0.6.
     modern: bool,
+    fitting: Fitting,
 }
 
 enum Stage {
@@ -200,6 +204,7 @@ impl Peer {
             flying: BTreeMap::new(),
             told: BTreeMap::new(),
             modern: false,
+            fitting: Fitting::default(),
         }
     }
 
@@ -262,6 +267,40 @@ impl Post {
         let (done, told) = oneshot::channel();
         peer.told.insert(tag, done);
         Some(told)
+    }
+
+    /// Говорит устройству то, что повторять незачем: не дошло сейчас — скажем при новой встрече.
+    pub fn whisper(&mut self, device: &str, body: &Value) {
+        let tag = self.turn();
+        let peer = self.peers.get(&(device.to_owned(), Lane::Letters));
+        if let Some(peer) = peer.filter(|peer| peer.up && peer.modern)
+            && let Stage::Open(link) = &peer.stage
+            && let Ok(data) = serde_json::to_vec(&json!({ "signal": body }))
+        {
+            let _ = link.send(tag, data);
+        }
+    }
+
+    pub fn fitting(&mut self, device: &str) -> &mut Fitting {
+        let known = self.peers.entry((device.to_owned(), Lane::Letters));
+        &mut known.or_insert_with(|| Peer::new("", LAST_PAUSE)).fitting
+    }
+
+    /// Внешность сменилась: возвращает, кому сказать сразу, а остальных можно позвать снова.
+    pub fn show_again(&mut self) -> Vec<(String, String)> {
+        self.offered.clear();
+        let peers = self.peers.iter().filter(|((_, lane), peer)| *lane == Lane::Letters && peer.up);
+        peers.map(|((device, _), peer)| (peer.user.clone(), device.clone())).collect()
+    }
+
+    /// Стоит ли звать устройство ради одной только аватарки.
+    fn may_offer(&mut self, device: &str) -> bool {
+        match self.peers.get(&(device.to_owned(), Lane::Letters)) {
+            Some(Peer { stage: Stage::Open(_), .. }) => false,
+            Some(Peer { stage: Stage::Opening | Stage::Asked { .. }, .. }) => true,
+            Some(peer) if peer.retry > Instant::now() => false,
+            _ => self.offered.insert(device.to_owned()),
+        }
     }
 
     /// Ведёт мост для звонка по соединению с этим устройством, если есть и то и другое.
@@ -402,7 +441,9 @@ impl Core {
     /// Один обход очереди. Возвращает, когда зайти снова.
     async fn deliver(self: &Arc<Self>, online: &Arc<Online>) -> Result<Duration> {
         let waiting = self.account(online, |account| account.outbox.clone());
-        let Some(own) = online.device().filter(|_| !waiting.is_empty()) else { return Ok(QUIET) };
+        let unseen = self.unseen(online);
+        let idle = waiting.is_empty() && unseen.is_empty();
+        let Some(own) = online.device().filter(|_| !idle) else { return Ok(QUIET) };
         let users: BTreeSet<&String> = waiting.iter().flat_map(|parcel| &parcel.to).collect();
         let users: Vec<String> = users.into_iter().cloned().collect();
         if let Err(error) = self.learn(online, &users, false).await {
@@ -432,6 +473,13 @@ impl Core {
                     )?;
                     next = next.min(pause);
                 }
+            }
+        }
+        for (user, device, key) in &unseen {
+            if online.mail.lock().may_offer(device) {
+                let who = (user.as_str(), device.as_str());
+                let pause = self.hand_over(online, &own, who, key, Lane::Letters, &[])?;
+                next = next.min(pause);
             }
         }
         Ok(next)
@@ -580,8 +628,9 @@ impl Core {
         body: &Value,
     ) -> Result<()> {
         if body["hi"] == true {
-            let peers = &mut online.mail.lock().peers;
-            for (_, peer) in peers.iter_mut().filter(|((known, _), _)| *known == device) {
+            let mut mail = online.mail.lock();
+            mail.offered.remove(&device);
+            for (_, peer) in mail.peers.iter_mut().filter(|((known, _), _)| *known == device) {
                 peer.lost = 0;
                 peer.hurry();
                 // Наше приглашение его уже не застало: зовём заново.
@@ -717,6 +766,7 @@ impl Core {
                 event => drop(sender.send(event)),
             };
             peer.modern = way.hard.is_some();
+            peer.fitting = Fitting::default();
             let link = Link::start(doors, tunnel, way, tell);
             if lane == Lane::Files {
                 self.serve(online, &peer.user, link.giver(), wishes);
@@ -757,6 +807,11 @@ impl Core {
             if data["signal"].is_object() {
                 receipt.confirm();
                 let body = data["signal"].take();
+                if body["t"] == "look" {
+                    // Только отсюда: такому же сигналу с сервера верить нельзя.
+                    let known = lane == Lane::Letters;
+                    return if known { self.on_look(online, (user, device), body) } else { Ok(()) };
+                }
                 let signal = json!({ "to": own, "from": user, "device": device, "body": body });
                 self.on_signal(online, signal).await;
                 return Ok(());
@@ -778,6 +833,7 @@ impl Core {
             return Ok(());
         }
         let mut got = None;
+        let meet = matches!(event, LinkEvent::Up) && lane == Lane::Letters;
         {
             let mut mail = online.mail.lock();
             let Some(peer) = mail.known(device, lane, turn) else { return Ok(()) };
@@ -803,6 +859,9 @@ impl Core {
                 }
                 LinkEvent::Message(..) | LinkEvent::Wish(_) | LinkEvent::Frame(_) => {}
             }
+        }
+        if meet {
+            self.say_look(online, user, device);
         }
         if let Some(id) = got {
             let first = self.change_account(online, |account| {

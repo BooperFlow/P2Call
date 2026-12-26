@@ -63,15 +63,18 @@
   ];
   const view = (phase, size, more) => ({ phase, size, done: 0, speed: 0, giving: null, saved: false, ...more });
   const files = { ph: view("here", 5400000), pw: view("loading", 5400000, { done: 2700000, speed: 900000 }), f1: view("offered", 7.5e9), f2: view("here", 48000, { saved: true }) };
-  const processing = { input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true, gate_threshold_db: -45, auto_gain: true, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0 };
+  const processing = { equalizer: Array(10).fill(0), input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true, gate_threshold_db: -45, auto_gain: true, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0 };
   let settings = {
-    audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false },
+    design: { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", own: [] },
+    audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false, channels: {}, output_equalizer: Array(10).fill(0) },
     camera: null, quality: "P720F30", stream_sound: true, encoder: "", notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
   };
   const device = (id, name) => ({ id, name, is_default: true });
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, viewers: 0, people: [], ...more });
   const inCall = (who, more = {}) => ({ device: `d${who.id[0]}`, person: who, linked: true, failed: false, muted: false, camera: null, live: false, stream: null, watching: false, ...more });
   const change = (more) => { Object.assign(state, more); emit("event", { event: "state", data: structuredClone(state) }); };
+  const plain = { at: 0, tint: null, about: "", face: false };
+  const dressUp = (home, more) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, me: { ...one.me, look: { ...plain, ...one.me.look, ...more, at: Date.now() } } } : one)) });
   const changeOpen = (more) => change({ bases: state.bases.map((one) => (one.id === "~" ? { ...one, open: { ...one.open, ...more } } : one)) });
   const changeCall = (more) => change({ call: state.call && { ...state.call, ...more } });
 
@@ -110,6 +113,9 @@
     },
     settings: () => structuredClone(settings),
     set_settings: (args) => { settings = args.settings; },
+    mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: [0.05, 0.8, 0.3, 0] }),
+    set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),
+    set_look: ({ base: home, tint, about }) => dressUp(home, { tint, about }),
     sound: () => ({
       devices: { inputs: [device("mic", "Микрофон USB")], outputs: [device("out", "Наушники")], loopbacks: [device("loop", "Звук системы")] },
       presets: [{ value: processing, label: "Чистый голос", description: "Подходит почти всем" }, { value: { ...processing, noise: "maximum", gate: true }, label: "Шумное место", description: "Кафе, улица, вентилятор" }],
@@ -223,7 +229,7 @@
         // Просьба записывается сразу, а ответ, как и в жизни, приходит чуть позже.
         if (name) window.mock.calls.push([name, inner]);
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
-        if (command === "photo") return picture();
+        if (command === "photo" || command === "face") return picture();
         if (command === "frame") return frame(320, 180);
         return structuredClone(answers[name]?.(inner) ?? null);
       },

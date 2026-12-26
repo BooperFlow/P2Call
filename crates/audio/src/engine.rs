@@ -11,9 +11,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use p2c_shared::{AudioDevices, AudioSettings, MicLevel, VoiceProcessing};
+use p2c_shared::{AudioDevices, AudioSettings, BANDS, MicChannels, MicLevel, VoiceProcessing};
 use parking_lot::Mutex;
 
+#[cfg(not(target_os = "android"))]
+use crate::channels::Channels;
+use crate::dsp::{Equalizer, Limiter};
 use crate::{FRAME, Mixer, VoiceChain, list_devices, to_i16};
 
 #[cfg(target_os = "android")]
@@ -67,6 +70,10 @@ struct Shared {
     playback: Mutex<VecDeque<[f32; FRAME]>>,
     processing: Mutex<VoiceProcessing>,
     processing_version: AtomicU64,
+    #[cfg(not(target_os = "android"))]
+    channels: Channels,
+    /// Эквалайзер наушников: левый, правый и защита от перегрузки.
+    tone: Mutex<([Equalizer; 2], Limiter)>,
     wanted: Mutex<Wanted>,
     master: AtomicU32,
     in_call: AtomicBool,
@@ -78,6 +85,23 @@ struct Shared {
 }
 
 impl Shared {
+    fn set_tone(&self, gains: &[f32; BANDS.len()]) {
+        self.tone.lock().0.iter_mut().for_each(|side| side.configure(gains));
+    }
+
+    fn shape(&self, stereo: &mut [f32; FRAME * 2]) {
+        let (sides, limiter) = &mut *self.tone.lock();
+        if sides[0].is_flat() {
+            return;
+        }
+        for (side, equalizer) in sides.iter_mut().enumerate() {
+            let mut one: [f32; FRAME] = std::array::from_fn(|i| stereo[i * 2 + side]);
+            equalizer.process(&mut one);
+            one.iter().enumerate().for_each(|(i, sample)| stereo[i * 2 + side] = *sample);
+        }
+        limiter.process(stereo);
+    }
+
     /// Сводит очередные 10 мс: стерео, 48 кГц.
     fn render(&self) -> [f32; FRAME * 2] {
         let mut stereo = [0.0; FRAME * 2];
@@ -87,6 +111,7 @@ impl Shared {
         if self.deafened.load(Relaxed) && !self.mic_test.load(Relaxed) {
             stereo.fill(0.0);
         }
+        self.shape(&mut stereo);
         let mono = std::array::from_fn(|i| (stereo[i * 2] + stereo[i * 2 + 1]) / 2.0);
         let mut playback = self.playback.lock();
         // Микрофон мог не открыться — не копим вечно.
@@ -114,6 +139,9 @@ impl AudioEngine {
             playback: Mutex::default(),
             processing: Mutex::new(settings.processing.clone()),
             processing_version: AtomicU64::new(0),
+            #[cfg(not(target_os = "android"))]
+            channels: Channels::new(settings.channels.clone()),
+            tone: Mutex::default(),
             wanted: Mutex::new(Wanted {
                 input: settings.input.clone(),
                 output: settings.output.clone(),
@@ -127,6 +155,7 @@ impl AudioEngine {
             push_to_talk: AtomicBool::new(settings.push_to_talk),
             talking: AtomicBool::new(false),
         });
+        shared.set_tone(&settings.output_equalizer);
         let (commands, inbox) = mpsc::channel();
         platform::watch_devices(&commands);
         let (worker_shared, worker_commands) = (shared.clone(), commands.clone());
@@ -143,6 +172,9 @@ impl AudioEngine {
         self.shared.processing_version.fetch_add(1, Relaxed);
         self.shared.master.store(settings.output_volume.to_bits(), Relaxed);
         self.shared.push_to_talk.store(settings.push_to_talk, Relaxed);
+        self.shared.set_tone(&settings.output_equalizer);
+        #[cfg(not(target_os = "android"))]
+        self.shared.channels.configure(&settings.channels);
         self.update(|w| {
             w.input = settings.input.clone();
             w.output = settings.output.clone();
@@ -169,6 +201,14 @@ impl AudioEngine {
             self.shared.mixer.lock().remove(SELF_SOURCE);
         }
         self.update(|w| w.mic_test = active);
+    }
+
+    /// Каналы открытого микрофона; `None` — он закрыт или каналов не различить.
+    pub fn microphone_channels(&self) -> Option<MicChannels> {
+        #[cfg(target_os = "android")]
+        return None;
+        #[cfg(not(target_os = "android"))]
+        self.shared.channels.view()
     }
 
     /// Захват системного звука для стрима; `None` — остановить.

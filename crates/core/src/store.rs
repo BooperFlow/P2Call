@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::dm;
+use crate::face::Worn;
 use crate::files;
 use crate::keys::{self, Guard};
 use crate::mail::Parcel;
@@ -112,6 +113,11 @@ pub struct Account {
     pub files: BTreeMap<Uuid, Held>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaServer>,
+    /// Своя внешность и то, какую из них видело каждое чужое устройство.
+    #[serde(skip_serializing_if = "Worn::is_plain")]
+    pub(crate) worn: Worn,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) shown: BTreeMap<String, i64>,
 }
 
 /// Файл из переписки: где он лежит или у кого его просить.
@@ -161,6 +167,8 @@ pub struct Person {
     pub secret: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<String>,
+    #[serde(skip_serializing_if = "Worn::is_plain")]
+    pub(crate) worn: Worn,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +246,51 @@ pub struct Settings {
     pub background: bool,
     pub volumes: BTreeMap<String, f32>,
     pub stream_volumes: BTreeMap<String, f32>,
+    pub design: Design,
+}
+
+/// Как выглядит само приложение. Значения выбирает интерфейс, незнакомые он пропускает.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Design {
+    /// `system`, `dark`, `light`, `black` или номер своей темы.
+    pub theme: String,
+    pub accent: String,
+    /// Размер букв в процентах.
+    pub size: u16,
+    /// Сообщения и списки плотнее.
+    pub dense: bool,
+    /// Сообщения облачками, а не лентой.
+    pub bubbles: bool,
+    /// Рисунок позади переписки.
+    pub wall: String,
+    /// Темы, которые человек собрал сам.
+    pub own: Vec<Palette>,
+}
+
+/// Своя тема: три цвета, остальные интерфейс выводит из них.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Palette {
+    pub id: String,
+    pub name: String,
+    pub ground: String,
+    pub text: String,
+    pub accent: String,
+}
+
+impl Default for Design {
+    fn default() -> Self {
+        Self {
+            theme: "system".to_owned(),
+            accent: "mint".to_owned(),
+            size: 100,
+            dense: false,
+            bubbles: false,
+            wall: String::new(),
+            own: Vec::new(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -258,6 +311,7 @@ impl Default for Settings {
             background: true,
             volumes: BTreeMap::new(),
             stream_volumes: BTreeMap::new(),
+            design: Design::default(),
         }
     }
 }
@@ -282,7 +336,7 @@ impl Account {
             }
         }
         for Contact { profile, blocked, at } in known {
-            let Profile { id, username, name } = profile;
+            let Profile { id, username, name, .. } = profile;
             let removed = self.contacts_pending.get(&id) == Some(&false);
             let person = self.people.entry(id.clone()).or_default();
             (person.username, person.name, person.blocked) = (username, name, blocked);
@@ -390,7 +444,12 @@ mod tests {
     #[test]
     fn contacts_follow_the_server_but_own_changes_win() {
         let contact = |id: &str| Contact {
-            profile: Profile { id: id.into(), username: id.into(), name: id.to_uppercase() },
+            profile: Profile {
+                id: id.into(),
+                username: id.into(),
+                name: id.to_uppercase(),
+                ..Profile::default()
+            },
             blocked: false,
             at: 5,
         };

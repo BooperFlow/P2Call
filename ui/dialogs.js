@@ -1,6 +1,9 @@
 // Окошки: люди, серверы, шифрование, стрим и настройки.
 
-import { face, h, icon, tool } from "./dom.js";
+import { ACCENTS, SIZES, THEMES, WALLS, contrast, dress, isPalette, readTheme, themeCode } from "./design.js";
+import { h, icon, tool } from "./dom.js";
+import { channels, equalizer } from "./equalizer.js";
+import { face, lookPart } from "./faces.js";
 import { volume } from "./tiles.js";
 import { app, ask, badge, baseOf, connection, copied, credentials, dm, handle, notice, openChat, please } from "./app.js";
 import { OPEN, forgetFriend, openCard } from "./open.js";
@@ -15,6 +18,43 @@ export function open(title, parts, { wide = false, onclose } = {}) {
   document.body.append(dialog);
   dialog.showModal();
   return dialog;
+}
+
+/** Редактор темы: приложение перекрашивается сразу, а «Отмена» возвращает всё назад.
+ *  `done` получает готовую тему или `null`, если её удалили. */
+function themeEditor(from, done, undo) {
+  const now = getComputedStyle(document.documentElement);
+  const color = (name) => now.getPropertyValue(`--${name}`).trim();
+  const made = { id: from?.id ?? `own-${crypto.randomUUID()}`, name: from?.name ?? "Моя тема", ground: from?.ground ?? color("ground"), text: from?.text ?? color("text"), accent: from?.accent ?? color("mint") };
+  const name = text({ value: made.name, maxLength: 30, oninput: () => (made.name = name.value.trim() || "Моя тема") });
+  const warning = h("p.warm.small", { role: "status" });
+  const show = () => {
+    dress({ ...app.design, theme: made.id, own: [made] });
+    const poor = [contrast(made.text, made.ground) < 4.5 && "Буквы плохо видно на таком фоне", contrast(made.accent, made.ground) < 3 && "Кнопки и отметки сливаются с фоном"].filter(Boolean);
+    warning.textContent = poor.length ? `${poor.join(". ")}.` : "";
+    warning.hidden = !poor.length;
+  };
+  const inputs = [["ground", "Фон"], ["text", "Буквы"], ["accent", "Кнопки и отметки"]].map(([key, label]) => {
+    const input = h("input", { type: "color", value: made[key], "aria-label": label, oninput: () => { made[key] = input.value; show(); } });
+    return { key, input, row: h("label.row.color", h("span.grow", label), input) };
+  });
+  const code = text({ required: false, placeholder: "p2theme:…", oninput: () => {
+    const got = readTheme(code.value);
+    if (!got) return;
+    Object.assign(made, got);
+    name.value = made.name;
+    inputs.forEach(({ key, input }) => (input.value = made[key]));
+    show();
+  } });
+  let kept = false;
+  const finish = (result) => { kept = true; dialog.close(); done(result); };
+  const dialog = open(from ? "Изменить тему" : "Новая тема", [
+    h("p.soft", "Выберите три цвета, остальные приложение подберёт само. Менять их видно сразу."),
+    h("label.field", "Название", name), inputs.map(({ row }) => row), warning,
+    h("label.field", "Или вставьте тему друга", code),
+    h("div.actions", from && button("Удалить", () => finish(null), "danger"), button("Отмена", () => dialog.close()), button("Сохранить", () => finish(made), "main")),
+  ], { onclose: () => kept || undo() });
+  show();
 }
 
 /** Форма в окошке: закрывается, когда всё удалось. */
@@ -75,7 +115,7 @@ export async function personCard(person, device) {
   });
   const blocked = Boolean(chat?.blocked);
   const dialog = open(person.name, [
-    h("div.row", face(person), h("span.soft.grow.cut", handle(person)), badge(base)),
+    h("div.row", face(person, "large"), h("div.grow", h("div.soft.cut", handle(person)), person.look?.about && h("div.about", person.look.about)), badge(base)),
     got && [volume("Громкость голоса", person, false, got.value), volume("Громкость стрима", person, true, got.value)],
     h("div.actions",
       app.chat !== dm(person) && button("Написать", talk),
@@ -240,7 +280,9 @@ export async function baseCard(id) {
     }))));
   drawDevices(own);
 
+  const looks = base.signed && lookPart(id, () => baseOf(id)?.me, { open, button, text });
   const dialog = open(base.name, [
+    looks?.part,
     base.signed && h("form.stack", saving(name, "set_name", (value) => ({ base: id, name: value })), h("label.field", "Как вас зовут", h("div.row", name, save()))),
     h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", "Название базы, его видите только вы", h("div.row", title, save()))),
     h("section", h("h3", "Код подключения"), h("p.soft", "Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт."),
@@ -253,7 +295,7 @@ export async function baseCard(id) {
       base.signed
         ? button("Выйти", act("Выйти из аккаунта?", "Переписка и ключи останутся на этом устройстве, зашифрованные.", "Выйти", "sign_out"))
         : button("Войти", () => { dialog.close(); signIn(base); }, "main"))),
-  ]);
+  ], { onclose: () => looks?.stop?.() });
 }
 
 // ------------------------------------------------------------------ стрим
@@ -311,6 +353,56 @@ export async function settings() {
     return h("label.field", h("span.row", h("span.grow", label), shown), input);
   };
 
+  /** Как выглядит приложение: видно сразу, хранится на этом устройстве. */
+  function design() {
+    const look = options.design;
+    const change = (more) => { Object.assign(look, more); app.design = look; dress(look); save(); };
+    app.design = look;
+    const group = (label, kind, list, name, draw) => {
+      const host = h(kind, { role: "radiogroup", "aria-label": label });
+      const mark = () => [...host.children].forEach((one, index) => one.setAttribute("aria-checked", String(list[index][0] === look[name])));
+      host.append(...list.map((one) => Object.assign(draw(one), { onclick: () => { change({ [name]: one[0] }); mark(); } })));
+      mark();
+      return host;
+    };
+    const tile = ([, title]) => h("button.choice", { type: "button", role: "radio" }, title);
+    const dot = ([, title, color]) => {
+      const one = h("button.swatch", { type: "button", role: "radio", "aria-label": title, title });
+      one.style.setProperty("--dot", color);
+      return one;
+    };
+    const shown = h("span", `${look.size}%`);
+    // Буквы под пальцем не прыгают: размер меняется, когда ползунок отпустили.
+    const size = h("input", { type: "range", min: SIZES[0], max: SIZES[1], step: 5, oninput: () => (shown.textContent = `${size.value}%`), onchange: () => change({ size: Number(size.value) }) });
+    size.value = look.size;
+    const themes = h("div.stack");
+    const drawThemes = () => {
+      const own = (look.own ?? []).filter(isPalette);
+      const chosen = own.find((one) => one.id === look.theme);
+      const host = group("Тема", "div.themes", [...THEMES, ...own.map((one) => [one.id, one.name, one])], "theme", ([id, title, palette]) => {
+        const one = tile([id, title]);
+        if (palette) Object.assign(one.style, { background: palette.ground, color: palette.text, borderColor: palette.accent });
+        return one;
+      });
+      // У своей темы цвет кнопок свой, поэтому выбирать его отдельно незачем.
+      host.addEventListener("click", drawThemes);
+      const edit = (from) => themeEditor(from, (made) => {
+        look.own = [...(look.own ?? []).filter((one) => one.id !== made?.id && one.id !== from?.id), made].filter(Boolean);
+        change({ theme: made?.id ?? "system" });
+        drawThemes();
+      }, () => dress(look));
+      themes.replaceChildren(host,
+        ...(chosen ? [] : [h("div.field", h("div.soft.small", "Цвет"), group("Цвет", "div.swatches", ACCENTS, "accent", dot))]),
+        h("div.actions", chosen && button("Скопировать тему", () => copied(themeCode(chosen))), chosen && button("Изменить тему", () => edit(chosen)), button("Создать тему", () => edit(null))));
+    };
+    drawThemes();
+    return [themes,
+      h("label.field", h("span.row", h("span.grow", "Размер букв"), shown), size),
+      pick("Рисунок в переписке", WALLS, look.wall, (wall) => change({ wall })),
+      check("Сообщения облачками", null, look.bubbles, (bubbles) => change({ bubbles })),
+      check("Плотнее", "На экран помещается больше сообщений и людей", look.dense, (dense) => change({ dense }))];
+  }
+
   /** Чем сжимать видео. Обычно решает приложение, а здесь можно решить самому. */
   function encoder(cards, value) {
     const able = cards.filter((card) => card.compresses);
@@ -326,7 +418,7 @@ export async function settings() {
   }
 
   // Пресет — это просто набор значений, поэтому узнаём его по ним.
-  const same = (one, two) => Object.keys(one).every((name) => (typeof one[name] === "number" ? Math.abs(one[name] - two[name]) < 0.01 : one[name] === two[name]));
+  const same = (one, two) => Object.keys(one).every((name) => (Array.isArray(one[name]) ? one[name].every((value, index) => value === two[name]?.[index]) : typeof one[name] === "number" ? Math.abs(one[name] - two[name]) < 0.01 : one[name] === two[name]));
   const presetList = h("div.choices", presets.map((preset) => h("button.choice", { type: "button", onclick: () => { audio.processing = { ...preset.value }; save(); drawFine(); } }, h("div", preset.label), h("div.soft.small", preset.description))));
   const markPreset = () => presets.forEach((preset, index) => presetList.children[index].setAttribute("aria-pressed", String(same(preset.value, audio.processing))));
   const fine = h("div.stack");
@@ -346,7 +438,12 @@ export async function settings() {
       mark("Выравнивать громкость", null, "auto_gain"),
       range("Усиление микрофона", chain, "input_gain_db", { min: -20, max: 20, step: 1, unit: " дБ" }));
     markPreset();
+    voiceTone.fill();
   }
+  const voiceTone = equalizer("Эквалайзер микрофона", () => audio.processing.equalizer, (gains) => { audio.processing.equalizer = gains; markPreset(); save(); });
+  const heardTone = equalizer("Эквалайзер наушников", () => audio.output_equalizer, (gains) => { audio.output_equalizer = gains; save(); });
+  const mixing = channels(() => audio.channels ?? {}, (device, mix) => { audio.channels = { ...audio.channels }; if (mix) audio.channels[device] = mix; else delete audio.channels[device]; save(); });
+  const mixer = !android && h("details", { ontoggle: () => (mixer.open ? mixing.start() : mixing.stop()) }, h("summary", "Каналы звуковой карты"), h("div.stack", { class: "deep" }, mixing.host));
   drawFine();
 
   let testing = false;
@@ -383,9 +480,13 @@ export async function settings() {
 
   const dialog = open("Настройки", [
     h("div.stack", h("h3", "Аккаунты и базы"), bases, h("div.actions", button("Подключить ещё одну базу", () => { dialog.close(); newBase(); }))),
+    h("section", h("h3", "Оформление"), design()),
     h("section", h("h3", "Микрофон"), !android && [device("Микрофон", devices.inputs, "input"), device("Наушники или колонки", devices.outputs, "output")],
       range("Общая громкость", audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 }),
       presetList, h("details", h("summary", "Настроить самому"), h("div.stack", { class: "deep" }, fine)),
+      h("details", h("summary", "Эквалайзер микрофона"), h("div.stack", { class: "deep" }, voiceTone.part)),
+      h("details", h("summary", "Эквалайзер наушников"), h("div.stack", { class: "deep" }, heardTone.part)),
+      mixer,
       h("div.meter", { "aria-hidden": "true" }, bar), h("div.actions", test)),
     !android && h("section", h("h3", "Стримы"), encoder(cards?.value ?? [], options.encoder ?? "")),
     h("section", h("h3", "Уведомления"), flag("Сообщать о новых сообщениях", null, options, "notify"), flag("Показывать текст сообщения", "Его увидит каждый, кто смотрит на ваш экран", options, "notify_text"),
@@ -403,6 +504,7 @@ export async function settings() {
       document.removeEventListener("level", onLevel);
       document.removeEventListener("update", drawUpdate);
       closed = true;
+      mixing.stop();
       if (testing) please("mic_test", { on: false });
     },
   });

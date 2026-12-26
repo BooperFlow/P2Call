@@ -805,6 +805,123 @@ export default {
     }
   },
 
+  "аватарка: выбрать, сжать и убрать": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open(`?chat=${base}/dm:anna`, size);
+      await page.run("void import('./dialogs.js').then(({ baseCard }) => baseCard(mock.base))");
+      await page.until("!!document.querySelector('.portrait .face .letter')");
+      // Большая и пёстрая: такую сжать труднее всего.
+      await page.run("void (async () => { const c = document.createElement('canvas'); c.width = 1600; c.height = 900; const p = c.getContext('2d'); for (let i = 0; i < 9000; i++) { p.fillStyle = `hsl(${i * 47 % 360} 80% ${20 + i % 60}%)`; p.fillRect(i * 131 % 1600, i * 71 % 900, 40, 30); } const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const data = new DataTransfer(); data.items.add(new File([blob], 'я.png', { type: 'image/png' })); const input = document.querySelector('input[type=file]'); input.files = data.files; input.dispatchEvent(new Event('change')); })()");
+      await page.until("!!document.querySelector('.crop canvas')", "кадрирование");
+      await page.shot(size ? "crop-phone" : "crop");
+      await page.click("dialog button", "Готово");
+      await page.until("window.mock.calls.some(([n]) => n === 'set_face')", "аватарка отправлена");
+      const [{ data }] = await page.called("set_face");
+      const bytes = Buffer.from(data, "base64");
+      assert.ok(bytes.length > 1000 && bytes.length <= 20000, `аватарка весит ${bytes.length}`);
+      assert.equal(bytes.subarray(0, 2).toString("hex"), "ffd8", "это JPEG");
+      await page.until("document.querySelector('.portrait .face img')?.naturalWidth === 160", "аватарка видна");
+      await page.click("dialog summary", "Цвет");
+      await page.click(".swatch[aria-label='Цвет 4']");
+      await page.until("document.querySelector('.swatch[aria-label=\"Цвет 4\"]').getAttribute('aria-checked') === 'true'");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "portrait-phone" : "portrait");
+      await page.click("dialog button", "Убрать");
+      await page.until("!!document.querySelector('.portrait .face .letter')", "снова буква");
+    }
+  },
+
+  "оформление: темы, цвет, размер, облачка": async (page, assert) => {
+    await page.open(`?chat=${base}/dm:anna`);
+    const styles = (name) => page.run(`getComputedStyle(document.documentElement).getPropertyValue('--${name}').trim()`);
+    await page.run("void import('./dialogs.js').then(({ settings }) => settings())");
+    await page.click(".themes .choice", "Светлая");
+    assert.equal(await styles("ground"), "#f8f7f1");
+    await page.click(".swatch[aria-label='Сиреневый']");
+    assert.equal(await styles("mint"), "#6241c4");
+    await page.click(".themes .choice", "Чёрная");
+    assert.equal(await styles("ground"), "#000000");
+    assert.equal(await styles("mint"), "#c4b0ff");
+    await page.run("void (() => { const r = [...document.querySelectorAll('dialog label.field')].find((l) => l.textContent.startsWith('Размер букв')).querySelector('input'); r.value = 130; r.dispatchEvent(new Event('change')); const s = [...document.querySelectorAll('dialog select')].find((l) => l.parentElement.textContent.startsWith('Рисунок')); s.value = 'waves'; s.dispatchEvent(new Event('change')); [...document.querySelectorAll('dialog label.check')].find((l) => l.textContent.startsWith('Сообщения облачками')).querySelector('input').click(); })()");
+    await page.until("window.mock.calls.filter(([n]) => n === 'set_settings').length >= 6");
+    const { design } = (await page.called("set_settings")).at(-1).settings;
+    assert.deepEqual(design, { theme: "black", accent: "violet", size: 130, dense: false, bubbles: true, wall: "waves", own: [] });
+    assert.equal(await page.run("getComputedStyle(document.documentElement).fontSize"), "20.8px");
+    await page.shot("design-settings");
+    await page.run("void document.querySelector('dialog').close()");
+    await page.shot("design-black");
+    for (const [theme, accent, wall] of [["light", "sky", "dots"], ["dark", "amber", "grid"], ["dark", "mint", "glow"]]) {
+      await page.run(`void import('./design.js').then(({ dress }) => dress({ theme: '${theme}', accent: '${accent}', wall: '${wall}', size: 100, bubbles: true }))`);
+      await page.shot(`design-${theme}-${accent}`);
+    }
+  },
+
+  "оформление: своя тема, её код и отмена": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open(`?chat=${base}/dm:anna`, size);
+      const ground = () => page.run("getComputedStyle(document.documentElement).getPropertyValue('--ground').trim()");
+      const before = await ground();
+      const paint = (label, color) => page.run(`void (() => { const i = document.querySelector("input[type=color][aria-label='${label}']"); i.value = '${color}'; i.dispatchEvent(new Event('input')); })()`);
+      await page.run("void import('./dialogs.js').then(({ settings }) => settings())");
+      await page.click("dialog button", "Создать тему");
+      await paint("Фон", "#2b1b3d");
+      assert.equal(await ground(), "#2b1b3d", "видно сразу");
+      await page.click("dialog button", "Отмена");
+      await page.until("document.querySelectorAll('dialog').length === 1");
+      assert.equal(await ground(), before, "отмена возвращает цвета");
+      await page.click("dialog button", "Создать тему");
+      await paint("Фон", "#2b1b3d");
+      await paint("Буквы", "#3a2a4d");
+      await page.until("document.querySelector('p.warm:not([hidden])')?.textContent.includes('Буквы плохо видно')");
+      await paint("Буквы", "#f6ecff");
+      await paint("Кнопки и отметки", "#ff8ad8");
+      await page.until("document.querySelector('p.warm').hidden");
+      await page.shot(size ? "theme-editor-phone" : "theme-editor");
+      await page.click("dialog button", "Сохранить");
+      await page.until("window.mock.calls.some(([n, a]) => n === 'set_settings' && a.settings.design.own.length === 1)");
+      const { design } = (await page.called("set_settings")).at(-1).settings;
+      assert.equal(design.theme, design.own[0].id);
+      assert.deepEqual([design.own[0].ground, design.own[0].text, design.own[0].accent], ["#2b1b3d", "#f6ecff", "#ff8ad8"]);
+      assert.ok(await page.run(inside));
+      const code = await page.run("import('./design.js').then(({ themeCode }) => themeCode({ name: 'Ночь: сирень', ground: '#2B1B3D', text: '#f6ecff', accent: '#ff8ad8' }))");
+      assert.deepEqual(await page.run(`import('./design.js').then(({ readTheme }) => readTheme('${code}'))`), { name: "Ночь: сирень", ground: "#2b1b3d", text: "#f6ecff", accent: "#ff8ad8" });
+      assert.equal(await page.run("import('./design.js').then(({ readTheme }) => readTheme('p2theme:url(x)-f6ecff-ff8ad8:a'))"), null);
+      await page.click("dialog button", "Изменить тему");
+      await page.click("dialog button", "Удалить");
+      await page.until(`getComputedStyle(document.documentElement).getPropertyValue('--ground').trim() === '${before}'`);
+    }
+  },
+
+  "звук: эквалайзер и каналы звуковой карты": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      await page.run("void import('./dialogs.js').then(({ settings }) => settings())");
+      const audio = async () => (await page.called("set_settings")).at(-1).settings.audio;
+      await page.click("dialog summary", "Эквалайзер микрофона");
+      await page.click("[aria-label='Эквалайзер микрофона'] .button", "Разборчивее");
+      await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
+      assert.deepEqual((await audio()).processing.equalizer, [-6, -4, -2, -1, 0, 1, 3, 4, 2, 0]);
+      await page.run("void (() => { const i = document.querySelector(\"[aria-label='Эквалайзер микрофона'] [aria-label='1к Гц']\"); i.value = -7; i.dispatchEvent(new Event('input')); i.dispatchEvent(new Event('change')); })()");
+      await page.until("window.mock.calls.filter(([n]) => n === 'set_settings').length === 2");
+      assert.equal((await audio()).processing.equalizer[5], -7);
+      assert.deepEqual((await audio()).output_equalizer, Array(10).fill(0), "наушники не тронуты");
+      await page.shot(size ? "equalizer-phone" : "equalizer");
+      await page.click("dialog summary", "Эквалайзер микрофона");
+      await page.click("dialog summary", "Каналы звуковой карты");
+      await page.until("document.querySelectorAll('.channel').length === 4", "каналы");
+      await page.run("void document.querySelectorAll('.channel input[type=checkbox]')[0].click()");
+      await page.until("window.mock.calls.filter(([n]) => n === 'set_settings').length === 3");
+      assert.deepEqual((await audio()).channels, { mic: [0, 1, 1, 1] });
+      await page.until("document.querySelectorAll('.channel input[type=checkbox]')[0].checked === false");
+      await page.run("void document.querySelector(\"[aria-label='Громкость канала 2']\").scrollIntoView({ block: 'center' })");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "channels-phone" : "channels");
+      await page.click(".channel ~ .actions .button", "Как было");
+      await page.until("window.mock.calls.filter(([n]) => n === 'set_settings').length === 4");
+      assert.deepEqual((await audio()).channels, {});
+    }
+  },
+
   "файлы: фото за краем ленты грузится заранее": async (page, assert) => {
     await page.open(`?chat=${base}/dm:vera`, phone);
     await page.until("document.querySelector('[data-file=ph] img')?.naturalWidth === 160", "фото показано");

@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use nnnoiseless::DenoiseState;
-use p2c_shared::{MicLevel, NoiseSuppression, VoiceProcessing};
+use p2c_shared::{BANDS, MAX_BAND, MicLevel, NoiseSuppression, VoiceProcessing};
 use sonora::config::{
     AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, NoiseSuppression as ApmNoise,
     NoiseSuppressionLevel,
@@ -26,6 +26,7 @@ pub struct VoiceChain {
     speech: SpeechGate,
     high_pass: Biquad,
     eq: [Biquad; 3],
+    equalizer: Equalizer,
     gate: Gate,
     compressor: Compressor,
     limiter: Limiter,
@@ -41,6 +42,7 @@ impl VoiceChain {
             speech: SpeechGate::new(),
             high_pass: Biquad::identity(),
             eq: [Biquad::identity(); 3],
+            equalizer: Equalizer::default(),
             gate: Gate::new(),
             compressor: Compressor::default(),
             limiter: Limiter::default(),
@@ -89,6 +91,7 @@ impl VoiceChain {
             Biquad::peaking(3_200.0, 0.9, settings.presence_db),
             Biquad::high_shelf(8_000.0, settings.treble_db),
         ];
+        self.equalizer.configure(&settings.equalizer);
         self.settings = settings;
     }
 
@@ -140,6 +143,7 @@ impl VoiceChain {
         for band in &mut self.eq {
             band.process(frame);
         }
+        self.equalizer.process(frame);
         let open = !self.settings.gate
             || self.gate.process(
                 frame,
@@ -310,6 +314,38 @@ impl Biquad {
     }
 }
 
+/// Десятиполосный эквалайзер. Ровные полосы звука не касаются вовсе.
+#[derive(Clone, Default)]
+pub(crate) struct Equalizer {
+    bands: Vec<Biquad>,
+    gains: [f32; BANDS.len()],
+}
+
+impl Equalizer {
+    /// Полоса шириной в октаву.
+    const Q: f32 = std::f32::consts::SQRT_2;
+
+    pub fn configure(&mut self, gains: &[f32; BANDS.len()]) {
+        // Настройки приходят и из-за других движков: щёлкать звуком из-за этого незачем.
+        if self.gains == *gains {
+            return;
+        }
+        self.gains = *gains;
+        let bands = BANDS.into_iter().zip(gains).filter(|(_, db)| db.is_finite() && **db != 0.0);
+        self.bands = bands
+            .map(|(hz, db)| Biquad::peaking(hz, Self::Q, db.clamp(-MAX_BAND, MAX_BAND)))
+            .collect();
+    }
+
+    pub fn is_flat(&self) -> bool {
+        self.bands.is_empty()
+    }
+
+    pub fn process(&mut self, frame: &mut [f32]) {
+        self.bands.iter_mut().for_each(|band| band.process(frame));
+    }
+}
+
 /// Плавный гейт с гистерезисом; в авторежиме следит за уровнем фона.
 struct Gate {
     floor_db: f32,
@@ -375,7 +411,7 @@ impl Compressor {
 }
 
 /// Не даёт сигналу упереться в 0 дБ, что бы ни накрутили выше.
-struct Limiter {
+pub(crate) struct Limiter {
     gain: f32,
 }
 
@@ -386,7 +422,7 @@ impl Default for Limiter {
 }
 
 impl Limiter {
-    fn process(&mut self, frame: &mut [f32]) {
+    pub fn process(&mut self, frame: &mut [f32]) {
         const CEILING: f32 = 0.95;
         for s in frame {
             let needed = if s.abs() * self.gain > CEILING { CEILING / s.abs() } else { 1.0 };
@@ -555,6 +591,7 @@ mod tests {
                 bass_db: 12.0,
                 presence_db: 12.0,
                 treble_db: 12.0,
+                equalizer: [12.0; BANDS.len()],
                 ..preset.processing()
             };
             let mut chain = VoiceChain::new(settings);
@@ -564,6 +601,29 @@ mod tests {
                 assert!(frame.iter().all(|s| s.is_finite() && s.abs() <= 0.95), "{preset:?}");
             }
         }
+    }
+
+    #[test]
+    fn equalizer_moves_only_its_own_band() {
+        let level = |gains: [f32; 10], hz: f32| {
+            let mut equalizer = Equalizer::default();
+            equalizer.configure(&gains);
+            let step = hz * std::f32::consts::TAU / SAMPLE_RATE as f32;
+            let mut s: Vec<f32> = (0..48_000).map(|i| (i as f32 * step).sin()).collect();
+            equalizer.process(&mut s);
+            20.0 * (rms(&s[24_000..]) / std::f32::consts::FRAC_1_SQRT_2).log10()
+        };
+        for (index, hz) in BANDS.into_iter().enumerate() {
+            let mut gains = [0.0; 10];
+            gains[index] = -9.0;
+            assert!((level(gains, hz) + 9.0).abs() < 0.3, "{hz} Гц");
+            // Через две полосы изменений почти не слышно.
+            let far = BANDS[if index < 5 { index + 3 } else { index - 3 }];
+            assert!(level(gains, far).abs() < 0.6, "{hz} Гц задела {far}");
+        }
+        assert!(level([0.0; 10], 1000.0).abs() < 0.01);
+        // Испорченные настройки не должны оглушить.
+        assert!(level([f32::NAN, 900.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 62.0) < 13.0);
     }
 
     #[test]

@@ -106,7 +106,12 @@ pub fn run() {
             #[cfg(target_os = "android")]
             let _ = (window, event);
         })
-        .invoke_handler(tauri::generate_handler![commands::ask, commands::frame, commands::photo])
+        .invoke_handler(tauri::generate_handler![
+            commands::ask,
+            commands::frame,
+            commands::photo,
+            commands::face
+        ])
         .build(tauri::generate_context!())
         .expect("не удалось запустить P2Call");
     #[cfg(target_os = "android")]

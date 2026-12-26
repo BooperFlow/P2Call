@@ -174,6 +174,12 @@ impl Core {
             timer: account.chats.get(&channel(&known.id)).map_or(0, |chat| chat.timer),
             people: speakers(&here, &known.id),
         });
+        let look = |id: &String| match *id == online.user {
+            true => account.worn.look.clone(),
+            false => account.people.get(id).map(|p| p.worn.look.clone()).unwrap_or_default(),
+        };
+        let members = server.members.iter();
+        let members = members.map(|one| Profile { look: look(&one.id), ..one.clone() });
         ServerView {
             id: server.id.clone(),
             name: server.name.clone(),
@@ -181,7 +187,7 @@ impl Core {
             owner: server.owner.clone(),
             invite: server.invite.clone(),
             channels: channels.collect(),
-            members: server.members.clone(),
+            members: members.collect(),
             here: present,
         }
     }

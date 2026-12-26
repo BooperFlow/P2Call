@@ -1,6 +1,8 @@
 // Интерфейс P2Call. Приложение присылает состояние целиком, а страница его рисует.
 
-import { copy, face, h, icon, linked, tool } from "./dom.js";
+import { copy, h, icon, linked, tool } from "./dom.js";
+import { dress } from "./design.js";
+import { face } from "./faces.js";
 import { baseCard, confirmed, newBase, newChannel, newPerson, newServer, personCard, safety, serverCard, settings, signIn, startStream } from "./dialogs.js";
 import { ask, notice, please } from "./link.js";
 import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, term, timerCard } from "./files.js";
@@ -600,7 +602,7 @@ function drawMessages(messages, previous = null, waiting = []) {
       const first = newDay || !talk || previous.from !== from || at - previous.at > 5 * 60 * 1000;
       const person = who(from);
       const odd = body.kind === "unreadable";
-      drawn.push(h("article.message", { class: first ? "first" : "", title: first ? "" : clock(at) },
+      drawn.push(h("article.message", { class: `${first ? "first" : ""} ${from === place(app.chat)?.base.me.id ? "mine" : ""}`, title: first ? "" : clock(at) },
         first && [face(person), h("header", h("strong.cut", person.name), h("time", clock(at)))],
         h("div.text", { class: odd ? "odd" : "" }, body.kind === "file" ? drawFile(person.base ?? place(app.chat).base.id, message.id, body.file) : odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })),
           waiting.includes(message.id) && h("span.waiting", { title: "Уйдёт, когда собеседник будет в сети", "aria-label": "Ещё не доставлено", role: "img", data: { waiting: message.id } }, icon("clock")))));
@@ -1038,7 +1040,7 @@ document.addEventListener("contextmenu", (event) => {
 const start = await ask("start");
 adopt(start.state);
 Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
-ask("settings").then((options) => { app.ringSound = options.ring_sound; }, () => {});
+await ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); }, () => {});
 render();
 requested(start.chat);
 ask("take_invite").then(invited);

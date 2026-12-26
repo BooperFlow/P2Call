@@ -1,4 +1,24 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+/// Середины полос эквалайзера, Гц: по октаве на полосу.
+pub const BANDS: [f32; 10] =
+    [31.0, 62.0, 125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0, 16_000.0];
+/// Насколько полосу можно поднять или убрать, дБ.
+pub const MAX_BAND: f32 = 12.0;
+/// Каналов у звуковой карты бывает и больше, но сводим столько.
+pub const MAX_CHANNELS: usize = 32;
+
+/// Каналы открытого микрофона.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct MicChannels {
+    pub device: String,
+    /// Своя смесь: громкость каждого канала. Пусто — все поровну.
+    pub mix: Vec<f32>,
+    /// Пик каждого канала с прошлого вопроса, 0..1.
+    pub peaks: Vec<f32>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioDevice {
@@ -84,6 +104,8 @@ pub struct VoiceProcessing {
     pub bass_db: f32,
     pub presence_db: f32,
     pub treble_db: f32,
+    /// Полосы [`BANDS`], дБ.
+    pub equalizer: [f32; BANDS.len()],
 }
 
 impl Default for VoiceProcessing {
@@ -143,6 +165,7 @@ impl Preset {
             bass_db: 0.0,
             presence_db: 0.0,
             treble_db: 0.0,
+            equalizer: [0.0; BANDS.len()],
         };
         match self {
             Self::Clear => base,
@@ -194,6 +217,10 @@ pub struct AudioSettings {
     pub processing: VoiceProcessing,
     pub custom_presets: Vec<CustomPreset>,
     pub push_to_talk: bool,
+    /// Как сводить каналы микрофона: устройство → громкость каждого канала.
+    pub channels: BTreeMap<String, Vec<f32>>,
+    /// Эквалайзер того, что слышно в наушниках.
+    pub output_equalizer: [f32; BANDS.len()],
 }
 
 impl Default for AudioSettings {
@@ -205,6 +232,8 @@ impl Default for AudioSettings {
             processing: VoiceProcessing::default(),
             custom_presets: Vec::new(),
             push_to_talk: false,
+            channels: BTreeMap::new(),
+            output_equalizer: [0.0; BANDS.len()],
         }
     }
 }

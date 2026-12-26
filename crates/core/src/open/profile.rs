@@ -42,7 +42,8 @@ impl Core {
             let account = saved.accounts.entry(OPEN.to_owned()).or_default();
             let id = user_id(&account.identity()?.public);
             account.device = Some(id.clone());
-            account.me = Some(Profile { id, username: String::new(), name: name.to_owned() });
+            let name = name.to_owned();
+            account.me = Some(Profile { id, name, ..Profile::default() });
             saved.open = Some(fresh);
             Ok(())
         })?;
@@ -99,6 +100,7 @@ impl Core {
         for (id, held) in account.iter().flat_map(|account| &account.files) {
             self.erase_file(*id, held);
         }
+        account.iter().for_each(|account| self.erase_faces(account));
         for chat in account.iter().flat_map(|account| account.chats.values()) {
             vault.history.lock().forget(&chat.file)?;
         }

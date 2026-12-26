@@ -6,6 +6,8 @@
 mod android;
 #[cfg(target_os = "linux")]
 mod app_sound;
+#[cfg(not(target_os = "android"))]
+mod channels;
 mod deep_filter;
 #[cfg(not(target_os = "android"))]
 mod devices;

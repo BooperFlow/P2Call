@@ -72,7 +72,8 @@ pub(super) fn open_microphone(
     let device = devices::find(id, true).context("микрофон не найден")?;
     let actual = devices::id_of(&device);
     let mut state = MicrophoneState::new(shared.clone());
-    let capture = open_capture(&device, 1, commands, Role::Input, move |frame| {
+    let channels = Some((shared.clone(), actual.clone()));
+    let capture = open_capture(&device, 1, commands, Role::Input, channels, move |frame| {
         if let Ok(frame) = frame.try_into() {
             state.process(frame);
         }
@@ -105,7 +106,7 @@ pub(super) fn open_system(
     let device = devices::find(Some(id), true)
         .filter(|d| devices::id_of(d).as_deref() == Some(id))
         .context("источник пропал")?;
-    let capture = open_capture(&device, 2, commands, Role::System, deliver)?;
+    let capture = open_capture(&device, 2, commands, Role::System, None, deliver)?;
     Ok((Some(id.into()), capture))
 }
 
@@ -131,6 +132,7 @@ fn open_capture(
     out_channels: usize,
     commands: &mpsc::Sender<Command>,
     role: Role,
+    microphone: Option<(Arc<Shared>, Option<String>)>,
     mut deliver: impl FnMut(&[f32]) + Send + 'static,
 ) -> Result<Capture> {
     let supported = device.default_input_config()?;
@@ -140,6 +142,11 @@ fn open_capture(
     if channels == 0 {
         bail!("устройство не сообщило число каналов");
     }
+
+    if let Some((shared, id)) = &microphone {
+        shared.channels.opened(id.as_deref(), channels);
+    }
+    let mix = microphone.map(|(shared, _)| shared);
 
     // Полсекунды запаса: обработка не должна тормозить поток драйвера.
     let (producer, mut consumer) = rtrb::RingBuffer::new(rate as usize / 2 * out_channels);
@@ -173,7 +180,8 @@ fn open_capture(
         }
     })?;
 
-    let mut sink = CaptureSink { producer, wake: thread.thread().clone(), channels, out_channels };
+    let mut sink =
+        CaptureSink { producer, wake: thread.thread().clone(), channels, out_channels, mix };
     let worker = Worker { stop, thread: Some(thread) };
     let error = on_stream_error(commands.clone(), role);
     macro_rules! build {
@@ -201,6 +209,8 @@ struct CaptureSink {
     wake: thread::Thread,
     channels: usize,
     out_channels: usize,
+    /// Как свести каналы микрофона.
+    mix: Option<Arc<Shared>>,
 }
 
 impl CaptureSink {
@@ -213,9 +223,9 @@ impl CaptureSink {
                 break;
             }
             let sample = |i: usize| f32::from_sample_(group[i.min(self.channels - 1)]);
-            if self.out_channels == 1 {
-                let sum: f32 = (0..self.channels).map(sample).sum();
-                let _ = self.producer.push(sum / self.channels as f32);
+            if let Some(shared) = &self.mix {
+                let all = group.iter().map(|one| f32::from_sample_(*one));
+                let _ = self.producer.push(shared.channels.mix(all));
             } else {
                 for channel in 0..self.out_channels {
                     let _ = self.producer.push(sample(channel));

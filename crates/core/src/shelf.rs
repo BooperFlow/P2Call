@@ -152,7 +152,7 @@ pub fn file_name(name: &str) -> String {
 }
 
 /// Размеры картинки, если её можно показать в переписке.
-fn picture(data: &[u8]) -> Option<[u32; 2]> {
+pub(crate) fn picture(data: &[u8]) -> Option<[u32; 2]> {
     use imagesize::ImageType::{Gif, Jpeg, Png, Webp};
     if !matches!(imagesize::image_type(data).ok()?, Gif | Jpeg | Png | Webp) {
         return None;

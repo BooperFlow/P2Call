@@ -1,5 +1,6 @@
 // Отдельное окно с одним стримом. Закрывает его приложение, когда стрим кончается.
 
+import { dress } from "./design.js";
 import { h, icon, tool } from "./dom.js";
 import { ask, please } from "./link.js";
 import { cannotPin, hideWhenIdle, openMenu, volume } from "./tiles.js";
@@ -19,6 +20,7 @@ const bar = h("div.corner.row");
 const tag = h("div.tag", icon("screen"), h("span.cut"));
 root.append(h("section.solo-stage", { ondblclick: () => full(!look?.full), oncontextmenu: (event) => menu(event) }, note, tag, bar));
 hideWhenIdle(document.body);
+ask("settings").then(({ design }) => dress(design), () => {});
 
 async function refresh() {
   look = await ask("window").catch(() => look);
