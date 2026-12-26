@@ -208,10 +208,20 @@
     return (await new Promise((resolve) => canvas.toBlob(resolve))).arrayBuffer();
   }
 
+  // Как в Windows: большие кадры приходят через общую память, и её надо возвращать.
+  const shared = new URLSearchParams(location.search).has("shared") && { given: 0, released: 0 };
+  if (shared) {
+    const webview = {
+      addEventListener: (_, listener) => (shared.arrive = listener),
+      releaseBuffer: () => (shared.released += 1),
+    };
+    window.chrome = { webview };
+  }
+
   const listeners = new Map();
   const emit = (name, payload) => listeners.get(name)?.forEach((listener) => listener({ payload }));
   window.mock = {
-    calls: [], state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
+    calls: [], shared, state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
     fromPhone: (who, text, minutes) => {
       const message = { ...say("me", text, minutes), late: true };
@@ -230,7 +240,12 @@
         if (name) window.mock.calls.push([name, inner]);
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
         if (command === "photo" || command === "face") return picture();
-        if (command === "frame") return frame(320, 180);
+        if (command === "frame") {
+          if (!shared || !args.letter) return frame(320, 180);
+          shared.given += 1;
+          shared.arrive({ additionalData: args.letter, getBuffer: () => frame(320, 180) });
+          return new Uint8Array([1]).buffer;
+        }
         return structuredClone(answers[name]?.(inner) ?? null);
       },
     },

@@ -381,14 +381,23 @@ pub async fn ask(window: tauri::WebviewWindow, ask: Ask) -> Result<Value, String
     answer(app, &window, ask).await.map_err(|error| p2c_core::explain(&error))
 }
 
-/// Кадр видео новее `after`; пустой ответ — нового так и не дождались.
+/// Кадр видео, которого у зрителя ещё не было; пустой ответ — нового так и не дождались. Большой кадр приходит
+/// отдельно под номером `letter`, если страница его назвала.
 #[tauri::command]
-pub async fn frame(key: String, after: u32, width: u32) -> tauri::ipc::Response {
+pub async fn frame(
+    window: tauri::WebviewWindow,
+    key: String,
+    viewer: String,
+    width: u32,
+    letter: u32,
+) -> tauri::ipc::Response {
     let frame = match App::get() {
-        Some(app) => app.core.voice().frame(&key, after, width).await,
+        Some(app) => app.core.voice().frame(&key, &viewer, width).await,
         None => Vec::new(),
     };
-    tauri::ipc::Response::new(frame)
+    // Один байт в ответ: кадр придёт или уже пришёл отдельно.
+    let apart = crate::carry::carry(&window, letter, &frame).await;
+    tauri::ipc::Response::new(if apart { vec![1] } else { frame })
 }
 
 /// Аватарка человека; пустой ответ — её нет.

@@ -14,11 +14,16 @@ use tokio::time::{Instant, timeout_at};
 
 /// Дольше страница не ждёт: стрим мог закончиться, а картинка — уйти с экрана.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// Столько помним зрителя, который больше не просит кадров.
+const GONE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct VideoHub {
     frames: Mutex<HashMap<FrameSource, (u32, Arc<VideoFrame>)>>,
     counter: AtomicU32,
+    /// Какой кадр каждый зритель получил последним: он просит сразу несколько, и повторы ему
+    /// ни к чему.
+    given: Mutex<HashMap<String, (u32, Instant)>>,
     fresh: Notify,
 }
 
@@ -42,43 +47,50 @@ impl VideoHub {
         self.frames.lock().clear();
     }
 
-    /// То же, что [`Self::packet`], но ждёт кадра, если его ещё нет.
-    pub async fn wait(&self, source: FrameSource, after: u32, max_width: u32) -> Vec<u8> {
+    /// Кадр, которого у зрителя ещё не было, уменьшенный примерно до `max_width`. Если такого
+    /// нет, ждёт недолго и возвращает пустоту.
+    pub async fn wait(&self, source: FrameSource, viewer: &str, max_width: u32) -> Vec<u8> {
         let end = Instant::now() + PATIENCE;
         loop {
             // Сначала встаём в очередь, потом смотрим: иначе кадр проскочил бы между ними.
             let fresh = self.fresh.notified();
-            let packet = self.packet(source, after, max_width);
-            if !packet.is_empty() || timeout_at(end, fresh).await.is_err() {
-                return packet;
+            if let Some((number, frame)) = self.take(source, viewer) {
+                return pack(number, &frame, max_width);
+            }
+            if timeout_at(end, fresh).await.is_err() {
+                return Vec::new();
             }
         }
     }
 
-    /// Кадр новее `after`, уменьшенный примерно до `max_width`; пусто, если нового нет.
-    pub fn packet(&self, source: FrameSource, after: u32, max_width: u32) -> Vec<u8> {
-        let Some((number, frame)) = self.frames.lock().get(&source).cloned() else {
-            return Vec::new();
-        };
-        if number == after {
-            return Vec::new();
+    fn take(&self, source: FrameSource, viewer: &str) -> Option<(u32, Arc<VideoFrame>)> {
+        let mut given = self.given.lock();
+        let (number, frame) = self.frames.lock().get(&source).cloned()?;
+        if given.get(viewer).is_some_and(|(last, _)| *last == number) {
+            return None;
         }
-        let (width, height) = (frame.width as usize, frame.height as usize);
-        let factor = (width / max_width.max(16) as usize).clamp(1, 8);
-        let (out_width, out_height) = (width / factor, height / factor);
-        let mut packet = Vec::with_capacity(FRAME_HEADER + i420_len(out_width, out_height));
-        for value in [number, out_width as u32, out_height as u32, frame.rotation] {
-            packet.extend_from_slice(&value.to_le_bytes());
-        }
-        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
-        let (luma, chroma) = frame.data.split_at(width * height);
-        let (u, v) = chroma.split_at(chroma_width * chroma_height);
-        shrink(luma, width, factor, out_width, out_height, &mut packet);
-        let (cw, ch) = (out_width.div_ceil(2), out_height.div_ceil(2));
-        shrink(u, chroma_width, factor, cw, ch, &mut packet);
-        shrink(v, chroma_width, factor, cw, ch, &mut packet);
-        packet
+        given.retain(|_, (_, when)| when.elapsed() < GONE);
+        given.insert(viewer.to_owned(), (number, Instant::now()));
+        Some((number, frame))
     }
+}
+
+fn pack(number: u32, frame: &VideoFrame, max_width: u32) -> Vec<u8> {
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    let factor = (width / max_width.max(16) as usize).clamp(1, 8);
+    let (out_width, out_height) = (width / factor, height / factor);
+    let mut packet = Vec::with_capacity(FRAME_HEADER + i420_len(out_width, out_height));
+    for value in [number, out_width as u32, out_height as u32, frame.rotation] {
+        packet.extend_from_slice(&value.to_le_bytes());
+    }
+    let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+    let (luma, chroma) = frame.data.split_at(width * height);
+    let (u, v) = chroma.split_at(chroma_width * chroma_height);
+    shrink(luma, width, factor, out_width, out_height, &mut packet);
+    let (cw, ch) = (out_width.div_ceil(2), out_height.div_ceil(2));
+    shrink(u, chroma_width, factor, cw, ch, &mut packet);
+    shrink(v, chroma_width, factor, cw, ch, &mut packet);
+    packet
 }
 
 /// Уменьшает плоскость усреднением квадратов `factor × factor`.
@@ -130,11 +142,9 @@ mod tests {
 
     #[test]
     fn packets_have_exact_size_for_any_scale() {
-        let hub = VideoHub::default();
         for (width, height) in [(1920, 1080), (853, 479), (17, 3), (2, 2)] {
-            hub.store(frame(width, height));
             for max in [16, 320, 700, 4000] {
-                let packet = hub.packet(FrameSource::Remote(1), 0, max);
+                let packet = pack(1, &frame(width, height), max);
                 let field = |i: usize| {
                     u32::from_le_bytes(packet[i * 4..i * 4 + 4].try_into().unwrap()) as usize
                 };
@@ -147,12 +157,16 @@ mod tests {
         }
     }
 
+    fn number(packet: &[u8]) -> u32 {
+        u32::from_le_bytes(packet[..4].try_into().unwrap())
+    }
+
     #[tokio::test]
     async fn waiting_ends_with_the_very_next_frame() {
         let hub = Arc::new(VideoHub::default());
         let source = FrameSource::Remote(1);
         hub.store(frame(64, 64));
-        let number = u32::from_le_bytes(hub.packet(source, 0, 100)[..4].try_into().unwrap());
+        let first = number(&hub.wait(source, "я", 100).await);
         let started = Instant::now();
         let late = hub.clone();
         tokio::spawn(async move {
@@ -162,23 +176,54 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
             late.store(frame(64, 64));
         });
-        let packet = hub.wait(source, number, 100).await;
-        assert!(u32::from_le_bytes(packet[..4].try_into().unwrap()) > number);
+        assert!(number(&hub.wait(source, "я", 100).await) > first);
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(55) && waited < PATIENCE, "{waited:?}");
-        let last = u32::from_le_bytes(packet[..4].try_into().unwrap());
-        assert!(hub.wait(source, last, 100).await.is_empty(), "нового нет — ожидание кончается");
+        assert!(hub.wait(source, "я", 100).await.is_empty(), "нового нет — ожидание кончается");
     }
 
-    #[test]
-    fn repeated_and_broken_frames_are_skipped() {
+    #[tokio::test]
+    async fn every_viewer_gets_each_frame_once() {
+        let hub = Arc::new(VideoHub::default());
+        let source = FrameSource::Remote(1);
+        let feed = hub.clone();
+        tokio::spawn(async move {
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                feed.store(frame(64, 64));
+            }
+        });
+        // Двое смотрят один стрим, и каждый просит по два кадра разом.
+        let ask = |viewer: &'static str| {
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                loop {
+                    let packet = hub.wait(source, viewer, 100).await;
+                    if packet.is_empty() {
+                        return got;
+                    }
+                    got.push(number(&packet));
+                }
+            })
+        };
+        let asks = ["я", "я", "окно", "окно"].map(ask);
+        let mut got = Vec::new();
+        for ask in asks {
+            got.push(ask.await.unwrap());
+        }
+        for pair in got.chunks(2) {
+            let mut all = pair.concat();
+            all.sort();
+            assert_eq!(all, (1..=10).collect::<Vec<u32>>());
+        }
+    }
+
+    #[tokio::test]
+    async fn broken_frames_are_skipped() {
         let hub = VideoHub::default();
         let source = FrameSource::Remote(1);
-        assert!(hub.packet(source, 0, 100).is_empty());
-        hub.store(frame(64, 64));
-        let number = u32::from_le_bytes(hub.packet(source, 0, 100)[..4].try_into().unwrap());
-        assert!(hub.packet(source, number, 100).is_empty());
         hub.store(Arc::new(VideoFrame { data: vec![0; 10], ..picture(64, 64) }));
-        assert!(hub.packet(source, number, 100).is_empty());
+        assert!(hub.wait(source, "я", 100).await.is_empty());
     }
 }

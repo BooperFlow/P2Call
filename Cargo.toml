@@ -44,6 +44,8 @@ realfft.opt-level = 3
 tract-core.opt-level = 3
 tract-data.opt-level = 3
 tract-linalg.opt-level = 3
+# Через него кадры стрима попадают на страницу.
+base64.opt-level = 3
 
 [profile.dev.package."*"]
 debug = false
@@ -68,3 +70,5 @@ realfft.opt-level = 3
 tract-core.opt-level = 3
 tract-data.opt-level = 3
 tract-linalg.opt-level = 3
+# Через него кадры стрима попадают на страницу.
+base64.opt-level = 3

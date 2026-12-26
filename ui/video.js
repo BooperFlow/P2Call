@@ -105,6 +105,44 @@ export function parseFrame(buffer) {
   return { number, width, height, rotation, planes };
 }
 
+// Большие кадры приложение присылает отдельно, одним куском: ответ на просьбу для них медленный.
+const letters = new Map();
+let letter = 0;
+
+function arrived(id, buffer, release = () => {}) {
+  const take = letters.get(id);
+  letters.delete(id);
+  if (take) take({ buffer, release });
+  else release();
+}
+
+const shared = window.chrome?.webview;
+const canBeApart = Boolean(shared?.releaseBuffer || Uint8Array.fromBase64);
+window.takeFrame = arrived;
+shared?.addEventListener?.("sharedbufferreceived", (event) => {
+  const buffer = event.getBuffer();
+  arrived(event.additionalData, buffer, () => shared.releaseBuffer(buffer));
+});
+
+/** Кадр и функция, которая возвращает его память; `null` — нового кадра нет. */
+async function askFrame(request) {
+  const id = canBeApart ? (letter = (letter % 0xffffffff) + 1) : 0;
+  const apart = new Promise((resume) => letters.set(id, resume));
+  const answer = window.__TAURI__.core.invoke("frame", { ...request, letter: id }).then(async (data) => {
+    const buffer = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer;
+    if (buffer.byteLength > 16) return { buffer, release() {} };
+    // Кадр отправлен отдельно и вот-вот придёт.
+    if (buffer.byteLength === 1) await sleep(1000);
+    return null;
+  });
+  try {
+    const got = await Promise.race([apart, answer]);
+    return got && { ...parseFrame(got.buffer), release: got.release };
+  } finally {
+    letters.delete(id);
+  }
+}
+
 const sleep = (time) => new Promise((resume) => setTimeout(resume, time));
 
 /**
@@ -112,42 +150,47 @@ const sleep = (time) => new Promise((resume) => setTimeout(resume, time));
  * отдыхать между кадрами: своему предпросмотру все шестьдесят в секунду ни к чему.
  */
 export function playVideo(canvas, key, pause = 0) {
+  const viewer = String(Math.random());
   let alive = true;
   let paint = null;
-  const next = async (after) => {
+  let last = 0;
+  const next = async () => {
     const width = Math.ceil(canvas.clientWidth * (window.devicePixelRatio || 1));
     if (!width || document.hidden) return null;
     // Приложение отвечает, как только появится новый кадр, поэтому спрашивать чаще незачем.
-    const answer = await window.__TAURI__.core.invoke("frame", { key, after, width });
-    const buffer = answer instanceof ArrayBuffer ? answer : new Uint8Array(answer).buffer;
-    return buffer.byteLength > 16 ? parseFrame(buffer) : null;
+    return askFrame({ key, viewer, width });
   };
-  (async () => {
-    let after = 0;
-    let coming = null;
+  const show = (frame) => {
+    // Кадры могут обогнать друг друга в пути, назад картинка не идёт.
+    if (!alive || frame.number < last) return;
+    last = frame.number;
+    paint ??= webglPainter(canvas) ?? plainPainter(canvas);
+    paint(frame);
+    canvas.classList.add("live");
+  };
+  const play = async () => {
     while (alive) {
       try {
-        const frame = await (coming ?? next(after));
-        coming = null;
-        if (!alive) return;
+        const frame = await next();
         if (!frame) {
           await sleep(document.hidden ? 300 : 40);
           continue;
         }
-        after = frame.number;
         if (pause) await sleep(pause);
-        // Следующий кадр просим до рисования этого, чтобы не опоздать к нему.
-        else (coming = next(after)).catch(() => {});
-        paint ??= webglPainter(canvas) ?? plainPainter(canvas);
-        paint(frame);
-        canvas.classList.add("live");
+        try {
+          show(frame);
+        } finally {
+          frame.release();
+        }
       } catch (error) {
         console.error(error);
-        coming = null;
         await sleep(500);
       }
     }
-  })();
+  };
+  // Просим по два кадра сразу: пока один рисуется, другой уже в пути.
+  play();
+  if (!pause) play();
   return () => {
     alive = false;
   };

@@ -288,6 +288,16 @@ export default {
     await page.shot("own-stream");
   },
 
+  "стрим: кадры через общую память, и она возвращается": async (page, assert) => {
+    await page.open("?os=windows&watching&shared");
+    await page.click(".item", "Гостиная");
+    await page.click(".tile button", "Смотреть");
+    await page.until("!!document.querySelector('.tile canvas.live')");
+    await page.until("mock.shared.given > 10");
+    const { given, released } = await page.run("({ ...mock.shared })");
+    assert.ok(given - released <= 4, `не возвращено: ${given - released} из ${given}`);
+  },
+
   "стрим: громкость правой кнопкой, полный экран, отдельное окно": async (page, assert) => {
     const tile = "[...document.querySelectorAll('.tile')].find((e) => e.textContent.includes('Стрим: Анна'))";
     for (const [os, size] of [["windows", undefined], ["android", phone]]) {

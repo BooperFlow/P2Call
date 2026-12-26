@@ -2,6 +2,7 @@
 
 mod app;
 mod backup;
+mod carry;
 mod commands;
 #[cfg(target_os = "android")]
 mod java;

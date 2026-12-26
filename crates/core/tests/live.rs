@@ -393,7 +393,7 @@ async fn private_call_with_a_stream() {
     let state = b.until("стрим", watching).await;
     let key = state.call.unwrap().people[0].stream.clone().unwrap();
     let end = Instant::now() + Duration::from_secs(15);
-    while b.core.voice().frame(&key, 0, 4000).await.is_empty() {
+    while b.core.voice().frame(&key, "зритель", 4000).await.is_empty() {
         assert!(Instant::now() < end, "кадров стрима нет");
         sleep(Duration::from_millis(50)).await;
     }

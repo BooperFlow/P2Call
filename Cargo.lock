@@ -3676,6 +3676,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "webkit2gtk",
+ "webview2-com",
  "windows",
  "zbus",
 ]

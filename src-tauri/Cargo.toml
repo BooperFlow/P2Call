@@ -40,9 +40,11 @@ tauri-plugin-updater = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
 gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
 rfd = { version = "0.18", default-features = false }
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 

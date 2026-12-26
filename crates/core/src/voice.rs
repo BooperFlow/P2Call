@@ -385,9 +385,9 @@ impl Voice {
     }
 
     /// Кадр для интерфейса: `camera` и `screen` — свои, `v<номер>` — чужой.
-    /// Если новее `after` ничего нет, ждёт недолго: иначе страница спрашивала бы впустую
+    /// Если зритель уже всё видел, ждёт недолго: иначе страница спрашивала бы впустую
     /// и опаздывала к каждому кадру.
-    pub async fn frame(&self, key: &str, after: u32, max_width: u32) -> Vec<u8> {
+    pub async fn frame(&self, key: &str, viewer: &str, max_width: u32) -> Vec<u8> {
         let source = match key {
             "camera" => FrameSource::Own(Capture::Camera),
             "screen" => FrameSource::Own(Capture::Screen),
@@ -396,7 +396,7 @@ impl Voice {
                 None => return Vec::new(),
             },
         };
-        self.video.wait(source, after, max_width).await
+        self.video.wait(source, viewer, max_width).await
     }
 
     // ---------------------------------------------------------------- новости от приложения
