@@ -19,6 +19,8 @@ enum Router {
     Home,
     /// Мобильный: порт свой для каждого адреса, и предсказать его нельзя.
     Mobile,
+    /// Тоже мобильный, но порты раздаёт подряд: проходов тогда находится сразу много.
+    Row,
 }
 
 struct Hole {
@@ -39,7 +41,8 @@ type Internet = Arc<Mutex<Net>>;
 
 impl Net {
     fn outside(&mut self, house: usize, inside: SocketAddr, to: SocketAddr) -> SocketAddr {
-        let only = (self.houses[house].0 == Router::Mobile).then_some(to);
+        let router = self.houses[house].0;
+        let only = (router != Router::Home).then_some(to);
         let known = self
             .holes
             .iter_mut()
@@ -49,8 +52,13 @@ impl Net {
             return *address;
         }
         let ip = Ipv4Addr::new(203, 0, 113, 1 + house as u8);
+        let mut next = 20_000;
         let port = loop {
-            let port = u16::from_le_bytes(p2c_crypto::random().unwrap());
+            let port = match router {
+                Router::Row => next,
+                _ => u16::from_le_bytes(p2c_crypto::random().unwrap()),
+            };
+            next += 1;
             if port >= 1024 && !self.holes.contains_key(&SocketAddr::new(ip.into(), port)) {
                 break port;
             }
@@ -76,9 +84,11 @@ async fn house(internet: &Internet, router: Router) -> (usize, SocketAddr) {
         while let Ok((length, inside)) = gate.recv_from(&mut buffer).await {
             let head = usize::from(buffer[0]);
             let to = std::str::from_utf8(&buffer[1..=head]).unwrap().parse().unwrap();
+            let slow;
             let target = {
                 let mut net = internet.lock();
                 let from = net.outside(house, inside, to);
+                slow = net.houses.iter().any(|(router, _)| *router == Router::Row);
                 net.holes
                     .get(&to)
                     .filter(|hole| hole.known.contains(&from))
@@ -87,7 +97,13 @@ async fn house(internet: &Internet, router: Router) -> (usize, SocketAddr) {
             if let Some((gate, inside, from)) = target {
                 let data = &buffer[1 + head..length];
                 let packet = [&[from.len() as u8][..], from.as_bytes(), data].concat();
-                let _ = gate.send_to(&packet, inside).await;
+                // Мобильный интернет не мгновенный, и пакеты в нём обгоняют друг друга.
+                let late = u64::from(p2c_crypto::random::<1>().unwrap()[0]);
+                let late = if slow { 40 + late / 3 } else { 0 };
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(late)).await;
+                    let _ = gate.send_to(&packet, inside).await;
+                });
             }
         }
     });
@@ -105,7 +121,7 @@ async fn doors(internet: &Internet, router: Router) -> Doors {
     let mut net = internet.lock();
     let seen = net.outside(house, inside, stun);
     doors.addresses = vec![seen];
-    doors.hard = router == Router::Mobile;
+    doors.hard = router != Router::Home;
     doors
 }
 
@@ -134,7 +150,14 @@ async fn found(side: &mut Side) -> bool {
 
 async fn talk(one: &mut Side, two: &mut Side) {
     one.link.send(1, vec![7; 5000]).unwrap();
-    two.link.carrier().carry(vec![8; 1200]);
+    // Пакеты звонка никто не повторяет: как и настоящий звонок, шлём их один за другим.
+    let carrier = two.link.carrier();
+    let calling = tokio::spawn(async move {
+        loop {
+            carrier.carry(vec![8; 1200]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
     loop {
         match timeout(Duration::from_secs(5), two.events.recv()).await.unwrap().unwrap() {
             Event::Message(data, receipt) => {
@@ -142,7 +165,7 @@ async fn talk(one: &mut Side, two: &mut Side) {
                 receipt.confirm();
                 break;
             }
-            Event::Up => {}
+            Event::Up | Event::Frame(_) | Event::Delivered(_) => {}
             other => panic!("{other:?}"),
         }
     }
@@ -154,6 +177,7 @@ async fn talk(one: &mut Side, two: &mut Side) {
             other => panic!("{other:?}"),
         }
     }
+    calling.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -179,6 +203,33 @@ async fn mobile_network_is_reached_by_guessing_the_port() {
         let (mut one, mut two) = if mobile_first { meet(mobile, home) } else { meet(home, mobile) };
         assert_eq!(tokio::join!(found(&mut one), found(&mut two)), (true, true));
         println!("дорога нашлась за {:?}", started.elapsed());
+        talk(&mut one, &mut two).await;
+        talk(&mut two, &mut one).await;
+    }
+}
+
+/// Проходов нашлось сразу несколько: оба должны остановиться на одном и том же, иначе один будет
+/// говорить в закрытую дверь.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_sides_settle_on_the_same_hole() {
+    for mobile_first in [true, false, true, false] {
+        let internet = Internet::default();
+        let mobile = doors(&internet, Router::Row).await;
+        let home = doors(&internet, Router::Home).await;
+        {
+            // Главный сокет не закрывают никогда, и с ним ошибку было бы не видно: прячем его.
+            let mut net = internet.lock();
+            let known = HashSet::from([home.addresses[0]]);
+            let inside = mobile.wires[0].local().unwrap().port();
+            let inside = SocketAddr::new([127, 0, 0, 1].into(), inside);
+            let only = Some(home.addresses[0]);
+            net.holes.insert(
+                "203.0.113.1:50000".parse().unwrap(),
+                Hole { house: 0, inside, known, only },
+            );
+        }
+        let (mut one, mut two) = if mobile_first { meet(mobile, home) } else { meet(home, mobile) };
+        assert_eq!(tokio::join!(found(&mut one), found(&mut two)), (true, true));
         talk(&mut one, &mut two).await;
         talk(&mut two, &mut one).await;
     }

@@ -52,6 +52,11 @@ impl Tunnel {
         Ok([number.to_le_bytes().as_slice(), &sealed].concat())
     }
 
+    /// Наибольший номер среди подлинных пакетов: по нему видно, что пакет не опоздал.
+    pub fn newest(&self) -> u64 {
+        self.newest
+    }
+
     pub fn open(&mut self, packet: &[u8]) -> Result<Vec<u8>> {
         let (number, sealed) = packet.split_first_chunk::<NUMBER>().context("пакет обрезан")?;
         let number = u64::from_le_bytes(*number);

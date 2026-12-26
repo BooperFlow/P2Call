@@ -22,6 +22,8 @@ const PLAIN: Duration = Duration::from_millis(900);
 /// Сколько портов перебираем за один раз и как далеко от увиденных ищем в первую очередь.
 const GUESSES: usize = 16;
 const NEARBY: u16 = 64;
+/// Сколько повторять собеседнику, на каком из проходов остановились.
+const SETTLING: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_millis(150);
 /// Роутер забывает о соединении, если по нему долго ничего не идёт.
 const KEEP: Duration = Duration::from_secs(12);
@@ -134,6 +136,7 @@ impl Link {
                 addresses,
                 relays,
                 path: None,
+                settled: None,
                 carried: None,
                 up: false,
                 started: now,
@@ -292,6 +295,8 @@ struct Work {
     swarm: Option<Swarm>,
     /// Адрес, с которого нам ответили, и через что ему писать.
     path: Option<(Via, SocketAddr)>,
+    /// Когда закрыли остальные проходы роя.
+    settled: Option<Instant>,
     /// Когда в последний раз шёл пакет звонка.
     carried: Option<Instant>,
     up: bool,
@@ -439,6 +444,9 @@ impl Work {
                 _ => None,
             });
         }
+        if self.settled.is_some_and(|when| now - when < SETTLING) {
+            self.say(&[PING]).await?;
+        }
         if now - self.heard > SILENT {
             bail!("собеседник пропал");
         }
@@ -469,6 +477,16 @@ impl Work {
             fetch.beat(now);
         }
         self.fetch().await
+    }
+
+    /// Подбирая порт, можно попасть сразу в несколько проходов. Собеседник оставит один и закроет
+    /// остальные, поэтому пишем ему туда, откуда пришло самое свежее. Чужой так увести нас не
+    /// может: свежим бывает только подлинный пакет.
+    fn follow(&mut self, from: SocketAddr, via: Via) {
+        let guessed = self.guess.is_some() && !self.doors.hard;
+        if guessed && self.up && !self.is_weak() && !self.is_detour(via, from) {
+            self.path = Some((via, from));
+        }
     }
 
     /// Дорога идёт через чужой или свой посредник: хорошо бы найти прямую.
@@ -572,7 +590,11 @@ impl Work {
     /// `false` — собеседник попрощался.
     async fn hear(&mut self, sealed: &[u8], from: SocketAddr, via: Via) -> Result<bool> {
         // Чужие пакеты и опоздавшие ответы STUN просто не откроются.
+        let newest = self.tunnel.newest();
         let Ok(data) = self.tunnel.open(sealed) else { return Ok(true) };
+        if self.tunnel.newest() > newest {
+            self.follow(from, via);
+        }
         let Some((kind, rest)) = data.split_first() else { return Ok(true) };
         self.heard = Instant::now();
         match *kind {
@@ -601,6 +623,8 @@ impl Work {
                             Via::Swarm(index) => Some(index),
                             _ => None,
                         });
+                        self.settled = Some(self.heard);
+                        self.say(&[PING]).await?;
                     }
                 }
                 if !self.up {
