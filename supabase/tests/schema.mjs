@@ -166,6 +166,7 @@ await fails('не участник пишет', () => send(c, dc, txt, [{ id: mi
 check('чат голосового канала', (await send(a, da, vox, [{ id: mid, to: db1, body: 'q' }])) === 1);
 for (const [n, q, args] of [
   ['rename', 'select rename_server($1,$2)', [s, 'x']],
+  ['face', 'select set_server_face($1,$2)', [s, 'a'.repeat(64)]],
   ['invite', 'select renew_invite($1)', [s]],
   ['kick', 'select kick_member($1,$2)', [s, a]],
   ['channel', 'select create_channel($1,$2,$3)', [s, 'x', 'text']],
@@ -174,6 +175,14 @@ for (const [n, q, args] of [
   ['del', 'select delete_server($1)', [s]],
 ])
   await fails('не владелец: ' + n, () => as(b, q, args), 'owner_only');
+const mark = '0af9'.repeat(16);
+check('картинки сначала нет', (await one(b, 'select my_servers()'))[0].face === null);
+await as(a, 'select set_server_face($1,$2)', [s, mark]);
+check('отпечаток видят участники', (await one(b, 'select my_servers()'))[0].face === mark);
+await fails('отпечаток картинки, а не она сама', () => as(a, 'select set_server_face($1,$2)', [s, 'a'.repeat(500)]), 'servers_face_check');
+await fails('картинка без входа', () => as(null, 'select set_server_face($1,$2)', [s, mark], 'anon'), 'permission denied');
+await as(a, 'select set_server_face($1,null)', [s]);
+check('картинку убрали', (await one(b, 'select my_servers()'))[0].face === null);
 await fails('владелец не уходит', () => as(a, 'select leave_server($1)', [s]), 'owner_stays');
 await fails('себя не выгнать', () => as(a, 'select kick_member($1,$2)', [s, a]), 'owner_stays');
 const ch = await one(a, 'select create_channel($1,$2,$3)', [s, 'игры', 'voice']);

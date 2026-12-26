@@ -2,7 +2,7 @@
 
 import { h, icon, tool } from "./dom.js";
 import { channels, equalizer } from "./equalizer.js";
-import { face, lookPart, showFace } from "./faces.js";
+import { crestPart, face, lookPart, showFace } from "./faces.js";
 import { appearance, lookButton } from "./look.js";
 import { volume } from "./tiles.js";
 import { app, ask, badge, baseOf, connection, copied, credentials, dm, handle, notice, openChat, please } from "./app.js";
@@ -146,39 +146,74 @@ export function renameChannel(server, channel) {
   title.select();
 }
 
+/** Код и как его передать. */
+function invitation(server) {
+  const code = h("div.code", server.invite);
+  const part = h("div.stack", h("p.soft", "Передайте код. На сервер входят через «+» в полосе слева. Подойдёт он тем, у кого подключена эта же база."), code,
+    h("div.actions", server.mine && button("Сменить код", async () => {
+      const got = await please("renew_invite", { base: server.base, server: server.id });
+      if (got) code.textContent = got.value;
+    }), button("Скопировать", () => copied(code.textContent), "main")));
+  return { part, code };
+}
+
+export const inviteCard = (server) => open(`Пригласить в «${server.name}»`, invitation(server).part);
+
 export function serverCard(server) {
   const { base, id } = server;
   const act = (title, about, yes, name) => async () => {
     dialog.close();
     if (await confirmed(title, about, yes)) please(name, { base, server: id });
   };
-  const invite = h("div.code", server.invite);
   const kick = async (person) => {
-    dialog.close();
     if (await confirmed(`Исключить ${person.name}?`, "Приглашение сменится, и по старому коду вернуться не получится.", "Исключить")) please("kick", { base, server: id, user: person.id });
   };
-  const rename = () => {
-    dialog.close();
-    const title = text({ maxLength: 60, value: server.name });
-    form("Переименовать сервер", h("label.field", "Название", title), "Сохранить", () => ask("rename_server", { base, server: id, title: title.value }));
+  const title = text({ maxLength: 60, value: server.name });
+  const name = server.mine
+    ? h("form.row", { onsubmit: async (event) => { event.preventDefault(); if (await please("rename_server", { base, server: id, title: title.value })) notice("Сохранено"); } }, title, h("button.button", { type: "submit" }, "Сохранить"))
+    : h("h3.cut", server.name);
+  title.setAttribute("aria-label", "Название");
+  const picture = crestPart(server, { open, button });
+  const invite = invitation(server);
+  const amount = h("h3");
+  const list = h("div.choices");
+  const find = h("input", { type: "text", placeholder: "Найти участника", "aria-label": "Найти участника", autocomplete: "off", spellcheck: false, oninput: () => draw(server) });
+  const draw = (now) => {
+    server = now;
+    const wanted = find.value.trim().toLocaleLowerCase("ru");
+    const own = baseOf(base).me.id;
+    const here = (person) => person.id === own || now.here.includes(person.id);
+    const people = now.members.filter((person) => `${person.name} ${person.username}`.toLocaleLowerCase("ru").includes(wanted))
+      .sort((one, two) => here(two) - here(one) || one.name.localeCompare(two.name, "ru"));
+    amount.textContent = `Участники: ${now.members.length}, в сети ${now.members.filter(here).length}`;
+    find.hidden = now.members.length < 9;
+    list.replaceChildren(...(people.length ? people.map((person) => h("div.row",
+      h("button.item.grow", { type: "button", onclick: () => { dialog.close(); personCard(person); } }, face(person, `small ${here(person) ? "here" : ""}`), h("span.grow.cut", person.name), person.id === now.owner && h("span.soft.small", "владелец")),
+      now.mine && person.id !== now.owner && tool("close", `Исключить ${person.name}`, () => kick(person)))) : [h("p.hint", "Никого не нашлось")]));
   };
-  const dialog = open(server.name, [
+  const follow = () => {
+    const now = baseOf(base)?.servers.find((known) => known.id === id);
+    if (!now) return dialog.close();
+    // Свежее имя подставляем, только если его сейчас не правят.
+    if (now.name !== server.name && title.value === server.name) title.value = now.name;
+    if (now.face !== server.face) picture.draw(now);
+    invite.code.textContent = now.invite;
+    draw(now);
+  };
+  draw(server);
+  document.addEventListener("state", follow);
+  const dialog = open(server.mine ? "Настройки сервера" : "О сервере", [
     badge(base),
-    h("div.stack", h("h3", "Приглашение"), invite,
-      h("div.actions", server.mine && button("Сменить код", async () => {
-        const got = await please("renew_invite", { base, server: id });
-        if (got) invite.textContent = got.value;
-      }), button("Скопировать", () => copied(invite.textContent), "main"))),
-    h("section", h("h3", `Участники: ${server.members.length}`),
-      h("div.choices", server.members.map((person) => h("div.row",
-        h("button.item.grow", { type: "button", onclick: () => { dialog.close(); personCard(person); } }, face(person, `small ${server.here.includes(person.id) ? "here" : ""}`), h("span.grow.cut", person.name), person.id === server.owner && h("span.soft.small", "владелец")),
-        server.mine && person.id !== server.owner && tool("close", `Исключить ${person.name}`, () => kick(person)))))),
+    h("div.portrait", picture.look, h("div.grow.stack", name, picture.acts)),
+    server.mine && h("p.soft.small", "Картинка сжимается до 20 КБ и расходится между участниками напрямую. В базе хранится только её отпечаток."),
+    h("section", h("h3", "Приглашение"), invite.part),
+    h("section", amount, find, list),
     h("section", h("label.row", h("input", { type: "checkbox", checked: server.shown === true, onchange: (event) => please("show_address", { base, server: id, on: event.target.checked }) }),
       h("span.grow", "Показывать участникам мой IP-адрес", h("div.soft.small", "Нужно для прямого соединения. Тем, с кем у вас есть личная переписка, он виден и так.")))),
     h("section", h("div.actions", server.mine
-      ? [button("Переименовать", rename), button("Удалить сервер", act(`Удалить «${server.name}»?`, "Сервер и его каналы исчезнут у всех участников.", "Удалить сервер", "delete_server"), "danger")]
+      ? button("Удалить сервер", act(`Удалить «${server.name}»?`, "Сервер и его каналы исчезнут у всех участников.", "Удалить сервер", "delete_server"), "danger")
       : button("Выйти с сервера", act(`Выйти с «${server.name}»?`, "Вернуться можно будет по приглашению.", "Выйти", "leave_server"), "danger"))),
-  ]);
+  ], { onclose: () => document.removeEventListener("state", follow) });
 }
 
 // ------------------------------------------------------------------ базы
@@ -228,7 +263,7 @@ export function mediaPart(base, close) {
   if (!media) return h("section", h("h3", "Медиасервер"), h("p.soft", about), h("div.actions", button("Подключить медиасервер", () => { close(); newMedia(base); })));
   const always = h("input", { type: "checkbox", checked: media.always, onchange: async () => { if (!(await please("always_media", { base, always: always.checked }))) always.checked = !always.checked; } });
   return h("section", h("h3", "Медиасервер"),
-    h("div.row", h("span.grow.cut", media.host), h("span.small", { class: media.found ? "soft" : "warm" }, media.found ? "Подключён" : "Адрес не находится")),
+    h("div.row", h("span.grow.cut", media.host), h("span.small", { class: media.found ? "soft" : "warm" }, media.found ? "Адрес найден" : "Адрес не находится")),
     h("label.check", always, h("span", ALWAYS, h("div.soft.small", media.always ? "Прямых соединений в этой базе нет" : "Сейчас он помогает, только если напрямую не вышло"))),
     h("div.actions", button("Отключить медиасервер", async () => { close(); if (await please("drop_media", { base })) notice("Медиасервер отключён"); })));
 }

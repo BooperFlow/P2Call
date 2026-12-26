@@ -260,6 +260,7 @@ export default {
     await page.until("document.querySelectorAll('.tile').length === 4");
     assert.deepEqual(await page.called("join"), [{ base, server: "s1", channel: "room" }]);
     assert.ok(await page.run("document.querySelector('.composer').getBoundingClientRect().width > 200"), "чат виден рядом со звонком");
+    assert.ok(await page.run("document.querySelector('.beside').hidden"), "в разговоре место отдано стриму");
     await page.shot("voice");
     await page.click(".tile button", "Смотреть");
     await page.until("!!document.querySelector('.tile canvas.live')");
@@ -278,6 +279,23 @@ export default {
     await page.until("getComputedStyle(document.querySelector('.talk')).display === 'none'");
     await page.click(".controls button[aria-label='Выйти']");
     await page.until("document.querySelector('.stage').hidden && getComputedStyle(document.querySelector('.talk')).display !== 'none'");
+  },
+
+  "голосовой канал: чат без входа в разговор": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      await page.click(".rail .spot[aria-label^='Друзья']");
+      await page.click("[aria-label='Чат канала «Гостиная» без входа в разговор']");
+      await page.until("document.querySelector('.head h2')?.textContent === 'Гостиная' && document.querySelector('.composer').getBoundingClientRect().width > 200");
+      assert.deepEqual(await page.called("join"), [], "в разговор не вошли");
+      await page.shot(size ? "voice-chat-phone" : "voice-chat");
+      await page.type(".composer textarea", "я только почитать");
+      await page.click(".composer .send");
+      await page.until("window.mock.calls.some(([n]) => n === 'send')");
+      assert.equal((await page.called("send"))[0].chat, "ch:room");
+      await page.click(".head button", "Войти");
+      await page.until("window.mock.calls.some(([n]) => n === 'join')");
+    }
   },
 
   "камера: перевернуть на телефоне, выбрать на компьютере": async (page, assert) => {
@@ -579,12 +597,12 @@ export default {
       assert.equal(await page.run("document.querySelectorAll('.rail .spot.person').length"), 2);
       await page.shot(`${name}-server`);
       await page.click(".fold", "Текстовые каналы");
-      assert.deepEqual(await page.run(`${rows}.filter((name) => name.startsWith('канал'))`), ["канал 4", "канал 6", "канал 7", "канал 8"]);
+      assert.deepEqual(await page.run(`${rows}.filter((name) => name.startsWith('канал'))`), [...(name === "crowd" ? ["канал 1"] : []), "канал 4", "канал 6", "канал 7", "канал 8"], "открытый и непрочитанный видны и в свёрнутом");
       await right(".list .item", "канал 4");
       await page.click(".menu .item", "Отметить прочитанным");
       await page.until("!document.querySelector('.list .item.fresh')");
       await page.click(".fold", "Не в сети");
-      await page.until("[...document.querySelectorAll('.list .item')].some((e) => e.textContent.includes('Варя 3'))");
+      await page.until("[...document.querySelectorAll('.side .item, .beside .item')].some((e) => e.textContent.includes('Варя 3'))");
       // Поиск находит людей, каналы и серверы, и всё можно сделать с клавиатуры.
       await page.key("body", "k", { ctrlKey: true, code: "KeyK" });
       await page.type(".switcher input", "алена 2");
@@ -687,14 +705,31 @@ export default {
 
   "сервер: приглашение, исключение, канал": async (page, assert) => {
     await page.open();
-    await serverMenu(page, "Участники и приглашение");
+    await page.click(".rail .spot[aria-label^='Друзья']");
+    // Пустого экрана нет: первый чат открыт сам, а участники стоят рядом.
+    await page.until("document.querySelector('.head h2')?.textContent === 'общий'");
+    assert.match(await page.text(".beside"), /В сети.*Анна/s);
+    assert.doesNotMatch(await page.text(".side .list"), /В сети/);
+    await page.shot("server-open");
+    await page.click(".head [aria-label='Скрыть участников']");
+    await page.until("document.querySelector('.beside').hidden");
+    assert.match(await page.text(".side .list"), /В сети/);
+    await page.click(".head [aria-label='Показать участников']");
+    await page.until("!document.querySelector('.beside').hidden");
+    await page.click("[aria-label='Пригласить людей']");
+    await page.until("document.querySelector('dialog .code')?.textContent === 'abcd-efgh-jkmn'");
+    await page.shot("invite");
+    await page.click("dialog [aria-label='Закрыть']");
+    await serverMenu(page, "Настроить сервер");
     await page.until("document.querySelector('dialog .code')?.textContent === 'abcd-efgh-jkmn'");
     await page.shot("server");
+    assert.ok(await page.run("(() => { const list = document.querySelector('dialog .choices'); return list.scrollWidth <= list.clientWidth; })()"), "длинное имя не растягивает список");
     await page.click("dialog button", "Сменить код");
     await page.until("document.querySelector('dialog .code').textContent === 'new1-new2-new3'");
     await page.click("dialog button[aria-label='Исключить Борис']");
     await page.click("dialog button.danger", "Исключить");
-    await page.until("window.mock.calls.some(([n]) => n === 'kick')");
+    await page.until("window.mock.calls.some(([n]) => n === 'kick') && document.querySelectorAll('dialog').length === 1");
+    await page.click("dialog [aria-label='Закрыть']");
     await serverMenu(page, "Новый канал");
     await page.type("dialog input", "Кино");
     await page.run("void (document.querySelector('dialog select').value = 'voice')");
@@ -1071,6 +1106,12 @@ export default {
       await page.run("void import('./design.js').then(({ dress, PLAIN }) => dress({ ...PLAIN, bubbles: true, sides: true, names: true, theme: 'light', spread: true, paper: { kind: 'picture', picture: '11111111-2222-4333-8444-555555555555' } }))");
       await page.until("document.querySelector('.frame').style.background.includes('blob:')");
       await page.shot(`paper-spread${tail}`);
+      if (!tail) {
+        await page.click(".rail .spot[aria-label^='Друзья']");
+        await page.until("!document.querySelector('.beside').hidden");
+        assert.match(await page.run("getComputedStyle(document.querySelector('.beside')).backgroundColor"), /\/ 0\.82/, "картинка видна и под участниками");
+        await page.shot("paper-spread-server");
+      }
     }
     // Фон одного чата другие не меняет.
     await page.open(`?chat=${base}/dm:anna`);
@@ -1091,6 +1132,58 @@ export default {
     await page.click("dialog button", "Как во всех чатах");
     await page.until("!document.querySelector('.talk').classList.contains('papered')");
     assert.deepEqual((await design()).papers, {});
+  },
+
+  "колонки: шапки и нижние строки стоят вровень": async (page, assert) => {
+    const edges = (list, side) => page.run(`${JSON.stringify(list)}.map((one) => Math.round(document.querySelector(one).getBoundingClientRect().${side} * 2) / 2)`);
+    for (const query of ["", "?bases=2", "?crowd"]) {
+      await page.open(query);
+      await page.click(".rail .spot[aria-label^='Друзья']");
+      await page.until("!document.querySelector('.beside').hidden");
+      const tops = await edges([".nav-top", ".head", ".beside > header"], "bottom");
+      assert.equal(new Set(tops).size, 1, `низ шапок: ${tops}`);
+      const feet = await edges([".side > .bar", ".composer"], "top");
+      assert.equal(new Set(feet).size, 1, `верх нижних строк: ${feet}`);
+      await page.click(".rail .home");
+      const home = await edges([".nav-top", ".head"], "bottom");
+      if (await page.run("!document.querySelector('.head').hidden")) assert.equal(home[0], home[1], `личные: ${home}`);
+    }
+    await page.open(`?chat=${base}/dm:anna`);
+    const talk = await edges([".nav-top", ".head"], "bottom");
+    assert.equal(talk[0], talk[1]);
+    await page.shot("aligned");
+  },
+
+  "сервер: картинка и название": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      await serverMenu(page, "Настроить сервер");
+      await page.until("!!document.querySelector('dialog .plate-letters.large')");
+      await page.type("dialog form input", "Дом & <b>друзья</b>");
+      await page.click("dialog form button", "Сохранить");
+      await page.until("window.mock.calls.some(([n]) => n === 'rename_server')");
+      assert.equal((await page.called("rename_server"))[0].title, "Дом & <b>друзья</b>");
+      await page.run("void (async () => { const c = document.createElement('canvas'); c.width = 900; c.height = 600; const p = c.getContext('2d'); p.fillStyle = '#d33'; p.fillRect(0, 0, 900, 600); const blob = await new Promise((r) => c.toBlob(r, 'image/png')); const data = new DataTransfer(); data.items.add(new File([blob], 'я.png', { type: 'image/png' })); const input = document.querySelector('dialog input[type=file]'); input.files = data.files; input.dispatchEvent(new Event('change')); })()");
+      await page.until("!!document.querySelector('.crop.plate canvas')", "кадрирование");
+      await page.click("dialog button", "Готово");
+      await page.until("window.mock.calls.some(([n]) => n === 'set_crest')", "картинка отправлена");
+      const [{ server, data }] = await page.called("set_crest");
+      assert.equal(server, "s1");
+      assert.ok(Buffer.from(data, "base64").length <= 20000);
+      await page.until("!!document.querySelector('dialog .plate-letters img') && !!document.querySelector('.rail .plate-letters img')", "картинка видна в окошке и в полосе");
+      await page.shot(size ? "server-face-phone" : "server-face");
+      assert.ok(await page.run(inside));
+      await page.click("dialog button", "Убрать");
+      await page.until("!document.querySelector('.rail .plate-letters img')");
+      assert.equal((await page.called("set_crest")).at(-1).data ?? null, null);
+    }
+    // Участник картинку видит, но не меняет.
+    await page.open("");
+    await page.run("void mock.changeBase({ servers: mock.state.bases[0].servers.map((one) => ({ ...one, mine: false, face: 'ab' })) })");
+    await serverMenu(page, "О сервере");
+    await page.until("!!document.querySelector('dialog .plate-letters.large img')");
+    assert.doesNotMatch(await page.text("dialog"), /Выбрать картинку|Сменить картинку|Удалить сервер/);
+    await page.shot("server-guest");
   },
 
   "канал: переименовать может владелец": async (page, assert) => {
@@ -1211,6 +1304,19 @@ export default {
     assert.deepEqual([...set].filter((name) => !names.includes(name) && !inner.includes(name)), [], "цвета нет в списке");
     // Подпись должна вести к настоящим элементам: опечатка в селекторе была бы незаметна.
     assert.ok(await page.run("import('./palette.js').then(({ COLORS }) => COLORS.every(([, label, at]) => { document.querySelector(at || '*'); return label; }))"));
+  },
+
+  "оформление: участники справа в той же теме": async (page, assert) => {
+    await page.open("");
+    await page.click(".rail .spot[aria-label^='Друзья']");
+    await page.until("!document.querySelector('.beside').hidden");
+    const back = (one) => page.run(`getComputedStyle(document.querySelector('${one}')).backgroundColor`);
+    for (const theme of ["light", "dark", "black"]) for (const accent of ["mint", "#ff0044"]) {
+      await page.run(`void import('./design.js').then(({ dress, PLAIN }) => dress({ ...PLAIN, theme: '${theme}', accent: '${accent}' }))`);
+      await page.until(`document.documentElement.dataset.theme === '${theme}'`);
+      assert.equal(await back(".beside"), await back(".main"), `${theme} ${accent}: колонка того же цвета, что чат`);
+      await page.shot(`beside-${theme}${accent === "mint" ? "" : "-own"}`);
+    }
   },
 
   "оформление: вслед за главным цветом меняется вся тема": async (page, assert) => {

@@ -485,6 +485,38 @@ async fn server_with_text_and_voice_channels() {
     assert!(back.elapsed() < Duration::from_secs(10), "сосед ждал {:?}", back.elapsed());
     c.until("все снова", three).await;
 
+    // Картинку ставит владелец, а сама она идёт между участниками, минуя базу.
+    let picture = |mark: u8| {
+        let mut data =
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x01\0\x08\x02\0\0\0\0\0\0\0".to_vec();
+        data.extend((0..18_000).map(|n| (n % 251) as u8 ^ mark));
+        data
+    };
+    let faced = |state: &View| state.servers.first().is_some_and(|server| server.face.is_some());
+    let shows = |app: &App, data: &[u8]| {
+        app.core.crest(&app.base, &server).is_ok_and(|known| known == data)
+    };
+    assert!(b.core.set_crest(&b.base, &server, Some(picture(9))).await.is_err());
+    a.core.set_crest(&a.base, &server, Some(picture(1))).await.unwrap();
+    tokio::join!(b.until("картинка", faced), c.until("картинка", faced));
+    assert!(shows(&b, &picture(1)) && shows(&c, &picture(1)));
+    // Владельца нет: вернувшийся участник берёт новую картинку у соседа.
+    c.core.sign_out(&c.base).await.unwrap();
+    b.until("сосед ушёл", here(2)).await;
+    a.core.set_crest(&a.base, &server, Some(picture(2))).await.unwrap();
+    b.until("новая картинка", |_| shows(&b, &picture(2))).await;
+    a.core.sign_out(&a.base).await.unwrap();
+    b.until("владелец ушёл", here(1)).await;
+    c.core.sign_in(&c.base, &c.login, PASSWORD).await.unwrap();
+    c.until("картинка от соседа", |_| shows(&c, &picture(2))).await;
+    a.core.sign_in(&a.base, &a.login, PASSWORD).await.unwrap();
+    a.until("владелец вернулся", three).await;
+    a.core.set_crest(&a.base, &server, None).await.unwrap();
+    c.until("картинку убрали", |state| !faced(state)).await;
+    assert!(c.core.crest(&c.base, &server).is_err());
+    a.core.set_crest(&a.base, &server, Some(picture(2))).await.unwrap();
+    c.until("ту же картинку вернули", |_| shows(&c, &picture(2))).await;
+
     // Трое в голосовом канале: каждый соединён с каждым.
     for app in [&a, &b, &c] {
         app.core.voice().join(&app.base, &server, &voice).await.unwrap();

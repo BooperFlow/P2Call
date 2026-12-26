@@ -6,6 +6,7 @@
 mod account;
 mod chat;
 mod core;
+mod crest;
 mod face;
 mod files;
 mod history;

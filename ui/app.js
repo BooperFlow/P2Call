@@ -8,7 +8,7 @@ import { appearance } from "./look.js";
 import { ask, notice, please } from "./link.js";
 import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, term, timerCard } from "./files.js";
 import { OPEN, askAboutMeets, beginning, continueInvite, invited } from "./open.js";
-import { adoptNav, buildNav, follow, goHome, renderNav } from "./nav.js";
+import { adoptNav, buildNav, follow, goHome, membersTool, renderNav } from "./nav.js";
 import { cannotPin, closeMenu, hideWhenIdle, openMenu, volume } from "./tiles.js";
 import { playVideo } from "./video.js";
 
@@ -264,7 +264,8 @@ function buildFrame() {
       h("button.send", { type: "submit", "aria-label": "Отправить", title: "Отправить" }, icon("send"))));
   parts.body = h("div.body", parts.stage, parts.talk);
   parts.main = h("main.main", parts.head, parts.caution, parts.body, parts.empty);
-  parts.root = h("div.frame", h("aside.side", parts.offline, buildNav(), parts.live, parts.me), parts.main);
+  const [nav, beside] = buildNav();
+  parts.root = h("div.frame", h("aside.side", nav, parts.offline, parts.live, parts.me), parts.main, beside);
   parts.messages.addEventListener("scroll", () => {
     if (parts.messages.scrollTop < 200) loadOlder();
   }, { passive: true });
@@ -368,6 +369,7 @@ function renderHead() {
     ] : [
       clearing,
       channel.kind === "voice" && !calling && h("button.button.main", { type: "button", onclick: () => please("join", { base: base.id, server: server.id, channel: channel.id }) }, "Войти"),
+      membersTool(server),
       tool("more", "Канал", (event) => openMenu(event, `#${channel.name}`, channelItems(server, channel))),
     ]).filter(Boolean),
   );
@@ -450,6 +452,9 @@ function goBack() {
   if (history.state?.chat) history.back();
   else openChat(null, false);
 }
+
+// Скрыли участников или окно стало шире: шапка меняется вместе со списком.
+document.addEventListener("roomy", () => frame && render());
 
 window.addEventListener("popstate", () => openChat(null, false));
 

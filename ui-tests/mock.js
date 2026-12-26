@@ -128,6 +128,8 @@
     set_settings: (args) => { settings = args.settings; },
     mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: [0.05, 0.8, 0.3, 0] }),
     set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),
+    set_crest: ({ base: home, server, data }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, face: data ? `m${data.length}` : null } : known)) } : one)) }),
+    rename_server: ({ base: home, server, title }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, name: title } : known)) } : one)) }),
     set_look: ({ base: home, tint, about }) => dressUp(home, { tint, about }),
     sound: () => ({
       presets: [{ value: processing, label: "Чистый голос", description: "Подходит почти всем" }, { value: { ...processing, noise: "maximum", gate: true }, label: "Шумное место", description: "Кафе, улица, вентилятор" }],
@@ -161,7 +163,7 @@
     stream: ({ request }) => changeCall({ stream: Boolean(request) }),
     watch: ({ on }) => changeCall({ people: state.call.people.map((one) => (one.device === "da" ? { ...one, watching: on, stream: on ? "v1" : null } : one)) }),
     base_code: () => "p2call1.test",
-    renew_invite: () => "new1-new2-new3",
+    renew_invite: ({ base: home, server }) => { state.bases.find((one) => one.id === home).servers.find((one) => one.id === server).invite = "new1-new2-new3"; change({}); return "new1-new2-new3"; },
     check_update: () => ({ state: "none" }),
     sign_in: ({ base: home, password }) => {
       if (password !== "верный пароль") throw "Неверный логин или пароль";
@@ -269,7 +271,7 @@
         // Просьба записывается сразу, а ответ, как и в жизни, приходит чуть позже.
         if (name) window.mock.calls.push([name, inner]);
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
-        if (command === "photo" || command === "face") return picture();
+        if (command === "photo" || command === "face" || command === "crest") return picture();
         if (command === "wall") return scenery();
         if (command === "frame") {
           if (!shared || !args.letter) return frame(320, 180);

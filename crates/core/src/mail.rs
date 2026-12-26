@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::{Core, Online, channel, dm, now};
+use crate::crest::GIVERS;
 use crate::face::Fitting;
 use crate::model::*;
 use crate::road::Road;
@@ -391,9 +392,19 @@ impl Post {
         &mut known.or_insert_with(|| Peer::new("")).fitting
     }
 
+    /// Убранную картинку сервера могут вернуть, и тогда она понадобится соседям снова.
+    pub fn forget_crests(&mut self) {
+        self.peers.values_mut().for_each(|peer| peer.fitting.crests.clear());
+    }
+
     /// Внешность сменилась: возвращает, кому сказать сразу, а остальных можно позвать снова.
     pub fn show_again(&mut self) -> Vec<(String, String)> {
         self.offered.clear();
+        self.near()
+    }
+
+    /// С кем сейчас есть соединение для писем: человек и устройство.
+    pub fn near(&self) -> Vec<(String, String)> {
         let peers = self.peers.iter().filter(|((_, lane), peer)| *lane == Lane::Letters && peer.up);
         peers.map(|((device, _), peer)| (peer.user.clone(), device.clone())).collect()
     }
@@ -573,7 +584,8 @@ impl Core {
     async fn deliver(self: &Arc<Self>, online: &Arc<Online>) -> Result<Duration> {
         let waiting = self.account(online, |account| account.outbox.clone());
         let unseen = self.unseen(online);
-        let idle = waiting.is_empty() && unseen.is_empty();
+        let givers = self.crest_givers(online);
+        let idle = waiting.is_empty() && unseen.is_empty() && givers.is_empty();
         let Some(own) = online.device().filter(|_| !idle) else { return Ok(QUIET) };
         let users: BTreeSet<&String> = waiting.iter().flat_map(|parcel| &parcel.to).collect();
         let users: Vec<String> = users.into_iter().cloned().collect();
@@ -616,6 +628,18 @@ impl Core {
                 break;
             }
             if online.mail.lock().may_offer(device) {
+                let who = (user.as_str(), device.as_str());
+                let pause = self.hand_over(online, &own, who, key, Lane::Letters, &[])?;
+                next = next.min(pause);
+            }
+        }
+        let mut called = 0;
+        for (user, device, key) in &givers {
+            if called == GIVERS || online.mail.lock().rush().is_some() {
+                break;
+            }
+            if online.mail.lock().may_offer(device) {
+                called += 1;
                 let who = (user.as_str(), device.as_str());
                 let pause = self.hand_over(online, &own, who, key, Lane::Letters, &[])?;
                 next = next.min(pause);
@@ -1038,6 +1062,14 @@ impl Core {
             if data["signal"].is_object() {
                 receipt.confirm();
                 let body = data["signal"].take();
+                if body["t"] == "crest" {
+                    let known = lane == Lane::Letters;
+                    return if known {
+                        self.on_crest(online, (user, device), body)
+                    } else {
+                        Ok(())
+                    };
+                }
                 if body["t"] == "look" {
                     // Только отсюда: такому же сигналу с сервера верить нельзя.
                     let known = lane == Lane::Letters;
@@ -1101,6 +1133,7 @@ impl Core {
         }
         if meet {
             self.say_look(online, user, device);
+            self.ask_crests(online, user, device);
         }
         if gone {
             // Пропал собеседник или это у нас другой адрес? Заодно узнаем, жива ли связь, по

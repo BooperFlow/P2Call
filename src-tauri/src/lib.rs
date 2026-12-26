@@ -130,6 +130,7 @@ pub fn run() {
             commands::frame,
             commands::photo,
             commands::face,
+            commands::crest,
             commands::wall
         ])
         .build(tauri::generate_context!())

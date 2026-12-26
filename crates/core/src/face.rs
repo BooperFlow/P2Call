@@ -3,6 +3,7 @@
 //! Ходит только внутри прямых соединений: серверу её не показывают, а от него — не принимают.
 //! Поэтому базе знать о ней нечего, а картинку не подменит даже тот, кто ею владеет.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -57,7 +58,7 @@ impl Look {
     }
 }
 
-fn check(data: &[u8]) -> Result<()> {
+pub(crate) fn check(data: &[u8]) -> Result<()> {
     let size = picture(data).context("Это не картинка")?;
     if data.len() > MAX_FACE || size.iter().any(|side| *side > MAX_SIDE) {
         bail!("Картинка слишком большая");
@@ -94,6 +95,8 @@ impl Default for Word {
 pub(crate) struct Fitting {
     asked: Option<i64>,
     gave: Option<i64>,
+    /// Отпечатки картинок серверов, которые уже отдали.
+    pub crests: BTreeSet<String>,
 }
 
 impl Core {
@@ -101,7 +104,7 @@ impl Core {
         self.options.dir.join("faces").join(format!("{}.bin", place.simple()))
     }
 
-    fn keep_face(&self, data: &[u8]) -> Result<Uuid> {
+    pub(crate) fn keep_face(&self, data: &[u8]) -> Result<Uuid> {
         let place = Uuid::new_v4();
         let path = self.face_path(place);
         files::folder(path.parent().expect("папка задана выше"))?;
@@ -110,7 +113,7 @@ impl Core {
         Ok(place)
     }
 
-    fn erase_face(&self, place: Option<Uuid>) {
+    pub(crate) fn erase_face(&self, place: Option<Uuid>) {
         if let Some(place) = place {
             let _ = std::fs::remove_file(self.face_path(place));
         }
@@ -120,6 +123,7 @@ impl Core {
     pub(crate) fn erase_faces(&self, account: &Account) {
         let people = account.people.values().map(|person| &person.worn);
         people.chain([&account.worn]).for_each(|worn| self.erase_face(worn.place));
+        account.crests.values().for_each(|one| self.erase_face(Some(one.place)));
     }
 
     fn worn(&self, online: &Online, user: &str) -> Worn {
@@ -133,7 +137,11 @@ impl Core {
 
     /// Аватарка человека; ошибка — её нет.
     pub fn face(&self, base: &str, user: &str) -> Result<Vec<u8>> {
-        let place = self.worn(&*self.online(base)?, user).place.context("аватарки нет")?;
+        let place = self.worn(&*self.online(base)?, user).place;
+        self.open_face(place.context("аватарки нет")?)
+    }
+
+    pub(crate) fn open_face(&self, place: Uuid) -> Result<Vec<u8>> {
         let sealed = files::read(&self.face_path(place))?.context("аватарка потерялась")?;
         self.vault()?.store.sealer().open(&format!("face/{place}"), &sealed)
     }
@@ -196,7 +204,7 @@ impl Core {
         self.say(online, device, &Word { look: Some(look), seen, ..Word::default() });
     }
 
-    fn say(&self, online: &Online, device: &str, word: &Word) {
+    pub(crate) fn say(&self, online: &Online, device: &str, word: &impl Serialize) {
         if let Ok(body) = serde_json::to_value(word) {
             online.mail.lock().whisper(device, &body);
         }

@@ -9,16 +9,16 @@ const LIMIT = 20000;
 /** Сколько цветов у кружков; сами они лежат в style.css. */
 const TINTS = 8;
 
-/** «база/человек» → какая картинка уже загружена. */
+/** «что/база/номер» → какая картинка уже загружена. */
 const known = new Map();
 
-function load(person) {
-  const place = `${person.base}/${person.id}`;
-  const { at } = person.look;
+/** `at` меняется вместе с картинкой: по нему видно, что прежняя устарела. */
+function fetched(command, at, where) {
+  const place = [command, ...Object.values(where)].join("/");
   const last = known.get(place);
   if (last?.at === at) return last;
   const fresh = { at, url: null };
-  fresh.ready = window.__TAURI__.core.invoke("face", { base: person.base, user: person.id }).then((data) => {
+  fresh.ready = window.__TAURI__.core.invoke(command, where).then((data) => {
     if (!data.byteLength) throw new Error("аватарки нет");
     fresh.url = URL.createObjectURL(new Blob([data]));
     // Прежняя ещё может быть на экране, пока его не перерисуют.
@@ -31,6 +31,14 @@ function load(person) {
   return fresh;
 }
 
+const load = (person) => fetched("face", person.look.at, { base: person.base, user: person.id });
+
+function fill(host, picture) {
+  const show = (url) => host.replaceChildren(h("img", { src: url, alt: "", draggable: false }));
+  if (picture.url) show(picture.url);
+  else picture.ready.then(show, () => {});
+}
+
 /** Каким цветом рисовать человека, пока он не выбрал свой. */
 export const tintOf = (person) => person.look?.tint ?? [...person.id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7) % 6;
 
@@ -38,13 +46,26 @@ export const tintOf = (person) => person.look?.tint ?? [...person.id].reduce((su
 export function face(person, extra = "") {
   const letter = [...(person.name || "?")][0].toUpperCase();
   const circle = h("span.face", { class: `t${tintOf(person)} ${extra}`, "aria-hidden": "true" }, h("span.letter", letter));
-  if (person.look?.face && person.base) {
-    const show = (url) => circle.replaceChildren(h("img", { src: url, alt: "", draggable: false }));
-    const picture = load(person);
-    if (picture.url) show(picture.url);
-    else picture.ready.then(show, () => {});
-  }
+  if (person.look?.face && person.base) fill(circle, load(person));
   return circle;
+}
+
+/** Две буквы вместо картинки сервера. */
+function initials(name) {
+  const words = name.split(/[\s_-]+/).filter(Boolean);
+  // «Клуб 10» и «Клуб 11» по двум буквам не отличить.
+  if (words.length > 1 && /^\d{1,2}$/.test(words.at(-1))) return ([...words[0]][0] + words.at(-1)).toUpperCase();
+  const letters = words.length > 1 ? words.slice(0, 2).map((word) => [...word][0]) : [...(words[0] ?? "?")].slice(0, 2);
+  return letters.join("").toUpperCase();
+}
+
+const tint = (id) => [...id].reduce((all, letter) => (all * 31 + letter.charCodeAt(0)) % 9973, 7) % 8;
+
+/** Квадратик сервера: картинка, а без неё — буквы. */
+export function crest(server, extra = "") {
+  const plate = h("span.plate-letters", { class: `t${tint(server.id)} ${extra}`, "aria-hidden": "true" }, initials(server.name));
+  if (server.face) fill(plate, fetched("crest", server.face, { base: server.base, server: server.id }));
+  return plate;
 }
 
 /** Кружок, который по нажатию открывает аватарку крупно. Без картинки это просто кружок. */
@@ -82,7 +103,7 @@ export const inBase64 = (blob) => new Promise((resolve, reject) => {
 });
 
 /** Двигаем и приближаем картинку, а в кружке остаётся то, что увидят другие. */
-async function crop(file, { open, button }) {
+async function crop(file, { open, button }, { title = "Аватарка", shape = "кружке" } = {}) {
   const src = URL.createObjectURL(file);
   const image = h("img", { src });
   try {
@@ -116,7 +137,7 @@ async function crop(file, { open, button }) {
     draw();
   };
   zoom.addEventListener("input", () => setZoom(zoom.value));
-  const frame = h("div.crop", {
+  const frame = h("div.crop", { class: shape === "кружке" ? "" : "plate",
     onpointerdown: (event) => frame.setPointerCapture(event.pointerId),
     onpointermove: (event) => {
       if (!frame.hasPointerCapture(event.pointerId)) return;
@@ -129,7 +150,7 @@ async function crop(file, { open, button }) {
   }, canvas);
   return new Promise((resolve) => {
     let made = null;
-    const dialog = open("Аватарка", [h("p.soft", "Сдвиньте картинку так, чтобы главное было в кружке."), frame, h("label.field", "Приблизить", zoom),
+    const dialog = open(title, [h("p.soft", `Сдвиньте картинку так, чтобы главное было в ${shape}.`), frame, h("label.field", "Приблизить", zoom),
       h("div.actions", button("Отмена", () => dialog.close()), button("Готово", async () => {
         try {
           made = await squeeze(canvas);
@@ -139,6 +160,26 @@ async function crop(file, { open, button }) {
         dialog.close();
       }, "main"))], { onclose: () => { URL.revokeObjectURL(src); resolve(made); } });
   });
+}
+
+/** Картинка сервера: видна всем, а меняет её владелец. */
+export function crestPart(server, parts) {
+  const { base, id } = server;
+  const picker = h("input", { type: "file", accept: "image/*", hidden: true, onchange: async () => {
+    const [file] = picker.files;
+    picker.value = "";
+    const made = file && (await crop(file, parts, { title: "Картинка сервера", shape: "рамке" }));
+    if (made) await please("set_crest", { base, server: id, data: await inBase64(made) });
+  } });
+  const look = h("div");
+  const acts = h("div.actions");
+  const draw = (now) => {
+    look.replaceChildren(crest(now, "large"));
+    if (now.mine) acts.replaceChildren(...[parts.button(now.face ? "Сменить картинку" : "Выбрать картинку", () => picker.click()),
+      now.face && parts.button("Убрать", () => please("set_crest", { base, server: id, data: null }))].filter(Boolean));
+  };
+  draw(server);
+  return { look, acts: server.mine && h("div.stack", acts, picker), draw };
 }
 
 /** Своя внешность в карточке базы. `me` спрашиваем каждый раз: она могла смениться. */

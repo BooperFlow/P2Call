@@ -87,6 +87,8 @@ impl Core {
         for (server, here) in places {
             self.get_acquainted(online, &server, &here).await;
         }
+        self.sweep_crests(online);
+        self.seek_crests(online);
         self.voice.places_changed();
         self.touch();
     }
@@ -190,6 +192,7 @@ impl Core {
             mine: server.owner == online.user,
             owner: server.owner.clone(),
             invite: server.invite.clone(),
+            face: account.crests.get(&server.id).map(|one| one.mark.clone()),
             channels: channels.collect(),
             members: members.collect(),
             here: present,

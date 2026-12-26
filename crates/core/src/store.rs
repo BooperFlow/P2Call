@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::dm;
+use crate::crest::Crest;
 use crate::face::Worn;
 use crate::files;
 use crate::keys::{self, Guard};
@@ -124,6 +125,9 @@ pub struct Account {
     pub(crate) worn: Worn,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) shown: BTreeMap<String, i64>,
+    /// Картинки серверов.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) crests: BTreeMap<String, Crest>,
     /// Серверы, про которые человек решил, видеть ли их участникам наш сетевой адрес.
     pub(crate) shown_to: BTreeMap<String, bool>,
     /// Хранилище из версии до 0.7: там адрес видели участники всех серверов.

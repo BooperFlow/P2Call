@@ -23,10 +23,13 @@ export const GROUPS = [
     ["talk", "Значок разговора", ".talking"], ["talk-icon", "Рисунок на значке разговора", ".talking"], ["talk-mine", "Значок моего разговора", ".talking"], ["talk-mine-icon", "Рисунок на значке моего разговора", ".talking"],
   ]],
   ["Список слева", [
-    ["side", "Фон списка", ".side"], ["side-line", "Линии в списке", ".side"], ["find", "Поиск", ".find"], ["find-text", "Надпись в поиске", ".find"], ["title", "Заголовки разделов", ".fold, .group > header"], ["server-name", "Название сервера", ".fold.server"],
-    ["item-text", "Строка", ".item"], ["item-icon", "Значок в строке", ".item"], ["item-hover", "Строка под курсором", ".item"], ["item-open", "Открытая строка", ".item"], ["item-open-text", "Надпись открытой строки", ".item"], ["item-mark", "Полоска у открытой строки", ".item"], ["item-busy", "Канал, где говорят", ".item"],
+    ["side", "Фон списка", ".side"], ["side-line", "Линии в списке", ".side"], ["find", "Поиск", ".find"], ["find-text", "Надпись в поиске", ".find"], ["title", "Заголовки разделов", ".fold:not(.beside *), .group > header:not(.beside *)"], ["server-name", "Название сервера", ".fold.server"],
+    ["item-text", "Строка", ".item:not(.beside *)"], ["item-icon", "Значок в строке", ".item"], ["item-hover", "Строка под курсором", ".item"], ["item-open", "Открытая строка", ".item"], ["item-open-text", "Надпись открытой строки", ".item"], ["item-mark", "Полоска у открытой строки", ".item"], ["item-busy", "Канал, где говорят", ".item"],
     ["count", "Счётчик непрочитанного", ".count, .item"], ["count-text", "Число в счётчике", ".count, .item"], ["here", "Точка «в сети»", ".face"], ["me", "Своё имя внизу", ".mine-card"], ["me-hover", "Своё имя под курсором", ".mine-card"],
     ["live", "Надпись о разговоре", ".live-bar"], ["offline", "Полоса «нет связи»", ".offline"], ["offline-text", "Надпись «нет связи»", ".offline"],
+  ]],
+  ["Участники справа", [
+    ["beside", "Фон участников", ".beside"], ["beside-line", "Линии у участников", ".beside"], ["beside-text", "Имена участников", ".beside > header, .beside .item"], ["beside-title", "Заголовки у участников", ".beside .fold, .beside .group > header"],
   ]],
   ["Чат", [
     ["chat", "Фон чата", ".main, .talk, .messages"], ["head", "Шапка", ".head"], ["head-text", "Название в шапке", ".head"], ["head-line", "Линия под шапкой", ".head"],
@@ -67,6 +70,7 @@ export const NAMES = COLORS.map(([name]) => name).filter((name) => !["ground", "
 export const ON = {
   button: ["button-text"], main: ["main-text"], "bad-fill": ["on-bad"], spot: ["spot-text"], home: ["home-icon"], talk: ["talk-icon"], "talk-mine": ["talk-mine-icon"],
   side: ["item-text", "item-icon", "title", "server-name", "me"], find: ["find-text"], "item-open": ["item-open-text"], count: ["count-text"], offline: ["offline-text"],
+  beside: ["beside-text", "beside-title"],
   chat: ["name", "time", "words", "link", "day", "waiting"], head: ["head-text"], event: ["event-text"], file: ["file-text", "file-icon"], caution: ["caution-text"],
   field: ["field-text", "field-hint"], attach: ["attach-icon"], send: ["send-icon"],
   window: ["window-text", "label"], input: ["input-text", "input-hint"], choice: ["choice-text"], menu: ["menu-text"], notice: ["notice-text"], error: ["error-text"],

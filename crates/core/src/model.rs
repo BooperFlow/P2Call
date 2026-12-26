@@ -47,6 +47,9 @@ pub struct Server {
     pub name: String,
     pub owner: String,
     pub invite: String,
+    /// Отпечаток картинки. Старая база о картинках не знает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<String>,
     pub channels: Vec<Channel>,
     pub members: Vec<Profile>,
 }
@@ -326,6 +329,8 @@ pub struct ServerView {
     pub mine: bool,
     pub owner: String,
     pub invite: String,
+    /// Отпечаток картинки, если она уже здесь.
+    pub face: Option<String>,
     pub channels: Vec<ChannelView>,
     pub members: Vec<Profile>,
     /// Кто сейчас на связи.

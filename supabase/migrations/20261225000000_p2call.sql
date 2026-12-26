@@ -38,6 +38,9 @@ create table if not exists p2call.servers (
   created_at timestamptz not null default now()
 );
 create index if not exists servers_owner on p2call.servers (owner_id);
+-- Отпечаток картинки сервера. Сама она ходит между участниками, а здесь её нет.
+alter table p2call.servers add column if not exists face text
+  constraint servers_face_check check (face ~ '^[0-9a-f]{64}$');
 
 create table if not exists p2call.members (
   server_id uuid not null references p2call.servers on delete cascade,
@@ -511,7 +514,7 @@ $$;
 create or replace function public.my_servers() returns jsonb
 language sql stable security definer set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object(
-    'id', s.id, 'name', s.name, 'owner', s.owner_id, 'invite', s.invite,
+    'id', s.id, 'name', s.name, 'owner', s.owner_id, 'invite', s.invite, 'face', s.face,
     'channels', (
       select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'kind', c.kind)
         order by c.kind, c.created_at), '[]'::jsonb)
@@ -597,6 +600,14 @@ begin
   perform p2call.tell_server(p_server);
 end $$;
 
+create or replace function public.set_server_face(p_server uuid, p_face text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform p2call.own_server(p_server);
+  update p2call.servers set face = p_face where id = p_server;
+  perform p2call.tell_server(p_server);
+end $$;
+
 -- Прежнее приглашение перестаёт действовать.
 create or replace function public.renew_invite(p_server uuid) returns text
 language plpgsql security definer set search_path = '' as $$
@@ -678,7 +689,7 @@ begin
     'me', 'set_name', 'register_device', 'remove_device', 'my_devices', 'find_user', 'people',
     'set_blocked', 'my_contacts', 'set_contact', 'delete_account', 'send_messages', 'fetch_mail', 'ack_mail', 'signal',
     'ice_servers', 'my_servers', 'create_server', 'join_server', 'leave_server', 'delete_server',
-    'rename_server', 'renew_invite', 'kick_member', 'create_channel', 'rename_channel',
+    'rename_server', 'set_server_face', 'renew_invite', 'kick_member', 'create_channel', 'rename_channel',
     'delete_channel'
   ] loop
     select p.oid::regprocedure into strict signature from pg_proc p

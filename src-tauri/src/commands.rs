@@ -252,6 +252,12 @@ pub enum Ask {
         base: String,
         server: String,
     },
+    /// Картинка сервера в base64; пусто — убрать.
+    SetCrest {
+        base: String,
+        server: String,
+        data: Option<String>,
+    },
     RenameServer {
         base: String,
         server: String,
@@ -435,6 +441,16 @@ pub async fn face(base: String, user: String) -> tauri::ipc::Response {
     tauri::ipc::Response::new(data.unwrap_or_default())
 }
 
+/// Картинка сервера; пустой ответ — её нет.
+#[tauri::command]
+pub async fn crest(base: String, server: String) -> tauri::ipc::Response {
+    let read = tokio::task::spawn_blocking(move || {
+        App::get().context("приложение ещё запускается")?.core.crest(&base, &server)
+    });
+    let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
+    tauri::ipc::Response::new(data.unwrap_or_default())
+}
+
 /// Картинка фона; пустой ответ — её нет.
 #[tauri::command]
 pub async fn wall(id: Uuid) -> tauri::ipc::Response {
@@ -593,6 +609,10 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::JoinServer { base, invite } => json!(core.join_server(&base, &invite).await?),
         Ask::LeaveServer { base, server } => json!(core.leave_server(&base, &server).await?),
         Ask::DeleteServer { base, server } => json!(core.delete_server(&base, &server).await?),
+        Ask::SetCrest { base, server, data } => {
+            let data = data.map(|data| share::read_paste(&data)).transpose()?;
+            json!(core.set_crest(&base, &server, data).await?)
+        }
         Ask::RenameServer { base, server, title } => {
             json!(core.rename_server(&base, &server, &title).await?)
         }

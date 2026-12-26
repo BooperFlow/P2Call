@@ -1,8 +1,8 @@
 // Всё, что слева: полоса разделов, список выбранного раздела и быстрый поиск.
 
 import { h, icon, tool } from "./dom.js";
-import { face } from "./faces.js";
-import { baseCard, newBase, newChannel, newPerson, newServer, personCard, serverCard, signIn } from "./dialogs.js";
+import { crest, face } from "./faces.js";
+import { baseCard, newBase, newChannel, newPerson, inviteCard, newServer, personCard, serverCard, signIn } from "./dialogs.js";
 import { ask, please } from "./link.js";
 import { appearance } from "./look.js";
 import { OPEN, begin, drawOpen, openCard } from "./open.js";
@@ -68,9 +68,12 @@ function goTo(next) {
   if (section === next) return;
   section = next;
   parts.list.scrollTop = 0;
-  const chat = last.get(next);
+  const server = current();
+  // Где ещё не были, там открываем первый чат: пустой экран никому не нужен.
+  const first = server?.channels.find((channel) => channel.kind === "text") ?? server?.channels[0];
+  const chat = place(last.get(next)) ? last.get(next) : first && ch(server.base, first.id);
   // На телефоне человек пришёл к списку, а не в разговор.
-  if (chat && place(chat) && !matchMedia("(max-width: 720px)").matches) openChat(chat);
+  if (chat && !matchMedia("(max-width: 720px)").matches) openChat(chat);
   else renderNav();
 }
 
@@ -133,11 +136,16 @@ function channelRows(server, channel) {
     voice && ["chat", "Открыть чат без разговора", () => openChat(key)],
     ...channelItems(server, channel),
   ]);
-  if (!voice || !channel.people.length) return [row];
+  if (!voice) return [row];
+  // Читать и писать можно, не входя в разговор.
+  const line = h("div.with-chat", { class: `${app.chat === key ? "open" : ""} ${channel.unread ? "fresh" : ""}` }, row,
+    tool("chat", `Чат канала «${channel.name}» без входа в разговор`, () => openChat(key)));
+  if (!channel.people.length) return [line];
   // Где идёт разговор, видно и в свёрнутом списке.
-  row.classList.add("busy", "stay");
+  row.classList.add("busy");
+  line.classList.add("stay");
   const { me } = baseOf(server.base);
-  return [row, h("div.inside.stay", channel.people.map((sitting) => {
+  return [line, h("div.inside.stay", channel.people.map((sitting) => {
     const person = server.members.find((member) => member.id === sitting.user);
     const speaker = sitting.user === me.id ? "me" : sitting.device;
     return person && h("button.item", { type: "button", data: { speaker }, onclick: () => personCard(person, sitting.device) },
@@ -194,21 +202,18 @@ function drawHome() {
 // ------------------------------------------------------------------ сервер
 
 const serverMenu = (event, server) => openMenu(event, server.name, [
-  ["people", "Участники и приглашение", () => serverCard(server)],
+  ["people", "Пригласить людей", () => inviteCard(server)],
   server.mine && ["plus", "Новый канал", () => newChannel(server)],
+  ["gear", server.mine ? "Настроить сервер" : "О сервере", () => serverCard(server)],
   reading(server.channels.filter((channel) => channel.unread).map((channel) => ({ base: server.base, chat: `ch:${channel.id}` }))),
 ]);
 
-function drawServer(server) {
+/** Участники: кто в сети, а кто нет. */
+function members(server) {
   const name = nameOf(server);
   const { me } = baseOf(server.base);
-  const plus = () => server.mine && tool("plus", "Новый канал", () => newChannel(server));
-  const channels = (kind, title) => {
-    const own = server.channels.filter((channel) => (channel.kind === "voice") === (kind === "voice"));
-    return own.length > 0 && folding(`${name}/${kind}`, title, own.flatMap((channel) => channelRows(server, channel)), { tools: plus() });
-  };
   const here = (member) => member.id === me.id || server.here.includes(member.id);
-  const members = [...server.members].sort((one, two) => one.name.localeCompare(two.name, "ru"));
+  const all = [...server.members].sort((one, two) => one.name.localeCompare(two.name, "ru"));
   const row = (member) => {
     const known = baseOf(server.base).chats.find((chat) => chat.id === member.id);
     const line = h("button.item", { type: "button", data: { key: `${name}/member/${member.id}` }, onclick: () => personCard(member) },
@@ -217,28 +222,44 @@ function drawServer(server) {
     return line;
   };
   const group = (key, title, list, closed) => list.length > 0 && folding(`${name}/${key}`, title, list.map(row), { closed, amount: list.length });
+  return [group("here", "В сети", all.filter(here), false), group("away", "Не в сети", all.filter((member) => !here(member)), true)].filter(Boolean);
+}
+
+/** На широком экране участники стоят справа от чата, на узком — под каналами. */
+const roomy = matchMedia("(min-width: 1080px)");
+for (const size of [roomy, matchMedia("(min-width: 1500px)")]) size.addEventListener("change", () => app.state?.stage === "main" && document.dispatchEvent(new Event("roomy")));
+const BESIDE = "members/beside";
+/** В разговоре место нужнее собеседникам и стриму. */
+const vast = matchMedia("(min-width: 1500px)");
+const hasRoom = () => (app.state.call ? vast : roomy).matches;
+const beside = (server) => hasRoom() && !isFolded(BESIDE) && nameOf(place(app.chat)?.server ?? {}) === nameOf(server);
+
+/** Кнопка в шапке канала: показать участников или убрать. */
+export function membersTool(server) {
+  if (!hasRoom()) return null;
+  const shown = beside(server);
+  const button = tool("people", shown ? "Скрыть участников" : "Показать участников", () => { fold(BESIDE); document.dispatchEvent(new Event("roomy")); }, shown ? "lit" : "");
+  button.setAttribute("aria-pressed", String(shown));
+  return button;
+}
+
+function drawServer(server) {
+  const name = nameOf(server);
+  const plus = () => server.mine && tool("plus", "Новый канал", () => newChannel(server));
+  const channels = (kind, title) => {
+    const own = server.channels.filter((channel) => (channel.kind === "voice") === (kind === "voice"));
+    return own.length > 0 && folding(`${name}/${kind}`, title, own.flatMap((channel) => channelRows(server, channel)), { tools: plus() });
+  };
   return [
     channels("text", "Текстовые каналы"),
     channels("voice", "Голосовые каналы"),
     !server.channels.length && h("p.hint", server.mine ? "Каналов пока нет. Создайте первый." : "Каналов пока нет."),
     server.mine && !server.channels.length && h("button.item", { type: "button", data: { key: `${name}/new` }, onclick: () => newChannel(server) }, icon("plus"), "Новый канал"),
-    group("here", "В сети", members.filter(here), false),
-    group("away", "Не в сети", members.filter((member) => !here(member)), true),
+    ...(beside(server) ? [] : members(server)),
   ].filter(Boolean);
 }
 
 // ------------------------------------------------------------------ полоса разделов
-
-/** Две буквы вместо картинки сервера. */
-function initials(name) {
-  const words = name.split(/[\s_-]+/).filter(Boolean);
-  // «Клуб 10» и «Клуб 11» по двум буквам не отличить.
-  if (words.length > 1 && /^\d{1,2}$/.test(words.at(-1))) return ([...words[0]][0] + words.at(-1)).toUpperCase();
-  const letters = words.length > 1 ? words.slice(0, 2).map((word) => [...word][0]) : [...(words[0] ?? "?")].slice(0, 2);
-  return letters.join("").toUpperCase();
-}
-
-const tint = (id) => [...id].reduce((all, letter) => (all * 31 + letter.charCodeAt(0)) % 9973, 7) % 8;
 
 function spot(key, label, unread, onclick, look, extra = "") {
   return h("button.spot", { type: "button", data: { key: `rail/${key}` }, title: label, "aria-label": unread ? `${label}, непрочитанных: ${unread}` : label, "aria-current": section === key ? "true" : null, class: `${extra} ${unread ? "fresh" : ""}`, onclick }, look, count(unread));
@@ -254,7 +275,7 @@ function drawRail() {
       const mine = call?.base === base.id && call.server === server.id;
       const talking = mine || server.channels.some((channel) => channel.people.length);
       const one = spot(nameOf(server), many() ? `${server.name}, ${base.name}` : server.name, sum(server.channels), () => goTo(nameOf(server)),
-        [h("span.plate-letters", { class: `t${tint(server.id)}` }, initials(server.name)), talking && h("span.talking", { class: mine ? "mine" : "" }, icon("voice"))]);
+        [crest(server), talking && h("span.talking", { class: mine ? "mine" : "" }, icon("voice"))]);
       one.oncontextmenu = (event) => serverMenu(event, server);
       return one;
     })));
@@ -279,8 +300,11 @@ export function buildNav() {
     top: h("header.nav-top"),
     list: h("nav.list", { "aria-label": "Разговоры" }),
   };
+  parts.amount = h("span.soft");
+  parts.members = h("div.list");
+  parts.beside = h("aside.beside", { "aria-label": "Участники" }, h("header", h("h3", "Участники"), parts.amount), parts.members);
   parts.root = h("div.nav", parts.rail, h("div.column", parts.top, parts.list));
-  return parts.root;
+  return [parts.root, parts.beside];
 }
 
 /** Перерисовывает, не сбивая прокрутку и выбранную с клавиатуры кнопку. */
@@ -299,9 +323,14 @@ export function renderNav() {
   refill(parts.rail, drawRail());
   const search = h("button.find", { type: "button", data: { key: "find" }, onclick: () => switcher() }, icon("find"), h("span.grow.cut", "Найти"), app.platform !== "android" && h("kbd", "Ctrl K"));
   refill(parts.top, server
-    ? [h("button.fold.server", { type: "button", data: { key: "server" }, "aria-haspopup": "menu", onclick: (event) => serverMenu(event, server) }, h("span.grow.cut", server.name), icon("down")), badge(server.base), tool("find", "Найти", () => switcher())].filter(Boolean)
+    ? [h("button.fold.server", { type: "button", data: { key: "server" }, "aria-haspopup": "menu", onclick: (event) => serverMenu(event, server) }, h("span.grow.cut", server.name), icon("down")), badge(server.base), tool("invite", "Пригласить людей", () => inviteCard(server)), tool("find", "Найти", () => switcher())].filter(Boolean)
     : [search]);
   refill(parts.list, server ? drawServer(server) : drawHome());
+  parts.beside.hidden = !server || !beside(server);
+  if (!parts.beside.hidden) {
+    parts.amount.textContent = server.members.length;
+    refill(parts.members, members(server));
+  }
   document.dispatchEvent(new Event("nav"));
 }
 
@@ -324,7 +353,7 @@ function everything() {
   return app.state.bases.filter((base) => base.signed).flatMap((base) => [
     ...base.chats.map((chat) => ({ key: dm(chat), names: [chat.name, chat.username], unread: chat.unread, at: chat.last, look: face(chat, "small"), title: chat.name, about: chat.username ? handle(chat) : "", base: base.id, go: () => openChat(dm(chat)) })),
     ...base.servers.flatMap((server) => [
-      { key: nameOf(server), names: [server.name], unread: 0, at: 0, look: icon("people"), title: server.name, about: "Сервер", base: base.id, go: () => { goTo(nameOf(server)); if (app.chat && matchMedia("(max-width: 720px)").matches) openChat(null, false); } },
+      { key: nameOf(server), names: [server.name], unread: 0, at: 0, look: crest(server, "small"), title: server.name, about: "Сервер", base: base.id, go: () => { goTo(nameOf(server)); if (app.chat && matchMedia("(max-width: 720px)").matches) openChat(null, false); } },
       ...server.channels.map((channel) => ({ key: ch(base.id, channel.id), names: [channel.name], within: server.name, unread: channel.unread, at: 0, look: icon(channel.kind === "voice" ? "voice" : "hash"), title: channel.name, about: server.name, base: base.id, go: () => openChat(ch(base.id, channel.id)) })),
     ]),
   ]);
