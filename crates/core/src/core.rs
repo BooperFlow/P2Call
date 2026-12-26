@@ -283,11 +283,14 @@ impl Core {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut last = p2c_direct::home();
+            let mut before = last;
             loop {
                 tokio::time::sleep(LOOK_AROUND).await;
                 let now = p2c_direct::home();
-                // Сети нет совсем: подождём, какой она вернётся.
-                if now == last || now == (None, None) {
+                // Верим, только увидев одно и то же дважды: система могла ошибиться на миг. А если
+                // сети нет совсем, подождём, какой она вернётся.
+                let steady = std::mem::replace(&mut before, now) == now;
+                if now == last || now == (None, None) || !steady {
                     continue;
                 }
                 let moved =

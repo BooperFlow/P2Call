@@ -14,6 +14,7 @@ use crate::wire::Wire;
 /// Сколько ждать ответа STUN: свои адреса уже известны, а без внешнего часто можно обойтись.
 const STUN: Duration = Duration::from_millis(900);
 const REPEAT: Duration = Duration::from_millis(250);
+const TRIES: u32 = 4;
 /// Сколько после первого ответа ждать второго: по двум видно, меняет ли сеть порт.
 const SECOND: Duration = Duration::from_millis(300);
 
@@ -60,8 +61,19 @@ pub struct Doors {
 impl Doors {
     pub async fn open(plan: &Plan) -> Result<Self> {
         let mut wires: Vec<Wire> = Vec::new();
+        // Windows изредка отказывает на миг, а без IPv4 соединиться чаще всего нельзя.
+        for attempt in 0..TRIES {
+            match Wire::new(true) {
+                Ok(wire) => {
+                    wires.push(wire);
+                    break;
+                }
+                Err(error) => tracing::info!("сокет не открылся: {error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(30 << attempt)).await;
+        }
         // IPv6 есть не везде, и это не беда.
-        wires.extend([true, false].into_iter().filter_map(|v4| Wire::new(v4).ok()));
+        wires.extend(Wire::new(false).ok());
         if wires.is_empty() {
             bail!("система не дала открыть сокет");
         }
@@ -142,14 +154,17 @@ pub(crate) fn own_address(v4: bool) -> Option<IpAddr> {
         let far = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
         (Ipv6Addr::UNSPECIFIED.into(), far.into())
     };
-    let probe = UdpSocket::bind((any, 0)).ok()?;
-    let found = match probe.connect((far, 53)) {
-        Ok(()) => probe.local_addr().ok()?.ip(),
-        // Сети нет: остаются программы на этом же компьютере.
-        Err(_) if v4 => Ipv4Addr::LOCALHOST.into(),
-        Err(_) => return None,
+    let look = |_| {
+        let probe = UdpSocket::bind((any, 0)).ok()?;
+        let found = match probe.connect((far, 53)) {
+            Ok(()) => probe.local_addr().ok()?.ip(),
+            // Сети нет: остаются программы на этом же компьютере.
+            Err(_) if v4 => Ipv4Addr::LOCALHOST.into(),
+            Err(_) => return None,
+        };
+        (!found.is_unspecified()).then_some(found)
     };
-    (!found.is_unspecified()).then_some(found)
+    (0..TRIES).find_map(look)
 }
 
 /// Под какими адресами сокет видят серверы. Больше одного — значит, для каждого нового
