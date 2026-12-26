@@ -56,6 +56,8 @@ pub(super) struct Room {
     seen_set: HashSet<String>,
     pub muted: bool,
     pub deafened: bool,
+    /// Что из разговора уже озвучено.
+    pub heard: super::view::Heard,
     muted_before: bool,
     pub camera: Option<String>,
     pub stream: Option<StreamRequest>,
@@ -225,6 +227,7 @@ pub(super) async fn run(
         muted: false,
         deafened: false,
         muted_before: false,
+        heard: Default::default(),
         camera: None,
         stream: None,
         encoder: String::new(),

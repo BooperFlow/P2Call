@@ -103,3 +103,19 @@ async fn face_waits_for_an_absent_friend() {
     anna.close();
     boris.close();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn settings_do_not_undo_the_list() {
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    // Настройки открыли, потом разложили список, потом сохранили то, что было в окошке.
+    let opened = anna.core.settings();
+    let nav = Nav { folded: ["~/people".to_owned()].into(), pinned: vec!["~/dm:1".to_owned()] };
+    anna.core.set_nav(nav.clone()).unwrap();
+    anna.core.set_settings(Settings { notify: false, ..opened }).unwrap();
+    let now = anna.core.settings();
+    assert_eq!((now.nav, now.notify), (nav, false));
+    let many = Nav { pinned: vec![String::new(); 9000], ..Default::default() };
+    anna.core.set_nav(many).unwrap();
+    assert_eq!(anna.core.settings().nav.pinned.len(), 500);
+}

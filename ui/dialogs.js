@@ -407,6 +407,22 @@ export async function settings() {
       check("Плотнее", "На экран помещается больше сообщений и людей", look.dense, (dense) => change({ dense }))];
   }
 
+  /** Короткие звуки действий. Громкость слышно сразу, как только ползунок отпустили. */
+  function cueSettings() {
+    const { cues } = options;
+    const shown = h("span");
+    const show = () => (shown.textContent = Number(loud.value) ? `${loud.value}%` : "выключены");
+    const loud = h("input", { type: "range", min: 0, max: 100, step: 5, oninput: () => show(), onchange: async () => { cues.volume = loud.value / 100; await save(); please("try_cue"); } });
+    loud.value = Math.round(cues.volume * 100);
+    show();
+    return [h("label.field", h("span.row", h("span.grow", "Громкость звуков"), shown), loud),
+      flag("Новое сообщение", "Когда этот разговор не открыт", cues, "message"),
+      flag("Кто-то вошёл в разговор или вышел", null, cues, "people"),
+      flag("Свой микрофон и звук", "Когда вы их включаете и выключаете", cues, "own"),
+      flag("Стримы", "Когда стрим начался или закончился", cues, "stream"),
+      android && h("p.soft.small", "На телефоне эти звуки слышны во время разговора. О сообщениях звучат уведомления Android.")];
+  }
+
   /** Чем сжимать видео. Обычно решает приложение, а здесь можно решить самому. */
   function encoder(cards, value) {
     const able = cards.filter((card) => card.compresses);
@@ -493,6 +509,7 @@ export async function settings() {
       mixer,
       h("div.meter", { "aria-hidden": "true" }, bar), h("div.actions", test)),
     !android && h("section", h("h3", "Стримы"), encoder(cards?.value ?? [], options.encoder ?? "")),
+    h("section", h("h3", "Звуки"), cueSettings()),
     h("section", h("h3", "Уведомления"), flag("Сообщать о новых сообщениях", null, options, "notify"), flag("Показывать текст сообщения", "Его увидит каждый, кто смотрит на ваш экран", options, "notify_text"),
       android
         ? rings?.value === false && [h("p.soft", "Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление."), h("div.actions", button("Разрешить звонок на весь экран", () => please("ring_screen", { ask: true })))]

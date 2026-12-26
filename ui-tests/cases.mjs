@@ -5,6 +5,22 @@ const phone = [390, 780];
 
 const base = "example.supabase.co";
 
+/** Открывает сервер в полосе слева, а в нём — канал. */
+const enter = async (page, channel, server = "Друзья") => {
+  await page.click(`.rail .spot[aria-label^='${server}']`);
+  await page.click(".item", channel);
+};
+const friend = async (page, name) => {
+  await page.click(".rail .home");
+  await page.click(".item", name);
+};
+/** Пункт меню сервера, который открыт слева. */
+const serverMenu = async (page, choice, server = "Друзья") => {
+  await page.click(`.rail .spot[aria-label^='${server}']`);
+  await page.click(".fold.server");
+  await page.click(".menu .item", choice);
+};
+
 export default {
   "вход: код подключения, ошибка и логин": async (page, assert) => {
     await page.open("?stage=connect");
@@ -103,7 +119,7 @@ export default {
   "чат: история, подгрузка, ссылки и чужая разметка": async (page, assert) => {
     await page.open();
     await page.shot("empty-chat");
-    await page.click(".item", "Анна");
+    await friend(page, "Анна");
     await page.until("document.querySelectorAll('.message').length > 30");
     await page.shot("chat");
     assert.equal(await page.run("document.querySelectorAll('.messages b').length"), 0);
@@ -131,9 +147,9 @@ export default {
     await page.key("textarea", "Enter");
     await page.until("document.querySelector('.notice.error')?.textContent === 'Нет связи с сервером'");
     assert.equal(await page.run("document.querySelector('textarea').value"), "сбой");
-    await page.click(".item", "Борис");
+    await friend(page, "Борис");
     await page.until("document.querySelector('textarea').value === ''");
-    await page.click(".item", "Анна");
+    await friend(page, "Анна");
     await page.until("document.querySelector('textarea').value === 'сбой'");
   },
 
@@ -153,7 +169,7 @@ export default {
 
   "новое устройство: предупреждение и сверка кода": async (page, assert) => {
     await page.open();
-    await page.click(".item", "Борис");
+    await friend(page, "Борис");
     await page.until("!document.querySelector('.caution').hidden");
     await page.click(".caution button", "Проверить");
     await page.until("!!document.querySelector('dialog .code')");
@@ -166,7 +182,7 @@ export default {
 
   "свои устройства: сообщение с телефона встаёт на место, чужое не признают": async (page, assert) => {
     await page.open();
-    await page.click(".item", "Анна");
+    await friend(page, "Анна");
     await page.until("document.querySelectorAll('.message').length > 10");
     await page.run("void (document.querySelector('textarea').value = 'недописанное')");
     await page.run("void mock.fromPhone('anna', 'Написано с телефона', 20)");
@@ -202,7 +218,7 @@ export default {
 
   "голосовой канал: чат рядом, стрим, кнопки": async (page, assert) => {
     await page.open();
-    await page.click(".item", "Гостиная");
+    await enter(page, "Гостиная");
     await page.until("document.querySelectorAll('.tile').length === 4");
     assert.deepEqual(await page.called("join"), [{ base, server: "s1", channel: "room" }]);
     assert.ok(await page.run("document.querySelector('.composer').getBoundingClientRect().width > 200"), "чат виден рядом со звонком");
@@ -267,7 +283,7 @@ export default {
 
   "свой стрим: выбор экрана, качества и звука": async (page, assert) => {
     await page.open();
-    await page.click(".item", "Гостиная");
+    await enter(page, "Гостиная");
     await page.click(".controls button[aria-label='Показать экран']");
     await page.click("dialog .choice", "Второй экран");
     await page.run("void (document.querySelector('dialog select').value = 'P1080F60')");
@@ -280,7 +296,7 @@ export default {
 
   "свой стрим виден самому, с честной скоростью": async (page, assert) => {
     await page.open("?os=windows");
-    await page.click(".item", "Гостиная");
+    await enter(page, "Гостиная");
     await page.until("document.querySelectorAll('.tile').length === 4");
     await page.run("void mock.changeCall({ stream: true, viewers: 2, sending: { width: 1920, height: 1080, fps: 59, hardware: false } })");
     await page.until("document.querySelectorAll('.tile canvas.live').length === 1", "картинка своего стрима");
@@ -290,7 +306,7 @@ export default {
 
   "стрим: кадры через общую память, и она возвращается": async (page, assert) => {
     await page.open("?os=windows&watching&shared");
-    await page.click(".item", "Гостиная");
+    await enter(page, "Гостиная");
     await page.click(".tile button", "Смотреть");
     await page.until("!!document.querySelector('.tile canvas.live')");
     await page.until("mock.shared.given > 10");
@@ -302,7 +318,7 @@ export default {
     const tile = "[...document.querySelectorAll('.tile')].find((e) => e.textContent.includes('Стрим: Анна'))";
     for (const [os, size] of [["windows", undefined], ["android", phone]]) {
       await page.open(`?os=${os}&watching`, size);
-      await page.click(".item", "Гостиная");
+      await enter(page, "Гостиная");
       // Вход в канал вернул стрим к началу: смотрим его снова.
       await page.click(".tile button", "Смотреть");
       await page.until("!!document.querySelector('.tile canvas.live')");
@@ -374,8 +390,8 @@ export default {
     await page.click(".composer .send");
     await page.until("document.querySelectorAll('.waiting').length === 1");
     await page.shot("waiting");
-    await page.click(".item", "Борис");
-    await page.click(".item", "Анна");
+    await friend(page, "Борис");
+    await friend(page, "Анна");
     await page.until("document.querySelectorAll('.waiting').length === 1", "отметка переживает возвращение");
     const id = await page.run("document.querySelector('.waiting').dataset.waiting");
     await page.run(`void mock.event("delivered", { base: mock.base, chat: "dm:anna", id: ${JSON.stringify(id)} })`);
@@ -396,9 +412,9 @@ export default {
 
   "разговор не прерывается, пока читают другой чат": async (page) => {
     await page.open();
-    await page.click(".item", "Гостиная");
+    await enter(page, "Гостиная");
     await page.until("!document.querySelector('.stage').hidden");
-    await page.click(".item", "Анна");
+    await friend(page, "Анна");
     await page.until("document.querySelector('.stage').hidden && !document.querySelector('.live-bar').hidden");
     await page.shot("live-bar");
     await page.click(".live-bar button", "Гостиная");
@@ -409,14 +425,14 @@ export default {
     const tags = () => page.run("[...document.querySelectorAll('.tiles > *')].map((tile) => tile.querySelector('.tag').innerText.trim())");
     await page.open("?os=windows");
     const talk = "mock.callWith({ user: mock.anna, server: null, channel: null, title: 'Анна', people: [mock.inCall(mock.anna)] })";
-    await page.click(".item", "Анна");
+    await friend(page, "Анна");
     for (let round = 0; round < 3; round++) {
       await page.run(`void mock.change({ call: ${talk} })`);
       await page.until("!document.querySelector('.stage').hidden");
       for (let step = 0; step < 3; step++) {
-        await page.click(".item", "Борис");
+        await friend(page, "Борис");
         await page.until("document.querySelector('.stage').hidden");
-        await page.click(".item", "Анна");
+        await friend(page, "Анна");
         await page.until("!document.querySelector('.stage').hidden");
         assert.deepEqual(await tags(), ["Вы", "Анна"]);
       }
@@ -424,9 +440,9 @@ export default {
       await page.run("void mock.changeCall({ stream: true, people: [mock.inCall(mock.anna, { live: true, watching: true, stream: 'v1' })] })");
       await page.until("document.querySelectorAll('.tile').length === 4");
       assert.deepEqual(await tags(), ["Вы", "Ваш стрим, никто не смотрит", "Анна", "Стрим: Анна"]);
-      await page.click(".item", "Борис");
+      await friend(page, "Борис");
       await page.until("document.querySelector('.stage').hidden");
-      await page.click(".item", "Анна");
+      await friend(page, "Анна");
       await page.until("!document.querySelector('.stage').hidden && !!document.querySelector('.tile canvas.live')");
       assert.deepEqual(await tags(), ["Вы", "Ваш стрим, никто не смотрит", "Анна", "Стрим: Анна"]);
       await page.run("void mock.change({ call: null })");
@@ -471,7 +487,7 @@ export default {
     await page.until("document.querySelectorAll('.base').length === 2");
     await page.shot("two-bases");
     assert.ok(await page.run(inside));
-    await page.click(".item", "Анна Петровна");
+    await friend(page, "Анна Петровна");
     await page.until("document.querySelector('.messages').textContent.includes('Отчёт готов?')");
     assert.equal(await page.text(".head h2"), "Анна Петровна");
     assert.match(await page.text(".bar"), /Александра\s+@work\s+Работа/);
@@ -486,9 +502,9 @@ export default {
     await page.until("window.mock.calls.some(([n]) => n === 'send')");
     assert.deepEqual(await page.called("send"), [{ base: "second.supabase.co", chat: "dm:anna", text: "готов" }]);
     // Канал с тем же номером, но в другой базе: разговор показан только в своём.
-    await page.click(".item", "Гостиная");
+    await enter(page, "Гостиная");
     await page.until("!document.querySelector('.stage').hidden");
-    await page.click(".item", "Планёрка");
+    await enter(page, "Планёрка", "Отдел");
     await page.until("window.mock.calls.filter(([n]) => n === 'join').length === 2");
     assert.deepEqual((await page.called("join")).map((one) => one.base), [base, "second.supabase.co"]);
     await page.run("void mock.change({ call: null, incoming: { ...mock.anna, base: 'second.supabase.co' } })");
@@ -496,6 +512,104 @@ export default {
     await page.open("?bases=2", phone);
     await page.shot("two-bases-phone");
     assert.ok(await page.run(inside));
+  },
+
+  "навигация: разделы, сворачивание, закреплённые и поиск": async (page, assert) => {
+    const rows = "[...document.querySelectorAll('.list .item')].map((e) => e.querySelector('.grow')?.textContent ?? '')";
+    const right = (selector, text) => page.run(`void [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.textContent.includes(${JSON.stringify(text)})).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))`);
+    const nav = async () => (await page.called("set_nav")).at(-1).nav;
+    for (const [name, size] of [["crowd", undefined], ["crowd-phone", phone]]) {
+      await page.open("?crowd", size);
+      await page.until("document.querySelectorAll('.rail .spot').length === 17");
+      assert.ok(await page.run(inside));
+      await page.shot(name);
+      // Свёрнутые «Личные» оставляют только непрочитанных.
+      await page.click(".fold", "Личные");
+      assert.deepEqual(await page.run(rows), ["Анна", "Жанна 31", "", ""].slice(0, (await page.run(rows)).length));
+      assert.deepEqual((await nav()).folded, [`${base}/people`]);
+      await page.click(".fold", "Личные");
+      // Закреплённый стоит отдельно и второй раз не повторяется.
+      await right(".list .item", "Лена 11");
+      await page.click(".menu .item", "Закрепить наверху");
+      await page.until("document.querySelector('.list .group').textContent.includes('Закреплённые')");
+      assert.equal(await page.run(`${rows}.filter((name) => name === 'Лена 11').length`), 1);
+      assert.deepEqual((await nav()).pinned, [`${base}/dm:p10`]);
+      // На сервере видно только его каналы, а о непрочитанном в личных напоминает полоса.
+      await page.click(".rail .spot[aria-label^='Клуб 10']");
+      await page.until("document.querySelector('.fold.server')?.textContent === 'Клуб 10'");
+      assert.equal(await page.run(`${rows}.filter((name) => name.startsWith('канал')).length`), 8);
+      assert.equal(await page.run("document.querySelectorAll('.rail .spot.person').length"), 2);
+      await page.shot(`${name}-server`);
+      await page.click(".fold", "Текстовые каналы");
+      assert.deepEqual(await page.run(`${rows}.filter((name) => name.startsWith('канал'))`), ["канал 4", "канал 6", "канал 7", "канал 8"]);
+      await right(".list .item", "канал 4");
+      await page.click(".menu .item", "Отметить прочитанным");
+      await page.until("!document.querySelector('.list .item.fresh')");
+      await page.click(".fold", "Не в сети");
+      await page.until("[...document.querySelectorAll('.list .item')].some((e) => e.textContent.includes('Варя 3'))");
+      // Поиск находит людей, каналы и серверы, и всё можно сделать с клавиатуры.
+      await page.key("body", "k", { ctrlKey: true, code: "KeyK" });
+      await page.type(".switcher input", "алена 2");
+      await page.until("document.querySelector('.found .item[aria-selected=true]').textContent.includes('Алёна 25')");
+      await page.type(".switcher input", "клуб 1");
+      await page.key(".switcher input", "ArrowDown");
+      assert.match(await page.text(".found .item[aria-selected=true]"), /Клуб 10\s+Сервер/);
+      await page.shot(`${name}-find`);
+      await page.type(".switcher input", "нет такого");
+      assert.match(await page.text(".found"), /Ничего не нашлось/);
+      await page.type(".switcher input", "борис");
+      await page.key(".switcher input", "Enter");
+      await page.until("!document.querySelector('dialog') && document.querySelector('.head').textContent.includes('Борис')");
+      // Раздел слева пошёл за разговором.
+      assert.equal(await page.run("document.querySelector('.rail .home').getAttribute('aria-current')"), "true");
+      assert.ok(await page.run(inside));
+    }
+    // Телефон: «назад» ведёт из разговора к списку, с сервера — к личным, а оттуда — из приложения.
+    const back = "window.dispatchEvent(new Event('p2call-back', { cancelable: true }))";
+    await page.run(`void ${back}`);
+    await page.until("!document.querySelector('.inside-chat')");
+    await page.click(".rail .spot[aria-label^='Клуб 3']");
+    assert.equal(await page.run(back), false);
+    assert.equal(await page.run("document.querySelector('.rail .home').getAttribute('aria-current')"), "true");
+    assert.equal(await page.run(back), true);
+  },
+
+  "навигация: соседний разговор с клавиатуры и возвращение на сервер": async (page, assert) => {
+    await page.open(`?pinned=${encodeURIComponent(JSON.stringify([`${base}/ch:general`, `${base}/dm:нет`]))}`);
+    const title = (text) => page.until(`document.querySelector('.head h2')?.textContent === ${JSON.stringify(text)}`);
+    // Канал закрепили: он открывается, не уводя из личных. Исчезнувший человек строки не оставил.
+    await page.click(".item", "общий");
+    await title("общий");
+    assert.equal(await page.run("document.querySelector('.rail .home').getAttribute('aria-current')"), "true");
+    await page.key("body", "ArrowDown", { altKey: true });
+    await title("Анна");
+    await page.key("body", "ArrowUp", { altKey: true });
+    await page.key("body", "ArrowUp", { altKey: true });
+    await title("Вера с очень длинным именем, которое никуда не влезает");
+    await enter(page, "Гостиная");
+    await title("Гостиная");
+    await page.click(".rail .home");
+    await title("Вера с очень длинным именем, которое никуда не влезает");
+    await page.click(".rail .spot[aria-label^='Друзья']");
+    await title("Гостиная");
+  },
+
+  "звуки действий: громкость и выбор": async (page, assert) => {
+    for (const [os, size] of [["linux", undefined], ["android", phone]]) {
+      await page.open(`?os=${os}`, size);
+      await page.click("button[aria-label='Настройки']");
+      await page.click("dialog label.check", "Кто-то вошёл в разговор или вышел");
+      await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
+      const range = "[...document.querySelectorAll('dialog label.field')].find((e) => e.textContent.includes('Громкость звуков')).querySelector('input')";
+      await page.run(`(() => { const e = ${range}; e.value = 0; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); })()`);
+      await page.until("window.mock.calls.some(([n]) => n === 'try_cue')");
+      const { cues } = (await page.called("set_settings")).at(-1).settings;
+      assert.deepEqual(cues, { volume: 0, message: true, people: false, own: true, stream: true });
+      assert.match(await page.run(`${range}.closest('label').textContent`), /выключены/);
+      await page.run(`void ${range}.scrollIntoView({ block: 'center' })`);
+      await page.shot(size ? "cues-phone" : "cues");
+      assert.ok(await page.run(inside));
+    }
   },
 
   "вторая база: подключить, войти, отключить": async (page, assert) => {
@@ -509,7 +623,7 @@ export default {
     await page.type("dialog input[name=username]", "work");
     await page.type("dialog input[name=password]", "верный пароль");
     await page.click("dialog button[type=submit]");
-    await page.until("!document.querySelector('dialog') && document.querySelectorAll('.base .group').length > 5");
+    await page.until("!document.querySelector('dialog') && document.querySelectorAll('.base .group').length >= 2 && !!document.querySelector('.rail .spot[aria-label^=Отдел]')");
     assert.deepEqual(await page.called("sign_in"), [{ base: "second.supabase.co", login: "work", password: "верный пароль" }]);
     await page.click("button[aria-label='База Работа']");
     await page.until("!!document.querySelector('dialog .code, dialog form')");
@@ -535,7 +649,7 @@ export default {
 
   "сервер: приглашение, исключение, канал": async (page, assert) => {
     await page.open();
-    await page.click("button[aria-label='Участники и приглашение']");
+    await serverMenu(page, "Участники и приглашение");
     await page.until("document.querySelector('dialog .code')?.textContent === 'abcd-efgh-jkmn'");
     await page.shot("server");
     await page.click("dialog button", "Сменить код");
@@ -543,7 +657,7 @@ export default {
     await page.click("dialog button[aria-label='Исключить Борис']");
     await page.click("dialog button.danger", "Исключить");
     await page.until("window.mock.calls.some(([n]) => n === 'kick')");
-    await page.click("button[aria-label='Новый канал']");
+    await serverMenu(page, "Новый канал");
     await page.type("dialog input", "Кино");
     await page.run("void (document.querySelector('dialog select').value = 'voice')");
     await page.click("dialog button", "Создать канал");
@@ -566,13 +680,13 @@ export default {
     await page.open("?os=android", phone);
     await page.shot("phone-list");
     assert.ok(await page.run(inside), "список по ширине");
-    await page.click(".item", "Анна");
+    await friend(page, "Анна");
     await page.until("getComputedStyle(document.querySelector('.side')).display === 'none'");
     assert.ok(await page.run(inside), "чат по ширине");
     await page.shot("phone-chat");
     await page.click(".head button[aria-label='К списку']");
     await page.until("getComputedStyle(document.querySelector('.main')).display === 'none'");
-    await page.click(".item", "Гостиная");
+    await enter(page, "Гостиная");
     await page.until("document.querySelectorAll('.tile').length === 4");
     await page.shot("phone-voice");
     assert.ok(await page.run(inside), "звонок по ширине");
@@ -908,7 +1022,7 @@ export default {
       const base = (more) => page.run(`void mock.changeBase(${more})`);
       const servers = (more) => `servers: mock.state.bases[0].servers.map((one) => ({ ...one, ...${JSON.stringify(more)} }))`;
       const banner = "document.querySelector('.caution')";
-      await page.click(".item", "общий");
+      await enter(page, "общий");
       await base(`{ ${servers({ shown: null })} }`);
       await page.until(`${banner}.hidden`, "все участники знакомы: спрашивать не о чем");
       await base("{ chats: mock.state.bases[0].chats.filter((one) => one.id !== 'vera') }");
@@ -923,7 +1037,7 @@ export default {
       await page.until(`${banner}.hidden`, "посредник есть — всё в порядке");
       await base(`{ detour: false, ${servers({ shown: true })}, chats: mock.state.bases[0].chats.map((one) => ({ ...one, hidden: one.id === "anna" })) }`);
       if (size) await page.click("[aria-label='К списку']");
-      await page.click(".item", "Анна");
+      await friend(page, "Анна");
       await page.until(`${banner}.textContent.includes('Вы прячете свой IP-адрес от этого человека')`);
       await page.click("[aria-label='О человеке']");
       await page.until("document.querySelector('dialog input[type=checkbox]')?.checked");

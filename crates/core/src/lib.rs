@@ -26,6 +26,7 @@ pub use history::{Body, Message, Page};
 pub use keys::Guard;
 pub use model::*;
 pub use open::{OPEN, picture as qr_code};
+pub use p2c_audio::Cue;
 pub use p2c_audio::list_devices;
 pub use p2c_calls as calls;
 pub use p2c_direct::Scope;
@@ -33,7 +34,7 @@ pub use p2c_net::explain;
 pub use p2c_shared as shared;
 pub use road::{MediaServer, MediaView};
 pub use shelf::{Disk, FileCard, Folders, file_name, free_place};
-pub use store::{Design, Palette, Settings, Trust};
+pub use store::{Cues, Design, Nav, Palette, Settings, Trust};
 pub use voice::StreamRequest;
 
 /// Код подключения из адреса проекта Supabase и его публичного ключа.

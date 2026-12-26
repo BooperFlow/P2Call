@@ -24,6 +24,12 @@
     elsewhere: null,
   };
   const [base] = state.bases;
+  if (query.has("crowd")) {
+    const names = ["Алёна", "Богдан", "Варя", "Гриша", "Даша", "Егор", "Жанна", "Захар", "Ира", "Костя", "Лена", "Миша"];
+    base.chats.push(...Array.from({ length: 36 }, (_, index) => chat(person(`p${index}`, `${names[index % 12]} ${index + 1}`), { last: now - index * 60000, unread: index === 30 ? 2 : 0 })));
+    base.servers.push(...Array.from({ length: 14 }, (_, index) => ({ ...base.servers[0], id: `c${index}`, name: `Клуб ${index + 1}`, mine: false, owner: "anna", here: [], members: [me, ...base.chats.slice(0, 20)],
+      channels: Array.from({ length: 8 }, (_, at) => ({ id: `c${index}-${at}`, name: `канал ${at + 1}`, kind: at < 5 ? "text" : "voice", unread: index === 9 && at === 3 ? 5 : 0, people: [] })) })));
+  }
   if (query.has("empty")) Object.assign(base, { chats: [], servers: [] });
   if (state.stage === "login") base.signed = false;
   if (state.stage === "connect") state.bases = [];
@@ -67,7 +73,7 @@
   let settings = {
     design: { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", own: [] },
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false, channels: {}, output_equalizer: Array(10).fill(0) },
-    camera: null, quality: "P720F30", stream_sound: true, encoder: "", notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {},
+    camera: null, quality: "P720F30", stream_sound: true, encoder: "", notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]") },
   };
   const device = (id, name) => ({ id, name, is_default: true });
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, viewers: 0, people: [], ...more });
@@ -112,6 +118,9 @@
       return "vera";
     },
     settings: () => structuredClone(settings),
+    set_nav: ({ nav }) => { settings.nav = nav; },
+    try_cue: () => null,
+    view: ({ base: home, chat }) => { const own = state.bases.find((one) => one.id === home); const known = own?.chats.find((one) => `dm:${one.id}` === chat) ?? own?.servers.flatMap((server) => server.channels).find((one) => `ch:${one.id}` === chat); if (known?.unread) { known.unread = 0; change({}); } },
     set_settings: (args) => { settings = args.settings; },
     mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: [0.05, 0.8, 0.3, 0] }),
     set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),

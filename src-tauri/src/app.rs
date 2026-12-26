@@ -109,6 +109,7 @@ impl App {
         match event {
             Event::State(state) => self.on_state(&state),
             Event::Alert(alert) => {
+                self.core.play(p2c_core::Cue::Message);
                 if self.core.settings().notify {
                     let key = format!("{}/{}", alert.base, alert.chat);
                     let title = self.with_base(alert.title, &alert.base);

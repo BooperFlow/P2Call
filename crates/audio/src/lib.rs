@@ -8,6 +8,7 @@ mod android;
 mod app_sound;
 #[cfg(not(target_os = "android"))]
 mod channels;
+mod cues;
 mod deep_filter;
 #[cfg(not(target_os = "android"))]
 mod devices;
@@ -21,6 +22,7 @@ mod speech;
 
 #[cfg(target_os = "android")]
 pub use android::list_devices;
+pub use cues::Cue;
 #[cfg(not(target_os = "android"))]
 pub use devices::list_devices;
 pub use dsp::VoiceChain;

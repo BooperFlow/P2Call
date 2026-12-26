@@ -54,21 +54,23 @@ export function begin() {
 
 // ------------------------------------------------------------------ список
 
-/** Друзья в списке слева. `item` рисует строку, `friend` — человека. */
-export function drawOpen(base, item, friend, many) {
+/** Друзья в списке слева. `item` рисует строку, `folding` — строку, под которой прячутся другие,
+ *  `people` — уже готовые друзья. */
+export function drawOpen(base, { item, folding, many, people }) {
   const { paused, meets, unsaved, backup } = base.open;
   if (paused) {
     return [h("section.group", !many && h("header", h("h2.grow", "Друзья без аккаунта"), tool("more", "Без аккаунта", openCard)), h("div.card", h("p", "Ваш ключ сейчас работает на другом устройстве, поэтому здесь друзья остановлены."),
       button("Продолжить здесь", () => please("take_key"), "main"))),
-    h("section.group", base.chats.map(friend))];
+    h("section.group", people)];
   }
   const meet = (one) => (one.asks
     ? item(`${OPEN}/meet/${one.id}`, 1, () => meetCard(one.id), icon("people"), h("span.grow.cut", `Добавить: ${one.name}?`))
     : item(`${OPEN}/meet/${one.id}`, 0, () => meetCard(one.id), icon("clock"), h("span.grow.cut.soft", one.name ? `Ждём, что решит ${one.name}` : "Ждём ответа друга")));
-  return [h("section.group",
-    h("header", h("h2.grow", many ? "Друзья" : "Друзья без аккаунта"), tool("plus", "Добавить друга", () => addFriend()), !many && tool("more", "Без аккаунта", openCard)),
-    meets.map(meet),
-    base.chats.map(friend),
+  return [folding(`${OPEN}/people`, many ? "Друзья" : "Друзья без аккаунта", [...meets.map(meet), ...people], {
+    amount: people.length || null,
+    tools: [tool("plus", "Добавить друга", () => addFriend()), !many && tool("more", "Без аккаунта", openCard)],
+  }),
+  h("section.group",
     !base.chats.length && !meets.length && h("p.hint", "Отправьте другу одноразовую ссылку или найдите его рядом."),
     unsaved && base.chats.length > 0 && h("button.item.warm", { type: "button", data: { key: `${OPEN}/backup` }, onclick: backUp }, icon("shield"),
       h("span.grow.small", backup ? "Обновите резервную копию: друзья изменились" : "Сделайте резервную копию: друзья хранятся только здесь")))];

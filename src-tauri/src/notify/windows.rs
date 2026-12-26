@@ -41,16 +41,15 @@ fn describe(note: &Note) -> String {
             concat!(
                 r#"<actions><action content="Ответить" arguments="accept"/>"#,
                 r#"<action content="Отклонить" arguments="decline"/></actions>"#,
-                // Звенит само приложение: уведомления в Windows бывают выключены.
-                r#"<audio silent="true"/>"#
             ),
         ),
-        false => ("<toast>", r#"<audio src="ms-winsoundevent:Notification.IM"/>"#),
+        false => ("<toast>", ""),
     };
     format!(
         concat!(
             r#"{}<visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>"#,
-            "</binding></visual>{}</toast>"
+            // Звучит само приложение: уведомления в Windows бывают выключены.
+            r#"</binding></visual>{}<audio silent="true"/></toast>"#
         ),
         head,
         escape(&note.title),

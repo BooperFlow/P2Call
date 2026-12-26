@@ -2,6 +2,7 @@
 
 use super::room::{Kind, Place, Room, Stage, Talk};
 use super::*;
+use p2c_audio::Cue;
 
 /// После стольких неудач пора честно сказать, что напрямую не выходит.
 const HOPELESS: u32 = 2;
@@ -53,6 +54,10 @@ impl Room {
             core.tell_places();
         }
         if changed {
+            let call = voice.shown.lock().call.clone();
+            for cue in self.heard.follow(call.as_ref(), Instant::now()) {
+                core.play(cue);
+            }
             core.touch();
             #[cfg(target_os = "android")]
             self.tell_phone();
@@ -134,6 +139,69 @@ impl Room {
     }
 }
 
+/// Что изменилось в разговоре на слух.
+#[derive(Default)]
+pub(super) struct Heard {
+    call: Option<CallView>,
+    /// Когда вошли в канал. Тех, кто сидел в нём раньше, узнаём не сразу, и это не гости.
+    entered: Option<Instant>,
+}
+
+impl Heard {
+    const LOOKING_ROUND: Duration = Duration::from_secs(3);
+
+    fn follow(&mut self, now: Option<&CallView>, time: Instant) -> Vec<Cue> {
+        let before = std::mem::replace(&mut self.call, now.cloned());
+        let place = |call: &CallView| {
+            let user = call.user.as_ref().map(|user| user.id.clone());
+            (call.base.clone(), user, call.channel.clone())
+        };
+        let waiting = |call: &CallView| call.phase == Phase::Calling;
+        let (before, now) = match (before, now) {
+            (None, None) => return Vec::new(),
+            (Some(_), None) => return vec![Cue::Leave],
+            (Some(before), Some(now)) if place(&before) == place(now) => (before, now),
+            (_, Some(now)) => {
+                self.entered = Some(time);
+                // Пока идут гудки, входить ещё некуда.
+                return if waiting(now) { Vec::new() } else { vec![Cue::Join] };
+            }
+        };
+        let mut cues = Vec::new();
+        if waiting(&before) && !waiting(now) {
+            cues.push(Cue::Join);
+        }
+        // Выключенный звук выключает и микрофон, но это одно действие.
+        if before.deafened != now.deafened {
+            cues.push(if now.deafened { Cue::Deafen } else { Cue::Undeafen });
+        } else if before.muted != now.muted {
+            cues.push(if now.muted { Cue::Mute } else { Cue::Unmute });
+        }
+        let find = |call: &CallView, device: &str| {
+            call.people.iter().find(|one| one.device == device).map(|one| one.live)
+        };
+        let settled = self.entered.is_none_or(|entered| time - entered > Self::LOOKING_ROUND);
+        // Собеседник в личном разговоре один, и о нём уже всё сказано.
+        if now.user.is_none() {
+            if before.people.iter().any(|one| find(now, &one.device).is_none()) {
+                cues.push(Cue::Go);
+            }
+            if settled && now.people.iter().any(|one| find(&before, &one.device).is_none()) {
+                cues.push(Cue::Come);
+            }
+        }
+        let mut lives = vec![(Some(before.stream), now.stream)];
+        lives.extend(now.people.iter().map(|one| (find(&before, &one.device), one.live)));
+        if settled && lives.contains(&(Some(false), true)) {
+            cues.push(Cue::StreamOn);
+        }
+        if lives.contains(&(Some(true), false)) {
+            cues.push(Cue::StreamOff);
+        }
+        cues
+    }
+}
+
 impl super::room::Link {
     pub(super) fn up(&self) -> bool {
         matches!(self.stage, Stage::Up | Stage::Lost(_))
@@ -167,5 +235,81 @@ pub(super) async fn watch_levels(voice: Weak<Voice>) {
             core.emit(Event::Level(level));
             sent = level;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(device: &str, live: bool) -> CallPerson {
+        CallPerson {
+            device: device.to_owned(),
+            person: Profile::default(),
+            linked: true,
+            failed: false,
+            muted: false,
+            camera: None,
+            live,
+            stream: None,
+            watching: false,
+        }
+    }
+
+    fn channel(people: &[(&str, bool)]) -> CallView {
+        CallView {
+            base: "база".to_owned(),
+            user: None,
+            server: Some("сервер".to_owned()),
+            channel: Some("канал".to_owned()),
+            title: String::new(),
+            phase: Phase::Connected,
+            since: None,
+            muted: false,
+            deafened: false,
+            camera: None,
+            stream: false,
+            viewers: 0,
+            sending: None,
+            people: people.iter().map(|(device, live)| person(device, *live)).collect(),
+        }
+    }
+
+    #[test]
+    fn every_change_has_its_sound() {
+        let (mut heard, start) = (Heard::default(), Instant::now());
+        let later = start + Duration::from_secs(10);
+        assert_eq!(heard.follow(Some(&channel(&[])), start), [Cue::Join]);
+        // Кто уже сидел в канале, о том молчим.
+        let early = start + Duration::from_secs(1);
+        assert_eq!(heard.follow(Some(&channel(&[("а", true)])), early), []);
+        assert_eq!(heard.follow(Some(&channel(&[("а", true), ("б", false)])), later), [Cue::Come]);
+        assert_eq!(
+            heard.follow(Some(&channel(&[("а", false), ("б", false)])), later),
+            [Cue::StreamOff]
+        );
+        assert_eq!(heard.follow(Some(&channel(&[("б", true)])), later), [Cue::Go, Cue::StreamOn]);
+        let muted = CallView { muted: true, ..channel(&[("б", true)]) };
+        assert_eq!(heard.follow(Some(&muted), later), [Cue::Mute]);
+        let deaf = CallView { deafened: true, ..channel(&[("б", true)]) };
+        assert_eq!(heard.follow(Some(&deaf), later), [Cue::Deafen]);
+        let own = CallView { stream: true, ..channel(&[("б", true)]) };
+        assert_eq!(heard.follow(Some(&own), later), [Cue::Undeafen, Cue::StreamOn]);
+        // Картинка обновляется часто, а повода для звука нет.
+        let busy = CallView { viewers: 3, ..own };
+        assert_eq!(heard.follow(Some(&busy), later), []);
+        assert_eq!(heard.follow(None, later), [Cue::Leave]);
+        assert_eq!(heard.follow(None, later), []);
+    }
+
+    #[test]
+    fn private_call_sounds_when_it_is_answered() {
+        let (mut heard, now) = (Heard::default(), Instant::now());
+        let friend = Some(Profile::default());
+        let ringing = CallView { user: friend.clone(), phase: Phase::Calling, ..channel(&[]) };
+        assert_eq!(heard.follow(Some(&ringing), now), []);
+        let talking = CallView { user: friend, ..channel(&[("а", false)]) };
+        assert_eq!(heard.follow(Some(&talking), now), [Cue::Join]);
+        assert_eq!(heard.follow(None, now), [Cue::Leave]);
     }
 }

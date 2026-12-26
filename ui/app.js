@@ -3,10 +3,11 @@
 import { copy, h, icon, linked, tool } from "./dom.js";
 import { dress, isLight } from "./design.js";
 import { face } from "./faces.js";
-import { baseCard, confirmed, newBase, newChannel, newPerson, newServer, personCard, safety, serverCard, settings, signIn, startStream } from "./dialogs.js";
+import { confirmed, personCard, safety, settings, startStream } from "./dialogs.js";
 import { ask, notice, please } from "./link.js";
 import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, term, timerCard } from "./files.js";
-import { OPEN, askAboutMeets, begin, beginning, continueInvite, drawOpen, invited, openCard } from "./open.js";
+import { OPEN, askAboutMeets, beginning, continueInvite, invited } from "./open.js";
+import { adoptNav, buildNav, follow, goHome, renderNav } from "./nav.js";
 import { cannotPin, closeMenu, hideWhenIdle, openMenu, volume } from "./tiles.js";
 import { playVideo } from "./video.js";
 
@@ -59,11 +60,11 @@ export function badge(id) {
   const { name } = app.state.bases[at];
   return h("span.badge", { class: hue(id), title: name }, icon(id === OPEN ? "people" : "base"), h("span.cut", name));
 }
-const hue = (id) => (id === OPEN ? "b-open" : `b${app.state.bases.findIndex((base) => base.id === id) % 6}`);
+export const hue = (id) => (id === OPEN ? "b-open" : `b${app.state.bases.findIndex((base) => base.id === id) % 6}`);
 /** Логин есть только у тех, кто в базе. */
 export const handle = (person) => (person.username ? `@${person.username}` : "Без аккаунта");
 export const dm = (person) => `${person.base}/dm:${person.id}`;
-const ch = (base, channel) => `${base}/ch:${channel}`;
+export const ch = (base, channel) => `${base}/ch:${channel}`;
 
 /** Имя разговора по частям: в адресе базы косой черты не бывает. */
 function split(chat) {
@@ -225,7 +226,6 @@ let screen = "";
 
 function buildFrame() {
   const parts = {
-    list: h("nav.list", { "aria-label": "Разговоры" }),
     offline: h("div.offline", { hidden: true }, "Нет связи с сервером, подключаемся…"),
     live: h("div.live-bar", { hidden: true }),
     me: h("div.bar.row"),
@@ -263,7 +263,7 @@ function buildFrame() {
       h("button.send", { type: "submit", "aria-label": "Отправить", title: "Отправить" }, icon("send"))));
   parts.body = h("div.body", parts.stage, parts.talk);
   parts.main = h("main.main", parts.head, parts.caution, parts.body, parts.empty);
-  parts.root = h("div.frame", h("aside.side", parts.offline, parts.list, parts.live, parts.me), parts.main);
+  parts.root = h("div.frame", h("aside.side", parts.offline, buildNav(), parts.live, parts.me), parts.main);
   parts.messages.addEventListener("scroll", () => {
     if (parts.messages.scrollTop < 200) loadOlder();
   }, { passive: true });
@@ -325,68 +325,11 @@ export function place(name) {
 }
 
 function renderList() {
-  const { state } = app;
-  const top = frame.list.scrollTop;
-  const focus = frame.list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-  const count = (unread) => unread > 0 && h("span.count", { "aria-label": `Непрочитанных: ${unread}` }, unread > 99 ? "99+" : unread);
-  const item = (key, unread, onclick, ...parts) =>
-    h("button.item", { type: "button", data: { key }, class: `${app.chat === key ? "open" : ""} ${unread ? "fresh" : ""}`, onclick }, parts, count(unread));
-
-  const many = state.bases.length > 1;
-  const drawn = state.bases.map((base) => {
-    const parts = base.open ? drawOpen(base, item, (chat) => friend(chat, item, false), many) : base.signed ? drawBase(base, item) : [h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/enter` }, onclick: () => signIn(base) }, icon("people"), "Войти в аккаунт"))];
-    if (!many) return parts;
-    return h("section.base", { "aria-label": base.name, class: hue(base.id) },
-      h("header", h("div.grow", h("h2", badge(base.id)), base.signed && h("div.small.cut", { class: base.online ? "soft" : "warm" }, base.online ? (base.open ? base.me.name : handle(base.me)) : "Нет связи, подключаемся…")),
-        base.open ? tool("more", "Без аккаунта", openCard) : tool("more", `База ${base.name}`, () => baseCard(base.id))),
-      parts);
-  });
-  frame.list.replaceChildren(...drawn.flat(), h("section.group",
-    !baseOf(OPEN) && h("button.item", { type: "button", data: { key: "open" }, onclick: begin }, icon("people"), "Друзья без аккаунта"),
-    h("button.item", { type: "button", data: { key: "base" }, onclick: newBase }, icon("plus"), state.bases.some((base) => !base.open) ? "Подключить ещё одну базу" : "Подключить базу")));
-  frame.list.scrollTop = top;
-  if (focus) frame.list.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
-
-  const { me } = place(app.chat)?.base ?? state.bases.find((base) => base.signed);
+  renderNav();
+  const { me } = place(app.chat)?.base ?? app.state.bases.find((base) => base.signed);
   frame.me.replaceChildren(...[face(me), h("div.grow", h("div.cut", me.name), h("div.soft.small.cut", handle(me))),
     badge(me.base), app.update.state === "ready" && h("button.button.main", { type: "button", onclick: () => please("install_update") }, "Обновить"),
     tool("gear", "Настройки", () => settings())].filter(Boolean));
-  markSpeaking();
-}
-
-const friend = (chat, item, here) => item(dm(chat), chat.unread, () => openChat(dm(chat)),
-  face(chat, `small ${here ? "here" : ""}`), h("span.grow.cut", chat.name), chat.trust === "changed" && icon("shield"));
-
-/** Люди и серверы одной базы. */
-function drawBase(base, item) {
-  const online = new Set(base.servers.flatMap((server) => server.here));
-  const stranger = base.trust === "changed" && h("section.stranger", { role: "alert" },
-    h("p", "В ваш аккаунт вошли с нового устройства. Пока вы его не подтвердите, ваши сообщения не передаются между устройствами."),
-    h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/devices` }, onclick: () => baseCard(base.id) }, "Устройства"),
-      h("button.button.main", { type: "button", data: { key: `${base.id}/mine` }, onclick: () => please("trust", { base: base.id, user: base.me.id, verified: true }) }, "Это я")));
-  const people = h("section.group",
-    h("header", h("h2.grow", "Личные"), tool("plus", "Написать человеку", () => newPerson(base))),
-    base.chats.map((chat) => friend(chat, item, online.has(chat.id))),
-    !base.chats.length && h("p.hint", "Добавьте человека по логину, чтобы написать ему или позвонить."));
-
-  const servers = base.servers.map((server) => h("section.group",
-    h("header", h("h2.grow.cut", server.name),
-      server.mine && tool("plus", "Новый канал", () => newChannel(server)),
-      tool("people", "Участники и приглашение", () => serverCard(server))),
-    server.channels.map((channel) => {
-      const key = ch(base.id, channel.id);
-      if (channel.kind === "text") return item(key, channel.unread, () => openChat(key), icon("hash"), h("span.grow.cut", channel.name));
-      const row = item(key, channel.unread, () => { openChat(key); please("join", { base: base.id, server: server.id, channel: channel.id }); }, icon("voice"), h("span.grow.cut", channel.name));
-      if (channel.people.length) row.classList.add("busy");
-      return [row, channel.people.length > 0 && h("div.inside", channel.people.map((sitting) => {
-        const person = server.members.find((member) => member.id === sitting.user);
-        const speaker = sitting.user === base.me.id ? "me" : sitting.device;
-        return person && h("button.item", { type: "button", data: { speaker }, onclick: () => personCard(person, sitting.device) },
-          face(person, "small"), h("span.grow.cut", person.name), sitting.live && [icon("screen"), h("span.small", "стрим")]);
-      }))];
-    })));
-  const more = h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/server` }, onclick: () => newServer(base) }, icon("plus"), "Создать сервер или войти"));
-  return [stranger, people, ...servers, more].filter(Boolean);
 }
 
 function renderHead() {
@@ -463,7 +406,7 @@ function exposure(base, server) {
     act("Спрятать", false), act("Показывать", true, "main")];
 }
 
-async function channelCard(server, channel) {
+export async function channelCard(server, channel) {
   const text = "Вместе с каналом исчезнут сообщения, которые ещё не дошли. Те, что уже получены, останутся на устройствах участников.";
   if (await confirmed(`Удалить канал «${channel.name}»?`, text, "Удалить канал")) please("delete_channel", { base: server.base, channel: channel.id });
 }
@@ -485,6 +428,7 @@ export function openChat(chat, user = true) {
   if (before && frame) drafts.set(before, frame.input.value);
   app.chat = chat;
   app.stageOpen = false;
+  follow(chat);
   // «Назад» на телефоне возвращает к списку.
   if (user && chat && narrow.matches && !history.state?.chat) history.pushState({ chat: true }, "");
   if (frame && before !== chat) showChat();
@@ -558,7 +502,7 @@ async function loadOlder() {
   page = { start: got.value.start, busy: false };
 }
 
-function view() {
+export function view() {
   const seen = app.chat && app.visible && !document.hidden ? split(app.chat) : { base: "", chat: null };
   ask("view", { base: seen.base, chat: seen.chat }).catch(() => {});
 }
@@ -992,6 +936,8 @@ function tone(kind) {
   }
 }
 
+document.addEventListener("nav", markSpeaking);
+
 // ------------------------------------------------------------------ события
 
 const handlers = {
@@ -1026,7 +972,7 @@ window.addEventListener("p2call-back", (event) => {
   if (dialog) dialog.close();
   else if (leaveFull) fullScreen(false);
   else if (frame?.root.classList.contains("inside-chat") && narrow.matches) goBack();
-  else return;
+  else if (!frame || !goHome()) return;
   event.preventDefault();
 });
 
@@ -1062,7 +1008,7 @@ if (app.platform === "android") {
   document.addEventListener("dressed", bars);
   bars();
 }
-await ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); }, () => {});
+await ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); adoptNav(options.nav); }, () => {});
 render();
 requested(start.chat);
 ask("take_invite").then(invited);

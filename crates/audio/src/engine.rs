@@ -16,8 +16,9 @@ use parking_lot::Mutex;
 
 #[cfg(not(target_os = "android"))]
 use crate::channels::Channels;
+use crate::cues::Cues;
 use crate::dsp::{Equalizer, Limiter};
-use crate::{FRAME, Mixer, VoiceChain, list_devices, to_i16};
+use crate::{Cue, FRAME, Mixer, VoiceChain, list_devices, to_i16};
 
 #[cfg(target_os = "android")]
 #[path = "engine_android.rs"]
@@ -61,11 +62,14 @@ struct Wanted {
     input: Option<String>,
     output: Option<String>,
     system: Option<String>,
+    /// До какого времени вывод нужен ради звука действия.
+    cue: Option<Instant>,
 }
 
 struct Shared {
     callbacks: AudioCallbacks,
     mixer: Mutex<Mixer>,
+    cues: Mutex<Cues>,
     /// Недавно сыгранный звук — опора для эхоподавителя.
     playback: Mutex<VecDeque<[f32; FRAME]>>,
     processing: Mutex<VoiceProcessing>,
@@ -112,6 +116,8 @@ impl Shared {
             stereo.fill(0.0);
         }
         self.shape(&mut stereo);
+        // Звуки действий слышны и при выключенном звуке: иначе его выключение было бы немым.
+        self.cues.lock().render(&mut stereo);
         let mono = std::array::from_fn(|i| (stereo[i * 2] + stereo[i * 2 + 1]) / 2.0);
         let mut playback = self.playback.lock();
         // Микрофон мог не открыться — не копим вечно.
@@ -136,6 +142,7 @@ impl AudioEngine {
         let shared = Arc::new(Shared {
             callbacks,
             mixer: Mutex::default(),
+            cues: Mutex::default(),
             playback: Mutex::default(),
             processing: Mutex::new(settings.processing.clone()),
             processing_version: AtomicU64::new(0),
@@ -229,6 +236,24 @@ impl AudioEngine {
         self.shared.talking.store(talking, Relaxed);
     }
 
+    /// Играет звук действия туда же, куда и разговор. Вне разговора ради него ненадолго
+    /// открывается вывод; на телефоне в это время звучат сами уведомления.
+    pub fn play(&self, cue: Cue, volume: f32) {
+        /// Столько открываются самые медленные наушники.
+        const OPENING: Duration = Duration::from_millis(1500);
+        let busy = {
+            let wanted = self.shared.wanted.lock();
+            wanted.in_call || wanted.mic_test
+        };
+        if volume <= 0.0 || (cfg!(target_os = "android") && !busy) {
+            return;
+        }
+        let seconds = self.shared.cues.lock().play(cue, volume);
+        self.update(|w| {
+            w.cue = Some(Instant::now() + OPENING + Duration::from_secs_f32(seconds));
+        });
+    }
+
     pub fn mixer(&self) -> parking_lot::MutexGuard<'_, Mixer> {
         self.shared.mixer.lock()
     }
@@ -266,9 +291,15 @@ fn control_loop(
     let mut last_error: Option<(String, Instant)> = None;
     let mut natural = false;
     let mut idle = false;
+    let mut cue: Option<Instant> = None;
 
     loop {
-        match inbox.recv_timeout(if idle { platform::IDLE_POLL } else { Duration::from_secs(2) }) {
+        let pause = match cue {
+            Some(end) => end.saturating_duration_since(Instant::now()),
+            None if idle => platform::IDLE_POLL,
+            None => Duration::from_secs(2),
+        };
+        match inbox.recv_timeout(pause) {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
             Ok(Command::Failed(Role::Input)) => input = None,
             Ok(Command::Failed(Role::Output)) => output = None,
@@ -284,6 +315,11 @@ fn control_loop(
         let wanted = shared.wanted.lock().clone();
         let playing = wanted.in_call || wanted.mic_test;
         idle = !playing && wanted.system.is_none();
+        cue = wanted.cue.filter(|end| *end > Instant::now());
+        if cue.is_none() && !playing {
+            // Вывод так и не открылся — опоздавший звук ни к чему.
+            shared.cues.lock().clear();
+        }
         let now_natural = platform::natural_microphone(&shared.processing.lock());
         if now_natural != natural {
             natural = now_natural;
@@ -293,10 +329,17 @@ fn control_loop(
             list.iter().find(|d| d.is_default).map(|d| d.id.clone())
         };
         let mut errors = Vec::new();
-        refresh(&mut output, playing, &wanted.output, default_of(&devices.outputs), || {
+        let sounding = playing || cue.is_some();
+        refresh(&mut output, sounding, &wanted.output, default_of(&devices.outputs), || {
             platform::open_output(&shared, &commands, wanted.output.as_deref())
         })
-        .unwrap_or_else(|e| errors.push(format!("Не открыть вывод звука: {e:#}")));
+        .unwrap_or_else(|e| {
+            // Из-за одного звука действия человека не беспокоим.
+            match playing {
+                true => errors.push(format!("Не открыть вывод звука: {e:#}")),
+                false => tracing::debug!("звук действия: {e:#}"),
+            }
+        });
         refresh(&mut input, playing, &wanted.input, default_of(&devices.inputs), || {
             platform::open_microphone(&shared, &commands, wanted.input.as_deref())
         })
@@ -416,5 +459,38 @@ impl MicrophoneState {
             return true;
         }
         self.released_at.is_some_and(|t| t.elapsed() < Duration::from_millis(200))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Почти беззвучно: важно лишь, что вывод открылся сам и сам закрылся.
+    #[test]
+    #[ignore = "нужны наушники или колонки"]
+    fn cue_opens_the_output_for_a_moment() {
+        let callbacks = AudioCallbacks {
+            voice: Box::new(|_| {}),
+            system: Box::new(|_| {}),
+            level: Box::new(|_| {}),
+            devices_changed: Box::new(|| {}),
+            error: Box::new(|error| panic!("{error}")),
+        };
+        let engine = AudioEngine::new(&AudioSettings::default(), callbacks);
+        let played = || engine.shared.playback.lock().len();
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(played(), 0);
+        let started = Instant::now();
+        engine.play(Cue::Message, 0.0005);
+        while played() == 0 {
+            assert!(started.elapsed() < Duration::from_millis(1500), "вывод не открылся");
+            thread::sleep(Duration::from_millis(5));
+        }
+        println!("звук пошёл через {:?}", started.elapsed());
+        thread::sleep(Duration::from_millis(2500));
+        engine.shared.playback.lock().clear();
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(played(), 0, "вывод так и остался открытым");
     }
 }

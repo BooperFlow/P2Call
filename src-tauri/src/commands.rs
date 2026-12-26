@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result, bail};
 use p2c_core::shared::{NoiseSuppression, Preset, StreamQuality};
-use p2c_core::{ChannelKind, MediaServer, Settings, StreamRequest};
+use p2c_core::{ChannelKind, Cue, MediaServer, Nav, Settings, StreamRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri_plugin_opener::OpenerExt;
@@ -342,6 +342,11 @@ pub enum Ask {
     SetSettings {
         settings: Box<Settings>,
     },
+    SetNav {
+        nav: Nav,
+    },
+    /// Дать послушать, как звучат действия.
+    TryCue,
     Sound,
     MicTest {
         on: bool,
@@ -590,6 +595,8 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::PopIn { device } => pop_in(app, &device)?,
         Ask::Settings => json!(core.settings()),
         Ask::SetSettings { settings } => json!(core.set_settings(*settings)?),
+        Ask::SetNav { nav } => json!(core.set_nav(nav)?),
+        Ask::TryCue => json!(voice.audio.play(Cue::Message, core.settings().cues.volume)),
         Ask::Sound => sound().await?,
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),
         Ask::Bars { light } => {

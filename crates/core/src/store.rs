@@ -265,6 +265,38 @@ pub struct Settings {
     pub volumes: BTreeMap<String, f32>,
     pub stream_volumes: BTreeMap<String, f32>,
     pub design: Design,
+    pub cues: Cues,
+    pub nav: Nav,
+}
+
+/// Какие действия озвучивать.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cues {
+    /// От нуля до единицы; ноль — без звуков.
+    pub volume: f32,
+    pub message: bool,
+    /// Кто-то вошёл в разговор или вышел из него, в том числе мы.
+    pub people: bool,
+    /// Свой микрофон и звук.
+    pub own: bool,
+    pub stream: bool,
+}
+
+impl Default for Cues {
+    fn default() -> Self {
+        Self { volume: 0.6, message: true, people: true, own: true, stream: true }
+    }
+}
+
+/// Как человек разложил список слева. Имена выбирает интерфейс.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Nav {
+    /// Строки, которые свёрнуты не так, как обычно.
+    pub folded: BTreeSet<String>,
+    /// Закреплённые разговоры по порядку.
+    pub pinned: Vec<String>,
 }
 
 /// Как выглядит само приложение. Значения выбирает интерфейс, незнакомые он пропускает.
@@ -330,6 +362,8 @@ impl Default for Settings {
             volumes: BTreeMap::new(),
             stream_volumes: BTreeMap::new(),
             design: Design::default(),
+            cues: Cues::default(),
+            nav: Nav::default(),
         }
     }
 }

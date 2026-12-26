@@ -63,8 +63,8 @@ pub async fn show(note: &Note) -> Result<()> {
         ("category", Value::from(category)),
         ("sound-name", Value::from(sound)),
         ("urgency", Value::from(if note.ring { 2u8 } else { 1u8 })),
-        // О вызове звенит само приложение: громче и до самого ответа.
-        ("suppress-sound", Value::from(note.ring)),
+        // Звучит само приложение: о вызове до самого ответа, о сообщении — как выбрал человек.
+        ("suppress-sound", Value::from(true)),
     ]);
     let actions: &[&str] = match note.ring {
         true => &["default", "Открыть", "accept", "Ответить", "decline", "Отклонить"],

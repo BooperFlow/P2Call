@@ -23,8 +23,9 @@ use crate::open::{OPEN, Rendezvous};
 use crate::post::Post;
 use crate::road::Media;
 use crate::shelf::{Disk, Folders, Shelf};
-use crate::store::{Account, Settings, Store};
+use crate::store::{Account, Cues, Nav, Settings, Store};
 use crate::voice::Voice;
+use p2c_audio::Cue;
 
 /// Как часто смотреть, не перешёл ли компьютер в другую сеть. Пакетов это не требует.
 #[cfg(not(target_os = "android"))]
@@ -731,9 +732,38 @@ impl Core {
 
     pub fn set_settings(&self, settings: Settings) -> Result<()> {
         self.voice.audio.apply(&settings.audio);
-        self.vault()?.store.change(|saved| saved.settings = settings);
+        self.vault()?.store.change(|saved| {
+            // Окошко настроек списка не знает: пока оно открыто, список могли разложить иначе.
+            let nav = std::mem::take(&mut saved.settings.nav);
+            saved.settings = Settings { nav, ..settings };
+        });
         self.voice.settings_changed();
         Ok(())
+    }
+
+    pub fn set_nav(&self, mut nav: Nav) -> Result<()> {
+        /// Больше человек не разложит, а лишнее осталось бы в хранилище навсегда.
+        const MOST: usize = 500;
+        nav.pinned.truncate(MOST);
+        while nav.folded.len() > MOST {
+            nav.folded.pop_first();
+        }
+        self.vault()?.store.change(|saved| saved.settings.nav = nav);
+        Ok(())
+    }
+
+    /// Озвучивает действие, если человек этого хочет.
+    pub fn play(&self, cue: Cue) {
+        let Cues { volume, message, people, own, stream } = self.settings().cues;
+        let wanted = match cue {
+            Cue::Message => message,
+            Cue::Join | Cue::Leave | Cue::Come | Cue::Go => people,
+            Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen => own,
+            Cue::StreamOn | Cue::StreamOff => stream,
+        };
+        if wanted {
+            self.voice.audio.play(cue, volume);
+        }
     }
 
     /// Какую камеру включать в следующий раз.
