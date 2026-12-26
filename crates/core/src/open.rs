@@ -635,7 +635,7 @@ impl Core {
         };
         if hello && !ready.is_empty() && (found || met) {
             // Чтобы и он знал, где нас искать, и что мы его услышали.
-            self.greet(online, Some(user));
+            self.greet(online, Some(&[user.to_owned()]));
         }
         for body in ready {
             self.hand_signal(online, user, body).await;
@@ -1004,7 +1004,7 @@ impl Core {
         open.friends_changed();
         open.settle(&online.user);
         self.notice(false, format!("{name} теперь у вас в друзьях"));
-        self.greet(online, Some(&user));
+        self.greet(online, Some(std::slice::from_ref(&user)));
         online.mailbox.notify_one();
         Ok(())
     }

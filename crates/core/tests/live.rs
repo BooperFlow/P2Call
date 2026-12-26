@@ -216,11 +216,14 @@ async fn messages_reach_people_online_and_offline() {
     b.core.sign_out(&b.base).await.unwrap();
     b.until("выход", |state| state.stage == Stage::Login).await;
     a.core.send(&a.base, &to_b, "пока тебя не было").await.unwrap();
-    sleep(Duration::from_secs(2)).await;
+    // Попытки уже редкие: следующая ещё через полминуты, и письмо не должно её ждать.
+    sleep(Duration::from_secs(72)).await;
     assert_eq!(a.waiting(&to_b), 1);
     assert!(b.core.sign_in(&b.base, &b.login, "wrong password").await.is_err());
     b.core.sign_in(&b.base, &b.login, PASSWORD).await.unwrap();
+    let back = Instant::now();
     b.message(&to_a, is("пока тебя не было")).await;
+    assert!(back.elapsed() < Duration::from_secs(10), "письмо ждало {:?}", back.elapsed());
     let page = b.core.history(&b.base, &to_a, None).unwrap();
     assert_eq!(page.messages.len(), 3, "{page:?}");
     a.until_received(&to_b).await;
@@ -466,6 +469,21 @@ async fn server_with_text_and_voice_channels() {
     let beside = format!("ch:{voice}");
     a.core.send(&a.base, &beside, "рядом").await.unwrap();
     b.message(&beside, is("рядом")).await;
+    c.message(&beside, is("рядом")).await;
+
+    // Соседа нет, и по списку присутствующих это видно: зовут его раз в час. Узнать о его
+    // возвращении можно только оттуда, ведь знакомыми они не становились.
+    let here = |many| move |state: &View| state.servers.first().map(|s| s.here.len()) == Some(many);
+    c.core.sign_out(&c.base).await.unwrap();
+    a.until("сосед ушёл", here(2)).await;
+    a.core.send(&a.base, &chat, "вернёшься — прочтёшь").await.unwrap();
+    b.message(&chat, is("вернёшься — прочтёшь")).await;
+    sleep(Duration::from_secs(12)).await;
+    c.core.sign_in(&c.base, &c.login, PASSWORD).await.unwrap();
+    let back = Instant::now();
+    c.message(&chat, is("вернёшься — прочтёшь")).await;
+    assert!(back.elapsed() < Duration::from_secs(10), "сосед ждал {:?}", back.elapsed());
+    c.until("все снова", three).await;
 
     // Трое в голосовом канале: каждый соединён с каждым.
     for app in [&a, &b, &c] {

@@ -1,6 +1,7 @@
 //! Постоянная связь с сервером: письма, сигналы и присутствие.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +21,11 @@ const DOUBT: Duration = Duration::from_secs(4);
 /// Как часто отдавать серверу свежий пропуск.
 const TOKEN_CHECK: Duration = Duration::from_secs(60);
 const REJOIN: Duration = Duration::from_secs(5);
+const LAST_REJOIN: Duration = Duration::from_secs(60);
+/// Если за это время нас самих не видно среди присутствующих, отметка пропала.
+const UNSEEN: Duration = Duration::from_secs(30);
+/// Дольше этого возвращение на людный канал не растягиваем.
+const LONGEST_HOLD: Duration = Duration::from_secs(30);
 /// Сервер принимает пять отметок о присутствии за 30 секунд. Одну держим про запас.
 const TRACKS: usize = 4;
 const TRACK_WINDOW: Duration = Duration::from_secs(31);
@@ -48,7 +54,7 @@ pub enum News {
 enum Order {
     Join { topic: String, key: Option<String> },
     Leave(String),
-    Track { topic: String, state: Value },
+    Track { topic: String, state: Value, urgent: bool },
     Reconnect,
     Check,
 }
@@ -73,8 +79,9 @@ impl Realtime {
     }
 
     /// Что сообщить о себе на канале. Частые перемены сливаются в последнюю.
-    pub fn track(&self, topic: String, state: Value) {
-        let _ = self.0.send(Order::Track { topic, state });
+    /// `urgent` — сказать сразу, даже если на канале сейчас толпа.
+    pub fn track(&self, topic: String, state: Value, urgent: bool) {
+        let _ = self.0.send(Order::Track { topic, state, urgent });
     }
 
     /// Жива ли связь: спрашивает сервер и, если он молчит, соединяется заново.
@@ -101,6 +108,13 @@ struct Topic {
     state: Option<Value>,
     /// Состояние изменилось, а сервер о нём ещё не знает.
     untold: bool,
+    urgent: bool,
+    /// Раньше этого не отмечаемся: после общего обрыва все возвращаются разом, а каждую отметку
+    /// сервер рассылает каждому.
+    hold: Option<Instant>,
+    /// Сколько раз подряд сервер закрывал канал и когда он открылся.
+    refused: u32,
+    opened: Option<Instant>,
     told: VecDeque<Instant>,
     /// Люди и их отметки: ключ → номер отметки → содержание.
     people: BTreeMap<String, BTreeMap<String, Value>>,
@@ -110,6 +124,10 @@ struct Topic {
 
 impl Topic {
     fn lost(&mut self) {
+        // Второй обрыв подряд может застать список пустым: помним, сколько людей было.
+        if !self.people.is_empty() {
+            self.hold = Some(Instant::now() + spread(crowd(self.people.len())));
+        }
         self.joined = None;
         self.ready = false;
         self.retry = None;
@@ -117,6 +135,17 @@ impl Topic {
         self.told.clear();
         self.people.clear();
         self.early = Some(Vec::new());
+    }
+
+    /// Сервер закрыл канал: возможно, перегружен, и каждый раз возвращаемся всё позже и вразнобой.
+    fn refused(&mut self, now: Instant) {
+        if self.opened.take().is_some_and(|at| now.duration_since(at) > LAST_REJOIN) {
+            self.refused = 0;
+        }
+        let pause = (REJOIN * 2_u32.pow(self.refused.min(6))).min(LAST_REJOIN);
+        self.refused += 1;
+        self.lost();
+        self.retry = Some(now + pause + spread(pause));
     }
 
     /// Полный список: он приходит после входа на канал.
@@ -137,13 +166,24 @@ impl Topic {
 
     /// Когда можно отметиться снова.
     fn next_track(&mut self, now: Instant) -> Option<Instant> {
-        if !self.untold || !self.ready {
+        if !self.ready {
             return None;
         }
+        let due = if self.untold {
+            self.hold.filter(|_| !self.urgent).map_or(now, |hold| hold.max(now))
+        } else {
+            let listed = self.early.is_none();
+            let key = self.key.as_ref().filter(|_| listed && self.state.is_some())?;
+            if self.people.contains_key(key) {
+                return None;
+            }
+            (*self.told.back()? + UNSEEN).max(now)
+        };
         while self.told.front().is_some_and(|at| now.duration_since(*at) >= TRACK_WINDOW) {
             self.told.pop_front();
         }
-        if self.told.len() < TRACKS { Some(now) } else { Some(self.told[0] + TRACK_WINDOW) }
+        let free = if self.told.len() < TRACKS { now } else { self.told[0] + TRACK_WINDOW };
+        Some(due.max(free))
     }
 
     fn merge(&mut self, joins: &Map<String, Value>, leaves: &Map<String, Value>) {
@@ -171,6 +211,18 @@ impl Topic {
         let last = |metas: &BTreeMap<String, Value>| metas.values().next_back().cloned();
         self.people.iter().filter_map(|(key, metas)| Some((key.clone(), last(metas)?))).collect()
     }
+}
+
+/// За сколько вернуться всем, кто был на канале. Отметка каждого уходит каждому, а бесплатный
+/// сервер передаёт сто сообщений в секунду.
+fn crowd(people: usize) -> Duration {
+    Duration::from_millis((people * people * 10) as u64).min(LONGEST_HOLD)
+}
+
+/// Случайная доля срока, чтобы устройства не делали одно и то же в один миг.
+fn spread(limit: Duration) -> Duration {
+    let roll = RandomState::new().build_hasher().finish() % 1000;
+    limit.mul_f64(roll as f64 / 1000.0)
 }
 
 fn heartbeat(number: &str) -> Message {
@@ -203,7 +255,7 @@ impl Worker {
             if started.elapsed() > Duration::from_secs(60) {
                 pause = Duration::from_secs(1);
             }
-            let resume = Instant::now() + pause;
+            let resume = Instant::now() + pause + spread(pause);
             pause = (pause * 2).min(Duration::from_secs(30));
             loop {
                 tokio::select! {
@@ -225,12 +277,13 @@ impl Worker {
                 let fresh = || Topic { early: Some(Vec::new()), ..Topic::default() };
                 self.topics.entry(topic).or_insert_with(fresh).key = key;
             }
-            Order::Track { topic, state } => {
-                if let Some(topic) = self.topics.get_mut(&topic)
-                    && topic.state.as_ref() != Some(&state)
-                {
-                    topic.state = Some(state);
-                    topic.untold = true;
+            Order::Track { topic, state, urgent } => {
+                if let Some(topic) = self.topics.get_mut(&topic) {
+                    topic.urgent = urgent;
+                    if topic.state.as_ref() != Some(&state) {
+                        topic.state = Some(state);
+                        topic.untold = true;
+                    }
                 }
             }
             Order::Leave(topic) => {
@@ -308,7 +361,7 @@ impl Worker {
                 }
                 match topic.next_track(now) {
                     Some(at) if at <= now => {
-                        topic.untold = false;
+                        (topic.untold, topic.hold) = (false, None);
                         topic.told.push_back(now);
                         say.push(json!({
                             "topic": format!("realtime:{name}"), "event": "presence",
@@ -409,19 +462,17 @@ impl Worker {
                     return Ok(());
                 }
                 if payload["status"] == "ok" {
-                    topic.ready = true;
+                    (topic.ready, topic.opened) = (true, Some(Instant::now()));
                     News::Ready { topic: name }
                 } else {
                     // Причина бывает и временной: например, перегрузка.
                     tracing::warn!("канал не открылся: {}", payload["response"]["reason"]);
-                    topic.lost();
-                    topic.retry = Some(Instant::now() + REJOIN);
+                    topic.refused(Instant::now());
                     return Ok(());
                 }
             }
             "phx_error" | "phx_close" => {
-                topic.lost();
-                topic.retry = Some(Instant::now() + REJOIN);
+                topic.refused(Instant::now());
                 News::Presence { topic: name, people: Presence::new() }
             }
             "broadcast" => News::Event {
@@ -513,5 +564,50 @@ mod tests {
         assert_eq!(topic.next_track(now), Some(start + TRACK_WINDOW));
         let later = start + TRACK_WINDOW;
         assert_eq!(topic.next_track(later), Some(later));
+    }
+
+    #[test]
+    fn a_lost_mark_is_repeated_until_we_see_ourselves() {
+        let start = Instant::now();
+        let mut topic = Topic {
+            key: Some("me".into()),
+            state: Some(json!({})),
+            ready: true,
+            told: VecDeque::from([start]),
+            ..Topic::default()
+        };
+        assert_eq!(topic.next_track(start), Some(start + UNSEEN));
+        let late = start + TRACK_WINDOW * 3;
+        assert_eq!(topic.next_track(late), Some(late));
+        topic.told.push_back(late);
+        topic.merge(&metas(&[("me", "1", None)]), &Map::new());
+        assert_eq!(topic.next_track(late), None);
+    }
+
+    #[test]
+    fn a_crowd_does_not_return_in_one_moment() {
+        assert!(crowd(5) < Duration::from_millis(300), "маленький сервер ждать не должен");
+        assert_eq!(crowd(100), LONGEST_HOLD);
+        let now = Instant::now();
+        let hold = now + Duration::from_secs(20);
+        let back = || Topic { ready: true, untold: true, hold: Some(hold), ..Topic::default() };
+        assert_eq!(back().next_track(now), Some(hold));
+        // Из разговора пропадать нельзя.
+        assert_eq!(Topic { urgent: true, ..back() }.next_track(now), Some(now));
+        let rolls: std::collections::BTreeSet<_> = (0..50).map(|_| spread(LAST_REJOIN)).collect();
+        assert!(rolls.len() > 25 && rolls.iter().all(|roll| *roll < LAST_REJOIN));
+    }
+
+    #[test]
+    fn a_closed_channel_is_reopened_less_and_less_often() {
+        let (now, mut topic) = (Instant::now(), Topic::default());
+        for pause in [5, 10, 20, 40, 60, 60] {
+            topic.refused(now);
+            let (pause, retry) = (Duration::from_secs(pause), topic.retry.unwrap() - now);
+            assert!(retry >= pause && retry < pause * 2, "{retry:?}");
+        }
+        topic.opened = Some(now);
+        topic.refused(now + LAST_REJOIN * 2);
+        assert_eq!(topic.refused, 1);
     }
 }

@@ -187,6 +187,9 @@ pub struct Person {
     /// Не показывать этому человеку свой сетевой адрес.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Соединялись ли с ним хоть раз. Такой человек нас знает и, вернувшись, скажет об этом сам.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub met: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

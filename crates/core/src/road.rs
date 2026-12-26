@@ -288,7 +288,7 @@ impl Core {
     }
 
     /// Показывать ли свой адрес участникам сервера, с которыми мы не знакомы.
-    pub fn show_address(&self, base: &str, server: &str, on: bool) -> Result<()> {
+    pub fn show_address(self: &Arc<Self>, base: &str, server: &str, on: bool) -> Result<()> {
         let online = self.online(base)?;
         let members = self.change_account(&online, |account| {
             account.shown_to.insert(server.to_owned(), on);
@@ -296,23 +296,27 @@ impl Core {
             let members = known.into_iter().flat_map(|server| &server.members);
             members.map(|member| member.id.clone()).collect::<Vec<_>>()
         })?;
-        self.meet_again(&online, &members);
+        self.meet_again(&online, &members, on);
         Ok(())
     }
 
     /// Прятать ли свой адрес от одного человека, даже знакомого.
-    pub fn hide_address(&self, base: &str, user: &str, hidden: bool) -> Result<()> {
+    pub fn hide_address(self: &Arc<Self>, base: &str, user: &str, hidden: bool) -> Result<()> {
         let online = self.online(base)?;
         self.change_account(&online, |account| {
             account.people.entry(user.to_owned()).or_default().hidden = hidden;
         })?;
-        self.meet_again(&online, &[user.to_owned()]);
+        self.meet_again(&online, &[user.to_owned()], !hidden);
         Ok(())
     }
 
     /// Правило сменилось: прежние соединения ему уже не подходят.
-    fn meet_again(&self, online: &Online, users: &[String]) {
+    fn meet_again(self: &Arc<Self>, online: &Arc<Online>, users: &[String], open: bool) {
         users.iter().for_each(|user| online.mail.lock().hang_up(Some(user)));
+        if open {
+            // Их приглашения мы до сих пор пропускали, и зовут они нас уже редко.
+            self.greet(online, Some(users));
+        }
         online.mailbox.notify_one();
         online.lorry.notify_one();
         online.roads.notify_one();

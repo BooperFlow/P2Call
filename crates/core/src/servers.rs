@@ -94,9 +94,10 @@ impl Core {
     /// Отмечается на сервере: на связи и в каком голосовом канале.
     pub(crate) fn tell_place(&self, online: &Online, server: &str) {
         let place = self.voice.whereabouts(&online.base, server);
+        let urgent = place.channel.is_some();
         let state = serde_json::to_value(place).unwrap_or_default();
         if let Way::Base { realtime, .. } = &online.way {
-            realtime.track(format!("server:{server}"), state);
+            realtime.track(format!("server:{server}"), state, urgent);
         }
     }
 

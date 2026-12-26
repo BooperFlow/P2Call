@@ -1,6 +1,6 @@
 //! Состояние приложения и связь с сервером.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -599,7 +599,15 @@ impl Core {
                 });
                 let here: Here = here.collect();
                 self.get_acquainted(online, server, &here).await;
-                online.here.lock().insert(server.to_owned(), here);
+                let present: BTreeSet<String> = here.keys().cloned().collect();
+                let before = online.here.lock().insert(server.to_owned(), here).unwrap_or_default();
+                let fresh: BTreeSet<String> =
+                    present.into_iter().filter(|device| !before.contains_key(device)).collect();
+                if !fresh.is_empty() {
+                    online.mail.lock().wake(&fresh);
+                    online.mailbox.notify_one();
+                    online.lorry.notify_one();
+                }
                 self.voice.places_changed();
                 self.touch();
             }

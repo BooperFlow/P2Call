@@ -184,7 +184,7 @@ impl Core {
             chat.last = chat.last.max(now());
         })?;
         online.contacts.notify_one();
-        self.greet(&online, Some(user));
+        self.greet(&online, Some(&[user.to_owned()]));
         Ok(())
     }
 
@@ -250,7 +250,12 @@ impl Core {
         Ok(())
     }
 
-    pub async fn set_blocked(&self, base: &str, user: &str, blocked: bool) -> Result<()> {
+    pub async fn set_blocked(
+        self: &Arc<Self>,
+        base: &str,
+        user: &str,
+        blocked: bool,
+    ) -> Result<()> {
         let online = self.online(base)?;
         if let Ok(client) = online.client() {
             let arguments = json!({ "p_user": user, "p_blocked": blocked });
@@ -262,6 +267,7 @@ impl Core {
         if blocked {
             online.mail.lock().hang_up(Some(user));
         } else {
+            self.greet(&online, Some(&[user.to_owned()]));
             online.mailbox.notify_one();
         }
         Ok(())
@@ -298,9 +304,8 @@ impl Core {
                 me.trust = Trust::Verified;
             }
         })?;
-        if user == online.user {
-            self.greet(&online, Some(user));
-        }
+        // Пока мы не решили, верить ли новым ключам, его приглашения оставались без ответа.
+        self.greet(&online, Some(&[user.to_owned()]));
         if let Some(open) = online.open() {
             open.friends_changed();
         }

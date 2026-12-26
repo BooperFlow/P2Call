@@ -39,11 +39,20 @@ const JUST_BACK: Duration = Duration::from_secs(1);
 /// Сколько опаздывают приглашения. Дольше помнить нельзя: часы собеседника могли перевести.
 const OVERTAKEN: Duration = Duration::from_secs(30);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
+/// Реже не зовём того, кто в сети: дорога к нему может найтись в любую минуту.
 const LAST_PAUSE: Duration = Duration::from_secs(60);
+/// Того, кто сам скажет о своём возвращении, часто звать незачем: каждый зов — расход сервера.
 const PATIENT_PAUSE: Duration = Duration::from_secs(600);
+/// Того, кого список присутствующих показывает не в сети, почти не зовём: он там появится.
+const ABSENT_PAUSE: Duration = Duration::from_secs(3600);
+/// Сколько устройств зовём за секунду ради сообщения в канале: бесплатный сервер передаёт сто
+/// сигналов в секунду на всех, а каждое приглашение с ответом — это четыре.
+const CALLS: usize = 15;
 const QUIET: Duration = Duration::from_secs(3600);
 /// Скольким устройствам сказать, что мы снова на связи.
 const GREETINGS: usize = 150;
+/// Сколько раз подряд сервер может не принять приветствие, прежде чем мы замолчим.
+const GREETING_TRIES: u32 = 4;
 /// Столько писем подряд уходит одному устройству, остальные ждут расписок.
 const FLYING: usize = 16;
 /// Сколько просьб о файлах ждёт диска.
@@ -156,6 +165,8 @@ pub(crate) struct Post {
     agreed: HashMap<(String, Lane), (i64, Instant)>,
     /// Кого уже звали посмотреть на новую аватарку: пока устройство молчит, второй раз не зовём.
     offered: BTreeSet<String>,
+    /// Когда звали за последнюю секунду.
+    calls: VecDeque<Instant>,
     next: u64,
 }
 
@@ -166,8 +177,11 @@ struct Peer {
     turn: u64,
     retry: Instant,
     pause: Duration,
-    /// Реже этого не пробуем.
-    last_pause: Duration,
+    /// Реже этого не пробуем: первое — пока устройство молчит, второе — если отвечает, но
+    /// соединиться не вышло.
+    rare: (Duration, Duration),
+    /// Его точно нет в сети: это видно по общему серверу.
+    absent: bool,
     since: Instant,
     /// Сколько ждать ответа на нынешнее приглашение.
     patience: Duration,
@@ -221,7 +235,7 @@ enum Stage {
 }
 
 impl Peer {
-    fn new(user: &str, last_pause: Duration) -> Self {
+    fn new(user: &str) -> Self {
         let now = Instant::now();
         Self {
             user: user.to_owned(),
@@ -229,7 +243,8 @@ impl Peer {
             turn: 0,
             retry: now,
             pause: FIRST_PAUSE,
-            last_pause,
+            rare: (LAST_PAUSE, LAST_PAUSE),
+            absent: false,
             patience: ANSWER,
             former: Vec::new(),
             since: now,
@@ -243,12 +258,23 @@ impl Peer {
     }
 
     /// Попытка не удалась: следующая будет позже, и каждый раз — реже.
-    fn rest(&mut self) {
+    fn rest(&mut self, answered: bool) {
         (self.stage, self.up) = (Stage::Idle, false);
         self.flying.clear();
         self.told.clear();
-        self.retry = Instant::now() + self.pause;
-        self.pause = (self.pause * 2).min(self.last_pause);
+        let last = if answered { self.rare.1 } else { self.rare.0 };
+        let pause = self.pause.min(last);
+        let absent = self.absent && !answered;
+        self.retry = Instant::now() + if absent { ABSENT_PAUSE } else { pause };
+        self.pause = (pause * 2).min(last);
+    }
+
+    /// Для человека есть новое письмо. Он мог появиться незаметно, но звать на каждое письмо
+    /// незачем, и паузы от этого короче не становятся.
+    fn nudge(&mut self) {
+        if !self.absent && self.since.elapsed() > LAST_PAUSE {
+            self.retry = self.retry.min(Instant::now());
+        }
     }
 
     fn hurry(&mut self) {
@@ -275,11 +301,39 @@ impl Peer {
 }
 
 impl Post {
-    fn peer(&mut self, user: &str, device: &str, lane: Lane, own: bool) -> &mut Peer {
-        // Лишний раз чужие узлы не беспокоим: человек сам скажет, что вернулся. Своё устройство
-        // может молчать месяцами, а вернувшись, тоже скажет само.
-        let last = if self.patient || own { PATIENT_PAUSE } else { LAST_PAUSE };
-        self.peers.entry((device.to_owned(), lane)).or_insert_with(|| Peer::new(user, last))
+    /// `own` — своё ли это устройство, `polite` — скажет ли человек сам, что вернулся.
+    fn peer(
+        &mut self,
+        (user, device): (&str, &str),
+        lane: Lane,
+        own: bool,
+        polite: bool,
+    ) -> &mut Peer {
+        // Своё устройство может молчать месяцами, а чужие узлы лишний раз не беспокоим вовсе.
+        let calm = self.patient || own;
+        let pause = |rare| if rare { PATIENT_PAUSE } else { LAST_PAUSE };
+        let peer = self.peers.entry((device.to_owned(), lane)).or_insert_with(|| Peer::new(user));
+        peer.rare = (pause(calm || polite), pause(calm));
+        peer
+    }
+
+    /// Эти устройства только что появились в сети: ждать следующей попытки незачем.
+    pub fn wake(&mut self, devices: &BTreeSet<String>) {
+        self.offered.retain(|device| !devices.contains(device));
+        for (_, peer) in self.peers.iter_mut().filter(|((device, _), _)| devices.contains(device)) {
+            (peer.lost, peer.absent) = (0, false);
+            peer.again();
+        }
+    }
+
+    /// Сколько подождать, если за последнюю секунду уже позвали многих.
+    fn rush(&mut self) -> Option<Duration> {
+        let second = Duration::from_secs(1);
+        while self.calls.front().is_some_and(|at| at.elapsed() >= second) {
+            self.calls.pop_front();
+        }
+        let first = self.calls.front().filter(|_| self.calls.len() >= CALLS)?;
+        Some(second.saturating_sub(first.elapsed()))
     }
 
     fn known(&mut self, device: &str, lane: Lane, turn: u64) -> Option<&mut Peer> {
@@ -334,7 +388,7 @@ impl Post {
 
     pub fn fitting(&mut self, device: &str) -> &mut Fitting {
         let known = self.peers.entry((device.to_owned(), Lane::Letters));
-        &mut known.or_insert_with(|| Peer::new("", LAST_PAUSE)).fitting
+        &mut known.or_insert_with(|| Peer::new("")).fitting
     }
 
     /// Внешность сменилась: возвращает, кому сказать сразу, а остальных можно позвать снова.
@@ -481,12 +535,9 @@ impl Core {
                 oldest.map(|oldest| outbox.remove(oldest));
             }
             for (letter, to) in parcels {
-                for peer in online.mail.lock().peers.values_mut() {
-                    // Человек мог появиться только что; но и дёргать его на каждую букву незачем.
-                    if to.contains(&peer.user) && peer.since.elapsed() > FIRST_PAUSE {
-                        peer.hurry();
-                    }
-                }
+                let mut mail = online.mail.lock();
+                mail.peers.values_mut().filter(|p| to.contains(&p.user)).for_each(Peer::nudge);
+                drop(mail);
                 let channel = channel.clone();
                 outbox.push(Parcel { id, at, channel, letter, to, done: BTreeSet::new() });
             }
@@ -556,6 +607,14 @@ impl Core {
             }
         }
         for (user, device, key) in &unseen {
+            // Придёт — покажем.
+            if self.is_absent(online, user, device) {
+                continue;
+            }
+            if let Some(wait) = online.mail.lock().rush() {
+                next = next.min(wait);
+                break;
+            }
             if online.mail.lock().may_offer(device) {
                 let who = (user.as_str(), device.as_str());
                 let pause = self.hand_over(online, &own, who, key, Lane::Letters, &[])?;
@@ -605,6 +664,31 @@ impl Core {
         Ok(())
     }
 
+    /// Скажет ли человек сам, что вернулся в сеть. Незнакомый не скажет: о нас он ещё не знает.
+    fn is_polite(&self, online: &Online, user: &str) -> bool {
+        self.account(online, |account| {
+            let mut neighbours = account.servers.iter().flat_map(|server| &server.members);
+            account.people.get(user).is_some_and(|person| person.met)
+                || neighbours.any(|member| member.id == user)
+        })
+    }
+
+    /// Точно ли устройства нет в сети: общий сервер показывает нас, но не его.
+    fn is_absent(&self, online: &Online, user: &str, device: &str) -> bool {
+        let Some(own) = online.device() else { return false };
+        let lists: Vec<String> = {
+            let here = online.here.lock();
+            if here.values().any(|list| list.contains_key(device)) {
+                return false;
+            }
+            here.iter().filter(|(_, l)| l.contains_key(&own)).map(|(id, _)| id.clone()).collect()
+        };
+        self.account(online, |account| {
+            let mut shared = account.servers.iter().filter(|server| lists.contains(&server.id));
+            shared.any(|server| server.members.iter().any(|member| member.id == user))
+        })
+    }
+
     /// Отдаёт письма, если соединение есть, а если нет — зовёт устройство.
     pub(crate) fn hand_over(
         self: &Arc<Self>,
@@ -615,10 +699,17 @@ impl Core {
         lane: Lane,
         parcels: &[&Parcel],
     ) -> Result<Duration> {
+        // В разговоре ждать нельзя: там зовём часто, даже если устройство молчит.
+        let polite = lane != Lane::Media && self.is_polite(online, user);
+        let absent = lane != Lane::Media && self.is_absent(online, user, device);
+        // Личное не ждёт, а рассылка на большой сервер идёт порциями.
+        let crowd = lane == Lane::Letters && parcels.iter().all(|p| p.channel.is_some());
         let mut mail = online.mail.lock();
+        let rush = mail.rush().filter(|_| crowd);
         let turn = mail.turn();
         let mut tag = turn;
-        let peer = mail.peer(user, device, lane, user == online.user);
+        let peer = mail.peer((user, device), lane, user == online.user, polite);
+        peer.absent = absent;
         match &peer.stage {
             Stage::Open(link) => {
                 for parcel in parcels {
@@ -657,19 +748,23 @@ impl Core {
                     peer.set_aside();
                     online.forget_former(device, lane);
                 }
-                peer.rest();
+                peer.rest(false);
                 peer.hurry();
                 peer.patience = ANSWER;
                 Ok(Duration::from_millis(10))
             }
             Stage::Opening | Stage::Asked { .. } => {
-                peer.rest();
+                peer.rest(false);
                 Ok(peer.retry - Instant::now())
             }
             Stage::Idle if peer.retry > Instant::now() => Ok(peer.retry - Instant::now()),
             Stage::Idle => {
+                if let Some(wait) = rush {
+                    return Ok(wait);
+                }
                 (peer.stage, peer.turn, peer.since) = (Stage::Opening, turn, Instant::now());
                 peer.patience = ANSWER;
+                mail.calls.push_back(Instant::now());
                 let (core, online) = (self.clone(), online.clone());
                 let (device, key) = (device.to_owned(), key.clone());
                 let user = user.to_owned();
@@ -763,13 +858,14 @@ impl Core {
         if !self.can_meet(online, &user) {
             return Ok(());
         }
+        let polite = lane != Lane::Media && self.is_polite(online, &user);
         let turn = {
             let mut mail = online.mail.lock();
             if !mail.first_time(name) || mail.is_overtaken(&device, lane, note.at) {
                 return Ok(());
             }
             let turn = mail.turn();
-            let peer = mail.peer(&user, &device, lane, user == online.user);
+            let peer = mail.peer((&user, &device), lane, user == online.user, polite);
             let asking = matches!(peer.stage, Stage::Opening | Stage::Asked { .. });
             // Позвали друг друга разом: соединение начинает устройство с меньшим номером.
             if asking && own < device && peer.since.elapsed() < MISSED {
@@ -967,6 +1063,13 @@ impl Core {
             receipt.confirm();
             return Ok(());
         }
+        if matches!(event, LinkEvent::Up)
+            && self.person(online, user).is_some_and(|person| !person.met)
+        {
+            self.change_account(online, |account| {
+                account.people.entry(user.to_owned()).or_default().met = true;
+            })?;
+        }
         let mut got = None;
         let meet = matches!(event, LinkEvent::Up) && lane == Lane::Letters;
         let gone = matches!(event, LinkEvent::Down { reached: true });
@@ -985,12 +1088,12 @@ impl Core {
                     None => got = peer.flying.remove(&tag),
                 },
                 LinkEvent::Down { reached: true } => {
-                    peer.rest();
+                    peer.rest(true);
                     peer.retry = Instant::now() + Duration::from_secs(1);
                 }
                 LinkEvent::Down { reached: false } => {
                     peer.lost += 1;
-                    peer.rest();
+                    peer.rest(true);
                     self.touch();
                 }
                 LinkEvent::Message(..) | LinkEvent::Wish(_) | LinkEvent::Frame(_) => {}
@@ -1045,15 +1148,15 @@ impl Core {
         Ok(())
     }
 
-    /// Говорит знакомым, что мы на связи: у кого есть для нас письма, те отдадут их сразу.
-    pub(crate) fn greet(self: &Arc<Self>, online: &Arc<Online>, user: Option<&str>) {
+    /// Говорит знакомым, а если они названы — только этим людям, что мы на связи: у кого есть для
+    /// нас письма, те отдадут их сразу.
+    pub(crate) fn greet(self: &Arc<Self>, online: &Arc<Online>, users: Option<&[String]>) {
         let Some(own) = online.device() else { return };
         let devices: Vec<(String, &str)> = self.account(online, |account| {
-            let neighbours = account.servers.iter().flat_map(|server| &server.members);
-            let neighbours: BTreeSet<&String> = neighbours.map(|member| &member.id).collect();
+            // Соседи по серверу увидят нас в списке присутствующих, отдельно их не зовём.
             let wanted = account.people.iter().filter(|(id, person)| {
-                let near = person.contact || neighbours.contains(id) || **id == online.user;
-                !person.blocked && user.map_or(near, |user| user == *id)
+                let near = person.contact || **id == online.user;
+                !person.blocked && users.map_or(near, |users| users.contains(id))
             });
             let mut devices: Vec<_> = wanted
                 .flat_map(|(id, person)| {
@@ -1073,10 +1176,16 @@ impl Core {
             hello["card"] = open.card();
         }
         tokio::spawn(async move {
+            let mut chances = GREETING_TRIES;
             for (device, kind) in devices {
                 hello["t"] = json!(kind);
-                if online.signal(&own, &device, &hello).await.is_err() {
-                    return;
+                // Без этого слова письма для нас подождут лишние минуты.
+                while online.signal(&own, &device, &hello).await.is_err() {
+                    chances -= 1;
+                    if chances == 0 {
+                        return;
+                    }
+                    tokio::time::sleep(MISSED).await;
                 }
             }
         });
@@ -1091,6 +1200,69 @@ mod tests {
         let channel = channel.map(str::to_owned);
         let (to, done) = (BTreeSet::from([to.to_owned()]), BTreeSet::new());
         Parcel { id: Uuid::new_v4(), at: now(), channel, letter, to, done }
+    }
+
+    /// Кого как часто зовём в худшем случае.
+    #[test]
+    fn silent_friends_are_called_rarely_and_unreachable_ones_often() {
+        let settle = |post: &mut Post, own, polite, answered| {
+            let peer = post.peer(("anna", "phone"), Lane::Letters, own, polite);
+            peer.hurry();
+            (0..12).for_each(|_| peer.rest(answered));
+            peer.pause
+        };
+        let mut post = Post::default();
+        assert_eq!(settle(&mut post, false, true, false), PATIENT_PAUSE);
+        assert_eq!(settle(&mut post, false, true, true), LAST_PAUSE, "в сети, но не достучаться");
+        // Долго молчал, вернулся, но соединиться сразу не вышло: следующая попытка скоро.
+        settle(&mut post, false, true, false);
+        let peer = post.peer(("anna", "phone"), Lane::Letters, false, true);
+        peer.rest(true);
+        assert!(peer.retry <= Instant::now() + LAST_PAUSE);
+        assert_eq!(settle(&mut post, false, false, false), LAST_PAUSE, "незнакомый");
+        assert_eq!(settle(&mut post, true, false, false), PATIENT_PAUSE, "своё устройство");
+        // Появился на общем сервере — зовём сразу.
+        settle(&mut post, false, true, false);
+        let retry = |post: &Post| post.peers[&("phone".to_owned(), Lane::Letters)].retry;
+        post.wake(&BTreeSet::from(["tablet".to_owned()]));
+        assert!(retry(&post) > Instant::now() + LAST_PAUSE);
+        post.wake(&BTreeSet::from(["phone".to_owned()]));
+        assert!(retry(&post) <= Instant::now());
+        // Нет в сети наверняка: почти не зовём, даже когда ему пишут, но появление видим сразу.
+        let peer = post.peer(("anna", "phone"), Lane::Letters, false, true);
+        peer.absent = true;
+        peer.rest(false);
+        peer.nudge();
+        assert!(retry(&post) > Instant::now() + PATIENT_PAUSE);
+        post.wake(&BTreeSet::from(["phone".to_owned()]));
+        assert!(retry(&post) <= Instant::now());
+        post.patient = true;
+        assert_eq!(settle(&mut post, false, false, true), PATIENT_PAUSE, "чужие узлы");
+    }
+
+    #[test]
+    fn a_new_letter_does_not_make_pauses_short_again() {
+        let mut post = Post::default();
+        let peer = post.peer(("anna", "phone"), Lane::Letters, false, true);
+        (0..12).for_each(|_| peer.rest(false));
+        peer.nudge();
+        assert!(peer.retry > Instant::now(), "звали только что");
+        peer.since = Instant::now().checked_sub(LAST_PAUSE * 2).unwrap();
+        peer.nudge();
+        assert!(peer.retry <= Instant::now());
+        assert_eq!(peer.pause, PATIENT_PAUSE);
+    }
+
+    #[test]
+    fn a_big_server_is_called_in_portions() {
+        let mut post = Post::default();
+        post.calls.extend([Instant::now(); CALLS - 1]);
+        assert!(post.rush().is_none());
+        post.calls.push_back(Instant::now());
+        assert!(post.rush().unwrap() <= Duration::from_secs(1));
+        let past = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        post.calls = VecDeque::from([past; CALLS]);
+        assert!(post.rush().is_none());
     }
 
     #[test]
