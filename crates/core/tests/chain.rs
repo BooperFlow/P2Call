@@ -76,7 +76,11 @@ async fn a_letter_travels_through_people_who_know_neither_side() {
     anna.say(&gleb_id, "по цепочке").await;
     let fresh = || anna.core.bottles().into_iter().find(|id| !before.contains(id));
     // Если Глеб не успел попрощаться, соединение считается живым ещё двадцать секунд.
-    wait("бутылка у Анны", 60, || fresh().is_some()).await;
+    wait("бутылка у Анны", 60, || {
+        assert_eq!(anna.waiting(&gleb_id), 1, "Глеб ещё не выключился и получил письмо сам");
+        fresh().is_some()
+    })
+    .await;
     let bottle = fresh().unwrap();
     // Вера Анну не знает, но бутылка до неё доплыла.
     wait("бутылка у Веры", 30, || vera.core.bottles().contains(&bottle)).await;

@@ -128,8 +128,15 @@ impl App {
     /// Закрывает приложение; данные остаются.
     pub async fn quit(self) -> (PathBuf, String, (Vec<String>, u16)) {
         let Self { core, dir, name, options, .. } = self;
+        let left = Arc::downgrade(&core);
         drop(core);
-        // Задачи держат приложение ещё мгновение.
+        // Начатое приглашение держит приложение ещё мгновение, и всё это время оно на связи.
+        let start = Instant::now();
+        while left.strong_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(30), "{name}: приложение не закрылось");
+            sleep(Duration::from_millis(20)).await;
+        }
+        println!("{name}: закрылось за {:?}", start.elapsed());
         sleep(Duration::from_millis(500)).await;
         (dir, name, options)
     }

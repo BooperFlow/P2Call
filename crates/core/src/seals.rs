@@ -27,8 +27,9 @@ const STALE: i64 = 15 * 60 * 1000;
 /// Сколько ещё помнить прежнюю печать. Дольше, чем годится приглашение под ней: иначе повтор
 /// старого выглядел бы как потерянная печать, и сервер смог бы снимать их сам.
 const GRACE: Duration = Duration::from_secs(16 * 60);
-/// Печатей одного устройства: нынешняя, прежняя и та, о которой ещё договариваемся.
-const KEPT: usize = 3;
+/// Печатей одного устройства: нынешняя, прежняя и те, о которых ещё договариваемся. На каждое
+/// приглашение без адресов приходится своя, и под любой из них может уже идти следующее.
+const KEPT: usize = 8;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Seal {
@@ -88,6 +89,15 @@ impl Account {
             // Нынешняя печать остаётся, сколько бы новых ни предлагали.
             let last = seals.iter().rposition(|seal| seal.sure);
             seals.remove(usize::from(last == Some(0)));
+        }
+    }
+
+    /// У собеседника нет этой печати, а если она не названа — нет никаких.
+    fn forget_seal(&mut self, device: &str, id: Option<&str>) {
+        let seals = self.seals_of(device);
+        seals.retain(|seal| id.is_some_and(|id| seal.id != id));
+        if seals.is_empty() {
+            self.seals.remove(device);
         }
     }
 
@@ -202,7 +212,7 @@ impl Core {
             account.seals.get(device)?.iter().find(|seal| seal.id == id).cloned()
         });
         let Some(known) = known else {
-            self.ask_reseal(online, device, key)?;
+            self.ask_reseal(online, device, key, &id)?;
             return Ok(None);
         };
         let secret = Secret::parse(&known.key)?;
@@ -301,17 +311,25 @@ impl Core {
 
     /// Просит забыть печать, которой здесь нет: например, хранилище вернули из копии. Просьба
     /// запечатана ключом устройства, иначе сервер мог бы снимать печати сам.
-    fn ask_reseal(&self, online: &Arc<Online>, device: &str, key: &PublicKey) -> Result<()> {
+    fn ask_reseal(
+        &self,
+        online: &Arc<Online>,
+        device: &str,
+        key: &PublicKey,
+        missing: &str,
+    ) -> Result<()> {
         let own = online.device().context("нет устройства")?;
-        tracing::debug!("печати нет, начинаем заново");
-        // Начать заново должны обе стороны.
-        self.change_account(online, |account| account.seals.remove(device))?;
+        // Остальные печати целы: стереть и их — значило бы потерять то, о чём только что договорились.
+        tracing::debug!("такой печати нет, просим её забыть");
         let id = Uuid::new_v4().to_string();
         let binding = Binding { id: &id, place: "reseal", from_device: &own, to_device: device };
         let sealed = online.identity.seal(key, binding, now().to_string().as_bytes())?;
+        // До 0.12.0 этого не читают и забывают все.
+        let which = Binding { place: "reseal-which", ..binding };
+        let which = online.identity.seal(key, which, missing.as_bytes())?;
         let (online, device) = (online.clone(), device.to_owned());
         tokio::spawn(async move {
-            let word = json!({ "t": "reseal", "id": id, "box": sealed });
+            let word = json!({ "t": "reseal", "id": id, "box": sealed, "which": which });
             if let Err(error) = online.signal(&own, &device, &word).await {
                 tracing::info!("печать: {}", p2c_net::explain(&error));
             }
@@ -335,7 +353,20 @@ impl Core {
             bail!("просьба о печати просрочена или уже была");
         }
         tracing::debug!("собеседник потерял печать");
-        self.change_account(online, |account| account.seals.remove(device))?;
+        let which = match body["which"].as_str() {
+            Some(sealed) => {
+                let binding = Binding { place: "reseal-which", ..binding };
+                Some(String::from_utf8(online.identity.open(key, binding, sealed)?)?)
+            }
+            None => None,
+        };
+        self.change_account(online, |account| account.forget_seal(device, which.as_deref()))?;
+        // Соединение уже открыто — новую печать обсудим прямо в нём.
+        if !self.has_seal(online, device)
+            && online.mail.lock().near().iter().any(|(_, known)| known == device)
+        {
+            self.renew_seal(online, device)?;
+        }
         online.mail.lock().wake(&[device.to_owned()].into());
         online.mailbox.notify_one();
         Ok(())
@@ -367,10 +398,27 @@ mod tests {
         account.add_seal("d", seal("6", false));
         account.drop_stale_seals();
         assert_eq!(ids(&account), ["2", "6"]);
-        for id in ["3", "4", "5"] {
-            account.add_seal("d", seal(id, false));
+        for id in 10..30 {
+            account.add_seal("d", seal(&id.to_string(), false));
         }
-        assert_eq!(ids(&account), ["2", "4", "5"], "нынешнюю печать новыми не вытеснить");
+        let left = ids(&account);
+        assert_eq!((left.len(), left[0].as_str()), (KEPT, "2"), "нынешнюю печать не вытеснить");
+    }
+
+    #[test]
+    fn one_lost_seal_does_not_take_the_others_along() {
+        let mut account = Account::default();
+        account.add_seal("d", seal("1", true));
+        account.add_seal("d", seal("2", true));
+        account.forget_seal("d", Some("1"));
+        account.forget_seal("d", Some("чужая"));
+        assert_eq!(account.seals["d"].len(), 1);
+        account.forget_seal("d", Some("2"));
+        assert!(!account.seals.contains_key("d"));
+        // Просьба прежней версии.
+        account.add_seal("d", seal("3", true));
+        account.forget_seal("d", None);
+        assert!(account.seals.is_empty());
     }
 
     #[test]
