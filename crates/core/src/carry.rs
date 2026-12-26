@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::core::{Core, Online, dm, now};
 use crate::files;
-use crate::mail::{Lane, Packet, Parcel};
+use crate::mail::{Packet, Parcel};
 
 /// Скольким людям отдаём одно письмо.
 const CARRIERS: usize = 2;
@@ -471,7 +471,7 @@ impl Core {
         let Some((_, _, user, device, key)) = known.first() else { return Ok(SEARCH) };
         online.carry.lock().tried.insert(device.clone(), Instant::now());
         tracing::info!("зовём попутчика");
-        self.hand_over(online, own, (user, device), key, Lane::Letters, &[])?;
+        self.call_over(online, own, (user, device), key)?;
         Ok(self.options.lend_after)
     }
 
@@ -522,7 +522,7 @@ impl Core {
         fine.then_some((user, key))
     }
 
-    fn known_key(&self, online: &Online, user: &str, device: &str) -> Option<PublicKey> {
+    pub(crate) fn known_key(&self, online: &Online, user: &str, device: &str) -> Option<PublicKey> {
         PublicKey::parse(self.person(online, user)?.devices.get(device)?).ok()
     }
 
@@ -687,7 +687,7 @@ impl Core {
             if let Some((user, key)) = known.filter(|(u, _)| !self.is_absent(online, u, &device)) {
                 tracing::info!("зовём того, для кого лежат письма");
                 let who = (user.as_str(), device.as_str());
-                self.hand_over(online, own, who, &key, Lane::Letters, &[])?;
+                self.call_over(online, own, who, &key)?;
             }
         }
         Ok(next)

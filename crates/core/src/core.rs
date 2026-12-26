@@ -583,6 +583,7 @@ impl Core {
     pub(crate) fn go_offline(&self, online: &Arc<Online>) {
         self.voice.reset(online.clone());
         online.mail.lock().hang_up(None);
+        *online.helpers.lock() = Default::default();
         {
             let mut sessions = self.sessions.write();
             // В эту же базу могли успеть войти заново.

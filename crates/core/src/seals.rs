@@ -303,6 +303,7 @@ impl Core {
     /// запечатана ключом устройства, иначе сервер мог бы снимать печати сам.
     fn ask_reseal(&self, online: &Arc<Online>, device: &str, key: &PublicKey) -> Result<()> {
         let own = online.device().context("нет устройства")?;
+        tracing::debug!("печати нет, начинаем заново");
         // Начать заново должны обе стороны.
         self.change_account(online, |account| account.seals.remove(device))?;
         let id = Uuid::new_v4().to_string();
@@ -333,6 +334,7 @@ impl Core {
         if (now() - at).abs() > STALE || !online.mail.lock().is_news(id) {
             bail!("просьба о печати просрочена или уже была");
         }
+        tracing::debug!("собеседник потерял печать");
         self.change_account(online, |account| account.seals.remove(device))?;
         online.mail.lock().wake(&[device.to_owned()].into());
         online.mailbox.notify_one();

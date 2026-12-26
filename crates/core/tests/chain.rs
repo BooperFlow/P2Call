@@ -28,11 +28,6 @@ async fn wait(what: &str, seconds: u64, check: impl Fn() -> bool) {
     }
 }
 
-fn mesh_size(app: &App) -> u64 {
-    let files = std::fs::read_dir(app.dir.join("mesh")).into_iter().flatten();
-    files.map(|file| file.unwrap().metadata().unwrap().len()).sum()
-}
-
 struct Chain {
     relay: Relay,
     anna: App,
@@ -77,10 +72,14 @@ async fn chain() -> Chain {
 async fn a_letter_travels_through_people_who_know_neither_side() {
     let Chain { relay, anna, boris, vera, gleb, anna_id, gleb_id } = chain().await;
     let (dir, name, options) = gleb.quit().await;
-    let before = mesh_size(&vera);
+    let before = anna.core.bottles();
     anna.say(&gleb_id, "по цепочке").await;
+    let fresh = || anna.core.bottles().into_iter().find(|id| !before.contains(id));
+    // Если Глеб не успел попрощаться, соединение считается живым ещё двадцать секунд.
+    wait("бутылка у Анны", 60, || fresh().is_some()).await;
+    let bottle = fresh().unwrap();
     // Вера Анну не знает, но бутылка до неё доплыла.
-    wait("бутылка у Веры", 60, || mesh_size(&vera) > before + 500).await;
+    wait("бутылка у Веры", 30, || vera.core.bottles().contains(&bottle)).await;
     let anna = anna.quit().await;
     let boris = boris.quit().await;
     // Файл у Веры зашифрован, а в переписке ничего лишнего.

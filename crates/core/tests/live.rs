@@ -1014,6 +1014,8 @@ async fn a_neighbour_carries_letters_for_those_who_missed_each_other() {
     })
     .await;
     println!("попутчик довёз за {:?}", back.elapsed());
+    // Расписка уходит следом за последним письмом.
+    sleep(Duration::from_secs(2)).await;
     c.core.sign_out(&c.base).await.unwrap();
 
     // Отправитель узнаёт, что письмо дошло, хотя получателя снова нет.

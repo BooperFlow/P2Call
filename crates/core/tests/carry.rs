@@ -85,6 +85,8 @@ async fn a_friend_carries_the_letter_when_the_two_never_meet() {
         sleep(Duration::from_millis(100)).await;
     }
 
+    // Расписка уходит следом за последним письмом.
+    sleep(Duration::from_secs(3)).await;
     // Борис уходит, Анна возвращается и узнаёт от Веры, что письмо дошло.
     let boris = boris.quit().await;
     let (dir, name, options) = anna;

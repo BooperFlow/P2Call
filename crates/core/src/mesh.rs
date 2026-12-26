@@ -348,6 +348,14 @@ impl Core {
         files::write(&path, &vault.store.sealer().seal(&Self::mesh_label(), &data)?)
     }
 
+    /// Номера бутылок на этом устройстве: для проверок.
+    #[doc(hidden)]
+    pub fn bottles(&self) -> Vec<String> {
+        let mesh = self.mesh.lock();
+        let full = mesh.store.bottles.iter().filter(|(_, kept)| !kept.bottle.data.is_empty());
+        full.map(|(id, _)| id.clone()).collect()
+    }
+
     /// Раз в пару секунд: сказать о полученном, забыть старое, сохранить.
     pub(crate) fn keep_mesh(self: &Arc<Self>, mut flashes: mpsc::UnboundedReceiver<Flash>) {
         let weak = Arc::downgrade(self);
@@ -513,6 +521,9 @@ impl Core {
         for word in words("mesh", "ended", news) {
             self.say_hop(&hop, &word);
         }
+        if !want.is_empty() {
+            tracing::debug!("просим бутылок: {}", want.len());
+        }
         for word in words("mesh", "want", want) {
             self.say_hop(&hop, &word);
         }
@@ -530,6 +541,9 @@ impl Core {
                 let hops = step(kept.bottle.hops);
                 give.push(json!(Bottle { hops, ..kept.bottle.clone() }));
             }
+        }
+        if !give.is_empty() {
+            tracing::debug!("отдаём бутылок: {}", give.len());
         }
         for word in words("mesh", "take", give) {
             self.say_hop(&hop, &word);
@@ -558,7 +572,7 @@ impl Core {
                     mesh.later.push((self.calm(), key, hop.zone()));
                     tracing::info!("письмо пришло по цепочке");
                 }
-                Ok(None) => {}
+                Ok(None) => tracing::debug!("бутылка чужая"),
                 Err(error) => tracing::info!("бутылка: {error:#}"),
             }
             if passes {
@@ -609,7 +623,10 @@ impl Core {
         let mut given = Vec::new();
         for one in stuck {
             // Без общего секрета метку не сделать: с этим устройством мы ещё ни разу не говорили.
-            let Some((_, secret)) = self.common_secret(online, &one.device, None) else { continue };
+            let Some((_, secret)) = self.common_secret(online, &one.device, None) else {
+                tracing::debug!("общего секрета с получателем ещё нет");
+                continue;
+            };
             for parcel in &one.parcels {
                 if !self.mesh.lock().may_cast(online, &one.device, parcel) {
                     continue;

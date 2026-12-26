@@ -6,7 +6,7 @@
 //! если его нет, не открывается вовсе.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -19,7 +19,6 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::{Core, Online, now};
-use crate::mail::Lane;
 use crate::mesh::{Hop, dice, shuffle};
 
 /// Сколько помощников ищем сами и скольких терпим всего.
@@ -125,6 +124,24 @@ impl Helpers {
     }
 }
 
+fn is_alone(online: &Online) -> bool {
+    online.mail.lock().near().is_empty() && online.helpers.lock().near().is_empty()
+}
+
+/// Ждёт, не удерживая приложение в памяти.
+async fn wait(session: &Weak<Online>, limit: Duration, check: impl Fn(&Online) -> bool) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if session.upgrade().is_none_or(|online| check(&online)) {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        tokio::time::sleep(LOOK).await;
+    }
+}
+
 impl Core {
     /// Как соединяться с незнакомыми помощниками; пусто — никак.
     fn helper_plan(&self, online: &Online) -> Option<Plan> {
@@ -165,19 +182,17 @@ impl Core {
             // Пусть сначала узнаются ключи, знакомые и медиасервер.
             tokio::time::sleep(Duration::from_secs(2)).await;
             loop {
-                let pause = {
-                    let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
-                        return;
-                    };
-                    let pause = core.seek_helpers(&online).await.unwrap_or_else(|error| {
-                        tracing::info!("помощники: {}", p2c_net::explain(&error));
-                        if p2c_net::is_missing(&error) { LATER } else { SOON }
-                    });
-                    if let Err(error) = core.seek_friends(&online).await {
-                        tracing::info!("соседи: {error:#}");
-                    }
-                    pause
-                };
+                // Пока ждём ответов, приложение не держим: его могут закрыть.
+                let pause = Self::seek_helpers(&core, &session).await.unwrap_or_else(|error| {
+                    tracing::info!("помощники: {}", p2c_net::explain(&error));
+                    if p2c_net::is_missing(&error) { LATER } else { SOON }
+                });
+                if let Err(error) = Self::seek_friends(&core, &session).await {
+                    tracing::info!("соседи: {error:#}");
+                }
+                if session.strong_count() == 0 {
+                    return;
+                }
                 tokio::select! {
                     () = tokio::time::sleep(pause) => {}
                     () = bell.notified() => {}
@@ -186,9 +201,51 @@ impl Core {
         })
     }
 
-    async fn seek_helpers(self: &Arc<Self>, online: &Arc<Online>) -> Result<Duration> {
+    async fn seek_helpers(core: &Weak<Self>, session: &Weak<Online>) -> Result<Duration> {
+        let (own, others) = {
+            let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
+                return Ok(AGAIN);
+            };
+            match core.ask_volunteers(&online).await? {
+                Ok(found) => found,
+                Err(pause) => return Ok(pause),
+            }
+        };
+        for Volunteer { id, key } in others {
+            {
+                let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
+                    return Ok(AGAIN);
+                };
+                let (near, known) = {
+                    let helpers = online.helpers.lock();
+                    (helpers.near().len(), helpers.peers.contains_key(&id))
+                };
+                if near >= WANT {
+                    break;
+                }
+                if known {
+                    continue;
+                }
+                if let Err(error) = core.invite_helper(&online, &own, &id, &key).await {
+                    tracing::info!("помощник: {}", p2c_net::explain(&error));
+                    continue;
+                }
+            }
+            // По одному: вдруг хватит первого.
+            wait(session, ANSWER, |online| online.helpers.lock().near().contains(&id)).await;
+        }
+        // Все сразу к базе не придут.
+        Ok(AGAIN + Duration::from_secs(dice(1200) as u64))
+    }
+
+    /// Записывается в помощники и узнаёт о других. Если ещё рано или нельзя, говорит, когда зайти
+    /// снова.
+    async fn ask_volunteers(
+        &self,
+        online: &Online,
+    ) -> Result<std::result::Result<(String, Vec<Volunteer>), Duration>> {
         let Some(own) = online.device().filter(|_| *online.connected.lock()) else {
-            return Ok(Duration::from_secs(5));
+            return Ok(Err(Duration::from_secs(5)));
         };
         if self.helper_plan(online).is_none() {
             let leaving = std::mem::take(&mut online.helpers.lock().leaving);
@@ -196,7 +253,7 @@ impl Core {
                 let arguments = json!({ "p_device": own });
                 online.client()?.call::<Value>("leave_relays", arguments).await?;
             }
-            return Ok(AGAIN);
+            return Ok(Err(AGAIN));
         }
         let identity = {
             let mut helpers = online.helpers.lock();
@@ -204,7 +261,7 @@ impl Core {
             let pause = if helpers.near().len() < WANT { SOON } else { AGAIN };
             let left = helpers.asked.and_then(|at| pause.checked_sub(at.elapsed()));
             if let Some(left) = left.filter(|left| !left.is_zero()) {
-                return Ok(left);
+                return Ok(Err(left));
             }
             helpers.asked = Some(Instant::now());
             match &helpers.identity {
@@ -216,41 +273,39 @@ impl Core {
         let Volunteers { me, mut others } = online.client()?.call("join_relays", arguments).await?;
         online.helpers.lock().token = Some(me);
         shuffle(&mut others);
-        for Volunteer { id, key } in others {
-            {
-                let helpers = online.helpers.lock();
-                let alive = helpers.peers.values().filter(|peer| peer.up).count();
-                if alive >= WANT {
-                    break;
-                }
-                if helpers.peers.contains_key(&id) {
-                    continue;
-                }
-            }
-            if let Err(error) = self.invite_helper(online, &own, &id, &key).await {
-                tracing::info!("помощник: {}", p2c_net::explain(&error));
-                continue;
-            }
-            // По одному: вдруг хватит первого.
-            let end = Instant::now() + ANSWER;
-            while Instant::now() < end && !online.helpers.lock().near().contains(&id) {
-                tokio::time::sleep(LOOK).await;
-            }
-        }
-        // Все сразу к базе не придут.
-        Ok(AGAIN + Duration::from_secs(dice(1200) as u64))
+        Ok(Ok((own, others)))
     }
 
     /// Соединения открываются по делу, а бутылка для нас может лежать у друга, которому сказать
     /// нечего. Поэтому без единого соседа зовём кого-нибудь сами.
-    async fn seek_friends(self: &Arc<Self>, online: &Arc<Online>) -> Result<()> {
-        let Some(own) = online.device().filter(|_| self.carries()) else { return Ok(()) };
-        let alone = |online: &Online| {
-            online.mail.lock().near().is_empty() && online.helpers.lock().near().is_empty()
+    async fn seek_friends(core: &Weak<Self>, session: &Weak<Online>) -> Result<()> {
+        let friends = {
+            let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
+                return Ok(());
+            };
+            core.lonely_choice(&online)
         };
+        for (user, device, key) in &friends {
+            {
+                let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else {
+                    return Ok(());
+                };
+                let Some(own) = online.device() else { return Ok(()) };
+                core.call_over(&online, &own, (user, device), key)?;
+            }
+            if wait(session, ANSWER / 2, |online| !is_alone(online)).await {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Кого позвать, если соседей нет совсем.
+    fn lonely_choice(&self, online: &Online) -> Vec<(String, String, PublicKey)> {
+        let Some(own) = online.device().filter(|_| self.carries()) else { return Vec::new() };
         let early = online.helpers.lock().called.is_some_and(|at| at.elapsed() < SOON);
-        if early || !*online.connected.lock() || !alone(online) {
-            return Ok(());
+        if early || !*online.connected.lock() || !is_alone(online) {
+            return Vec::new();
         }
         online.helpers.lock().called = Some(Instant::now());
         let mut friends: Vec<(String, String, PublicKey)> = self.account(online, |account| {
@@ -268,17 +323,8 @@ impl Core {
             *device != own && self.can_meet(online, user) && !self.is_absent(online, user, device)
         });
         shuffle(&mut friends);
-        for (user, device, key) in friends.iter().take(FRIENDS) {
-            self.hand_over(online, &own, (user, device), key, Lane::Letters, &[])?;
-            let end = Instant::now() + ANSWER / 2;
-            while Instant::now() < end && alone(online) {
-                tokio::time::sleep(LOOK).await;
-            }
-            if !alone(online) {
-                break;
-            }
-        }
-        Ok(())
+        friends.truncate(FRIENDS);
+        friends
     }
 
     async fn invite_helper(
@@ -406,6 +452,12 @@ impl Core {
                     }
                     LinkEvent::Message(data, receipt) => {
                         receipt.confirm();
+                        // Раз слышно, можно и отвечать: сказанное раньше срока соединение придержит.
+                        if current(&online)
+                            && let Some(peer) = online.helpers.lock().peers.get_mut(&token)
+                        {
+                            peer.up = true;
+                        }
                         // Больше ничего помощнику не позволено.
                         let word = serde_json::from_slice::<Value>(&data).unwrap_or_default();
                         if word["t"] == "mesh"

@@ -46,6 +46,9 @@ const GREETINGS_WAITING: usize = 3;
 /// Сколько опаздывают приглашения. Дольше помнить нельзя: часы собеседника могли перевести.
 const OVERTAKEN: Duration = Duration::from_secs(30);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
+/// Сколько повторять вызов, за которым нет письма. Чуть дольше [`ANSWER`]: кого нет, того дважды не
+/// зовём, а кто появился, пока приглашение было в пути, получит новое.
+const CALLING: Duration = Duration::from_secs(10);
 /// Реже не зовём того, кто в сети: дорога к нему может найтись в любую минуту.
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 /// Того, кто сам скажет о своём возвращении, часто звать незачем: каждый зов — расход сервера.
@@ -249,6 +252,8 @@ pub(crate) struct Post {
     next: u64,
     /// Письма, которые появились после запуска и не ушли ещё никому; `true` — своим устройствам.
     unsent: BTreeSet<(Uuid, bool)>,
+    /// Кого позвали без письма: соединение нужно ради чужих.
+    calling: HashMap<(String, String), Instant>,
     /// Какие редакции писем уже нельзя отдавать: в очереди может лежать прежняя.
     least: HashMap<(Uuid, bool), u32>,
 }
@@ -275,6 +280,8 @@ struct Peer {
     lost: u32,
     /// Соединение не только начато, но и отвечает.
     up: bool,
+    /// Попытка, в которой собеседника уже слышно: ответить ему можно, не дожидаясь `up`.
+    heard: u64,
     /// Метки писем, которые сейчас в пути.
     flying: BTreeMap<u64, Uuid>,
     /// Сигналы в пути: кто ждёт, что они дошли.
@@ -335,6 +342,7 @@ impl Peer {
             since: now,
             lost: 0,
             up: false,
+            heard: 0,
             flying: BTreeMap::new(),
             told: BTreeMap::new(),
             modern: false,
@@ -360,6 +368,11 @@ impl Peer {
         if !self.absent && self.since.elapsed() > LAST_PAUSE {
             self.retry = self.retry.min(Instant::now());
         }
+    }
+
+    /// Дойдёт ли до него слово. Сказанное чуть раньше `up` соединение придержит само.
+    fn answers(&self) -> bool {
+        self.up || self.heard == self.turn
     }
 
     fn hurry(&mut self) {
@@ -432,6 +445,13 @@ impl Post {
         self.unsent.retain(|parcel| !parcels.contains(parcel));
     }
 
+    /// Кого позвали без письма и ещё не дождались.
+    fn still_calling(&mut self) -> Vec<(String, String)> {
+        let near = self.near();
+        self.calling.retain(|who, at| at.elapsed() < CALLING && !near.contains(who));
+        self.calling.keys().cloned().collect()
+    }
+
     /// Сколько подождать, если за последнюю секунду уже позвали многих.
     pub fn rush(&mut self) -> Option<Duration> {
         let second = Duration::from_secs(1);
@@ -471,7 +491,7 @@ impl Post {
         let tag = self.turn();
         let peer = self.peers.get_mut(&(device.to_owned(), Lane::Letters))?;
         let Stage::Open(link) = &peer.stage else { return None };
-        if !peer.up || !peer.modern {
+        if !peer.answers() || !peer.modern {
             return None;
         }
         link.send(tag, serde_json::to_vec(&json!({ "signal": body })).ok()?).ok()?;
@@ -485,7 +505,7 @@ impl Post {
     pub fn whisper(&mut self, device: &str, body: &Value) -> bool {
         let tag = self.turn();
         let peer = self.peers.get(&(device.to_owned(), Lane::Letters));
-        if let Some(peer) = peer.filter(|peer| peer.up && peer.modern)
+        if let Some(peer) = peer.filter(|peer| peer.answers() && peer.modern)
             && let Stage::Open(link) = &peer.stage
             && let Ok(data) = serde_json::to_vec(&json!({ "signal": body }))
         {
@@ -766,7 +786,12 @@ impl Core {
         let unseen = self.unseen(online);
         let givers = self.crest_givers(online);
         let loads = self.has_loads(online);
-        let idle = waiting.is_empty() && unseen.is_empty() && givers.is_empty() && !loads;
+        let calling = online.mail.lock().still_calling();
+        let idle = waiting.is_empty()
+            && unseen.is_empty()
+            && givers.is_empty()
+            && calling.is_empty()
+            && !loads;
         let Some(own) = online.device().filter(|_| !idle) else { return Ok(QUIET) };
         let users: BTreeSet<&String> = waiting.iter().flat_map(|parcel| &parcel.to).collect();
         let users: Vec<String> = users.into_iter().cloned().collect();
@@ -824,6 +849,13 @@ impl Core {
                         stuck.push(Stuck { user: user.clone(), device, key, parcels });
                     }
                 }
+            }
+        }
+        for (user, device) in &calling {
+            if let Some(key) = self.known_key(online, user, device) {
+                let who = (user.as_str(), device.as_str());
+                let pause = self.hand_over(online, &own, who, &key, Lane::Letters, &[])?;
+                next = next.min(pause);
             }
         }
         self.cast(online, &own, &stuck)?;
@@ -930,6 +962,21 @@ impl Core {
             let mut shared = account.servers.iter().filter(|server| lists.contains(&server.id));
             shared.any(|server| server.members.iter().any(|member| member.id == user))
         })
+    }
+
+    /// Зовёт устройство, хотя отдать ему нечего.
+    pub(crate) fn call_over(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        own: &str,
+        (user, device): (&str, &str),
+        key: &PublicKey,
+    ) -> Result<()> {
+        let place = (user.to_owned(), device.to_owned());
+        online.mail.lock().calling.insert(place, Instant::now());
+        self.hand_over(online, own, (user, device), key, Lane::Letters, &[])?;
+        online.mailbox.notify_one();
+        Ok(())
     }
 
     /// Отдаёт письма, если соединение есть, а если нет — зовёт устройство.
@@ -1381,6 +1428,9 @@ impl Core {
         // Собеседник вправе отдать письмо и по соединению, которое мы уже сменили на новое.
         if let LinkEvent::Message(data, receipt) = event {
             let own = online.device().context("нет устройства")?;
+            if let Some(peer) = online.mail.lock().known(device, lane, turn) {
+                peer.heard = turn;
+            }
             let mut data: Value = serde_json::from_slice(&data)?;
             if data["signal"].is_object() {
                 receipt.confirm();
