@@ -101,6 +101,7 @@ impl Core {
             self.erase_file(*id, held);
         }
         account.iter().for_each(|account| self.erase_faces(account));
+        self.erase_carry(account.as_ref().and_then(|account| account.carry));
         for chat in account.iter().flat_map(|account| account.chats.values()) {
             vault.history.lock().forget(&chat.file)?;
         }

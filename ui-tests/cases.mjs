@@ -932,6 +932,10 @@ export default {
     await page.until("[...document.querySelectorAll('dialog label')].some((one) => one.textContent.includes('Никому не показывать'))");
     await page.run("void [...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('Никому не показывать')).querySelector('input').click()");
     await page.until("window.mock.calls.some(([n, args]) => n === 'set_settings' && args.settings.hide_address === true)");
+    await page.run("void [...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('Доставлять сообщения через других')).querySelector('input').click()");
+    await page.until("window.mock.calls.some(([n, args]) => n === 'set_settings' && args.settings.carry === false)");
+    await page.run("void [...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('Доставлять сообщения через других')).scrollIntoView({ block: 'center' })");
+    await page.shot("carry");
     await page.run("void mock.changeBase({ hides: true })");
     await page.click("dialog button[aria-label='Закрыть']");
     await friend(page, "Анна");

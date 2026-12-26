@@ -76,7 +76,7 @@
   let settings = {
     design: { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", own: [] },
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false, channels: {}, output_equalizer: Array(10).fill(0) },
-    camera: null, quality: "P720F30", stream_sound: true, encoder: "", hide_address: false, lock_after: 0, hide_screen: false, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]") },
+    camera: null, quality: "P720F30", stream_sound: true, encoder: "", hide_address: false, carry: true, lock_after: 0, hide_screen: false, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]") },
   };
   const device = (id, name) => ({ id, name, is_default: true });
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, viewers: 0, people: [], ...more });

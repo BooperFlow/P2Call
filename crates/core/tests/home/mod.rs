@@ -37,7 +37,9 @@ impl App {
         let (sender, events) = mpsc::unbounded_channel();
         let (nodes, port) = options.clone();
         let near = Scope::Computer(port);
-        let settings = Options { nodes, near, ..Options::new(dir.clone(), Guard::File) };
+        let lend_after = Duration::from_secs(1);
+        let settings =
+            Options { nodes, near, lend_after, ..Options::new(dir.clone(), Guard::File) };
         let core = Core::new(settings, Box::new(move |event| drop(sender.send(event)))).unwrap();
         // Проверки звонят по-настоящему, но пищать в чужие колонки им ни к чему.
         let cues = Cues { volume: 0.0, ..Default::default() };

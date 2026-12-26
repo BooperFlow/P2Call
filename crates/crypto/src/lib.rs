@@ -33,10 +33,14 @@ const MESSAGE: &str = "Noise_K_25519_ChaChaPoly_BLAKE2s";
 const CALL: &str = "Noise_KK_25519_ChaChaPoly_BLAKE2s";
 /// То же, когда у сторон есть ещё и сменный общий секрет.
 const SEALED_CALL: &str = "Noise_KKpsk0_25519_ChaChaPoly_BLAKE2s";
+/// Письмо, которое повезут чужие руки: сверх ключей закрыто сменным секретом двоих.
+const CARRIED: &str = "Noise_Kpsk0_25519_ChaChaPoly_BLAKE2s";
 /// Длина сообщения не должна выдавать его содержание, поэтому она округляется.
 const PADDING: usize = 256;
 /// Больше не помещается в одно сообщение Noise.
 pub const MAX_TEXT: usize = 12_000;
+/// Письмо вместе со своей печатью.
+const MAX_CARRIED: usize = 40_000;
 
 /// Общий секрет разговора: из него WebRTC-движок шифрует обмен адресами и отпечатками DTLS.
 pub type CallKey = Zeroizing<Vec<u8>>;
@@ -166,6 +170,52 @@ impl Identity {
             .prologue(&prologue)?
             .build_responder()?;
         unpad(&Zeroizing::new(read(&mut state, &decode(sealed)?)?))
+    }
+
+    /// Запечатывает для одного устройства то, что какое-то время полежит у другого человека.
+    /// `secret` — сменный секрет: без него копию открыл бы и позже украденный ключ.
+    pub fn seal_carried(
+        &self,
+        to: &PublicKey,
+        context: Binding,
+        data: &[u8],
+        secret: Option<&Secret>,
+    ) -> Result<String> {
+        if data.len() > MAX_CARRIED {
+            bail!("Сообщение слишком длинное");
+        }
+        let prologue = context.prologue("p2call/carried/1");
+        let mut state = self.carried(to, &prologue, secret)?.build_initiator()?;
+        Ok(encode(&write(&mut state, &pad(data))?))
+    }
+
+    /// Открывает привезённое и заодно убеждается, что его запечатал владелец ключа `from`.
+    pub fn open_carried(
+        &self,
+        from: &PublicKey,
+        context: Binding,
+        sealed: &str,
+        secret: Option<&Secret>,
+    ) -> Result<Vec<u8>> {
+        let prologue = context.prologue("p2call/carried/1");
+        let mut state = self.carried(from, &prologue, secret)?.build_responder()?;
+        unpad(&Zeroizing::new(read(&mut state, &decode(sealed)?)?))
+    }
+
+    fn carried<'a>(
+        &'a self,
+        other: &'a PublicKey,
+        prologue: &'a [u8],
+        secret: Option<&'a Secret>,
+    ) -> Result<Builder<'a>> {
+        let builder = noise(if secret.is_some() { CARRIED } else { MESSAGE })?
+            .local_private_key(&self.private)?
+            .remote_public_key(&other.0)?
+            .prologue(prologue)?;
+        Ok(match secret {
+            Some(secret) => builder.psk(0, secret.as_bytes())?,
+            None => builder,
+        })
     }
 
     /// Начинает звонок: возвращает незаконченное рукопожатие и предложение для собеседника.
@@ -323,6 +373,24 @@ mod tests {
     use super::*;
 
     const HERE: Binding = Binding { id: "1", place: "", from_device: "a", to_device: "b" };
+
+    #[test]
+    fn a_carried_letter_opens_only_for_its_reader() {
+        let ((anna, boris), (vera, _)) = (pair(), pair());
+        let (secret, other) = (Secret::generate().unwrap(), Secret::generate().unwrap());
+        for key in [Some(&secret), None] {
+            let sealed = anna.seal_carried(&boris.public, HERE, b"hi", key).unwrap();
+            assert_eq!(boris.open_carried(&anna.public, HERE, &sealed, key).unwrap(), b"hi");
+            // Ни попутчик, ни чужое имя, ни другое место, ни другой секрет не подойдут.
+            assert!(vera.open_carried(&anna.public, HERE, &sealed, key).is_err());
+            assert!(boris.open_carried(&vera.public, HERE, &sealed, key).is_err());
+            let there = Binding { id: "2", ..HERE };
+            assert!(boris.open_carried(&anna.public, there, &sealed, key).is_err());
+            assert!(boris.open_carried(&anna.public, HERE, &sealed, Some(&other)).is_err());
+            assert!(boris.open(&anna.public, HERE, &sealed).is_err());
+        }
+        assert!(anna.seal_carried(&boris.public, HERE, &[0; MAX_CARRIED + 1], None).is_err());
+    }
 
     fn pair() -> (Identity, Identity) {
         (Identity::generate().unwrap(), Identity::generate().unwrap())

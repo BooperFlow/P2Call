@@ -48,12 +48,15 @@ pub struct Options {
     pub near: Scope,
     /// Как открывать файлы, которыми делятся.
     pub disk: Arc<dyn Disk>,
+    /// Сколько письмо ждёт получателя, прежде чем его отдадут попутчикам.
+    pub lend_after: Duration,
 }
 
 impl Options {
     pub fn new(dir: PathBuf, guard: Guard) -> Self {
         let nodes = p2c_net::NODES.map(str::to_owned).to_vec();
-        Self { dir, guard, nodes, near: Scope::Network, disk: Arc::new(Folders) }
+        let (disk, lend_after) = (Arc::new(Folders), Duration::from_secs(20));
+        Self { dir, guard, nodes, near: Scope::Network, disk, lend_after }
     }
 }
 
@@ -113,6 +116,8 @@ pub(crate) struct Online {
     pub posts: Mutex<HashMap<String, mpsc::UnboundedSender<Post>>>,
     /// Прямые соединения, по которым идут сообщения.
     pub mail: Mutex<crate::mail::Post>,
+    /// Чужие письма, которые мы везём, и свои, отданные другим.
+    pub carry: Mutex<crate::carry::Carry>,
     /// Пора разобрать очередь писем.
     pub mailbox: Arc<Notify>,
     /// Фото и файлы, которые сейчас в пути.
@@ -158,6 +163,7 @@ impl Online {
             topics: Mutex::default(),
             posts: Mutex::default(),
             mail: Mutex::default(),
+            carry: Mutex::default(),
             mailbox: Arc::default(),
             shelf: Mutex::default(),
             lorry: Arc::default(),
@@ -504,6 +510,7 @@ impl Core {
     /// Новый вход занимает место прежнего.
     pub(crate) fn begin(&self, online: Online) -> Arc<Online> {
         let online = Arc::new(online);
+        self.load_carry(&online);
         let before = self.sessions.write().insert(online.base.clone(), online.clone());
         if let Some(before) = before {
             self.voice.reset(before);
@@ -799,6 +806,7 @@ impl Core {
         self.voice.audio.apply(&settings.audio);
         let hid = self.settings().hide_address;
         let turned = hid != settings.hide_address;
+        let carried = self.settings().carry != settings.carry;
         self.vault()?.store.change(|saved| {
             // Список и оформление меняют отдельно: пока окошко настроек открыто, они могли смениться.
             let nav = std::mem::take(&mut saved.settings.nav);
@@ -806,6 +814,9 @@ impl Core {
             saved.settings = Settings { nav, design, ..settings };
         });
         self.voice.settings_changed();
+        if carried {
+            self.carry_rule_changed();
+        }
         if turned {
             self.address_rule_changed();
             self.touch();

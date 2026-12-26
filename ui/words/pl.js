@@ -884,4 +884,6 @@ export default {
   "Мы сравнили код, он одинаковый": "Kod porównany, jest taki sam",
   "Ключ получат: {0}. Если кого-то не знаете, сначала исключите этого человека.": "Klucz dostaną: {0}. Jeśli kogoś nie znasz, najpierw usuń tę osobę.",
   "Ключ от вашей переписки лежит в обычном файле: в системе нет связки ключей. Закройте его паролем.": "Klucz do Twoich wiadomości leży w zwykłym pliku, bo system nie ma pęku kluczy. Zabezpiecz go hasłem.",
+  "Доставлять сообщения через других": "Dostarczaj wiadomości przez innych",
+  "Если собеседника нет в сети, запечатанная копия полежит у общих знакомых, а вы так же поможете им. Прочитать её они не могут, но видят, кто кому пишет.": "Jeśli rozmówcy nie ma w sieci, zapieczętowana kopia poczeka u wspólnych znajomych, a Ty tak samo pomożesz im. Nie mogą jej przeczytać, ale widzą, kto do kogo pisze.",
 };

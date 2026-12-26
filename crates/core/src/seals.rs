@@ -103,6 +103,23 @@ impl Core {
         })
     }
 
+    /// Нынешний общий секрет с устройством и его номер, а если номер назван — секрет под ним.
+    pub(crate) fn common_secret(
+        &self,
+        online: &Online,
+        device: &str,
+        id: Option<&str>,
+    ) -> Option<(String, Secret)> {
+        let seal = self.account(online, |account| {
+            let mut seals = account.seals.get(device)?.iter();
+            match id {
+                Some(id) => seals.find(|seal| seal.id == id).cloned(),
+                None => seals.rfind(|seal| seal.sure).cloned(),
+            }
+        })?;
+        Some((seal.id, Secret::parse(&seal.key).ok()?))
+    }
+
     /// Придумывает печать в ответ на приглашение без адресов. Дошла ли она, покажет приглашение,
     /// которое придёт уже под ней.
     pub(crate) fn first_seal(&self, online: &Online, device: &str, id: &str) -> Result<String> {

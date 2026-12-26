@@ -941,3 +941,65 @@ async fn a_friend_without_an_account_learns_nothing_about_the_base() {
     alice.events.close();
     alice.close().await;
 }
+
+/// Отправитель и получатель разминулись, а письма довёз сосед по серверу.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_neighbour_carries_letters_for_those_who_missed_each_other() {
+    need_server!();
+    let (a, mut b, mut c) = tokio::join!(App::new("ada"), App::new("bea"), App::new("cid"));
+    let server = a.core.create_server(&a.base, "Почта").await.unwrap();
+    let state = a.until("сервер", |state| !state.servers.is_empty()).await;
+    let channels = &state.servers[0].channels;
+    let text = channels.iter().find(|view| view.channel.kind == ChannelKind::Text).unwrap();
+    let chat = format!("ch:{}", text.channel.id);
+    for app in [&b, &c] {
+        app.core.join_server(&app.base, &state.servers[0].invite).await.unwrap();
+    }
+    let here = |many| move |state: &View| state.servers.first().map(|s| s.here.len()) == Some(many);
+    for app in [&a, &b, &c] {
+        app.until("все на связи", here(3)).await;
+        app.core.show_address(&app.base, &server, true).unwrap();
+    }
+    a.core.send(&a.base, &chat, "все тут?").await.unwrap();
+    b.message(&chat, is("все тут?")).await;
+    c.message(&chat, is("все тут?")).await;
+    let (to_a, to_c) = (format!("dm:{}", a.id()), format!("dm:{}", c.id()));
+    a.core.add_contact(&a.base, &c.login).await.unwrap();
+    a.core.send(&a.base, &to_c, "и лично").await.unwrap();
+    let a_id = a.id();
+    c.until("просьба", |s| s.chats.iter().any(|chat| chat.person.id == a_id)).await;
+    c.core.open_chat(&c.base, &a_id).await.unwrap();
+    c.message(&to_a, is("и лично")).await;
+    a.until_received(&to_c).await;
+
+    c.core.sign_out(&c.base).await.unwrap();
+    a.until("один ушёл", here(2)).await;
+    a.core.send(&a.base, &chat, "для всех").await.unwrap();
+    a.core.send(&a.base, &to_c, "для одного").await.unwrap();
+    b.message(&chat, is("для всех")).await;
+    // Письма лежат полминуты и уходят к соседу. Он их не видит.
+    sleep(Duration::from_secs(35)).await;
+    a.core.sign_out(&a.base).await.unwrap();
+    b.until("ушёл и второй", here(1)).await;
+    assert!(b.core.history(&b.base, &to_c, None).unwrap().messages.is_empty());
+
+    c.core.sign_in(&c.base, &c.login, PASSWORD, false).await.unwrap();
+    let back = Instant::now();
+    c.until("оба письма", |_| {
+        let has = |chat: &str, text| {
+            let page = c.core.history(&c.base, chat, None).unwrap();
+            page.messages.iter().filter(|message| is(text)(&message.body)).count() == 1
+        };
+        has(&chat, "для всех") && has(&to_a, "для одного")
+    })
+    .await;
+    println!("попутчик довёз за {:?}", back.elapsed());
+    c.core.sign_out(&c.base).await.unwrap();
+
+    // Отправитель узнаёт, что письмо дошло, хотя получателя снова нет.
+    a.core.sign_in(&a.base, &a.login, PASSWORD, false).await.unwrap();
+    a.until("расписка", |_| a.waiting(&to_c) == 0).await;
+    c.core.sign_in(&c.base, &c.login, PASSWORD, false).await.unwrap();
+    c.until("снова на связи", |state| state.online).await;
+    tokio::join!(a.close(), b.close(), c.close());
+}

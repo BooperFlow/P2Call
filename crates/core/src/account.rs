@@ -350,6 +350,7 @@ impl Core {
             self.erase_file(*id, held);
         }
         account.iter().for_each(|account| self.erase_faces(account));
+        self.erase_carry(account.as_ref().and_then(|account| account.carry));
         self.go_offline(&online);
         Ok(())
     }

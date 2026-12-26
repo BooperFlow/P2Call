@@ -159,6 +159,9 @@ pub struct Account {
     /// Серверы, которые мы знали ещё без ключа: первый ключ им пришлёт владелец.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) legacy: BTreeSet<String>,
+    /// Под каким именем лежат чужие письма, которые мы везём.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) carry: Option<Uuid>,
     /// Картинки серверов.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) crests: BTreeMap<String, Crest>,
@@ -378,6 +381,8 @@ pub struct Settings {
     pub encoder: String,
     /// Никому не показывать свой сетевой адрес, даже знакомым.
     pub hide_address: bool,
+    /// Доставлять сообщения через других: и отдавать им свои, и возить чужие.
+    pub carry: bool,
     /// Через сколько минут без дела закрыться паролем; ноль — никогда.
     pub lock_after: u32,
     /// Не давать снимать экран приложения: Windows и Android.
@@ -550,6 +555,7 @@ impl Default for Settings {
             stream_sound: true,
             encoder: String::new(),
             hide_address: false,
+            carry: true,
             lock_after: 0,
             hide_screen: false,
             notify: true,
