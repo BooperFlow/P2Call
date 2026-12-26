@@ -259,9 +259,11 @@ function buildFrame() {
     await attach(split(app.chat));
     parts.attach.disabled = false;
   });
-  parts.talk = h("section.talk", { "aria-label": "Чат" }, parts.messages,
+  // Поле и кнопки висят над перепиской: она проходит под ними до самого низа окна.
+  const dock = h("div.dock",
     h("form.composer", { onsubmit: (event) => { event.preventDefault(); send(); } }, parts.attach, parts.input,
       h("button.send", { type: "submit", "aria-label": "Отправить", title: "Отправить" }, icon("send"))));
+  parts.talk = h("section.talk", { "aria-label": "Чат" }, parts.messages, dock);
   parts.body = h("div.body", parts.stage, parts.talk);
   parts.main = h("main.main", parts.head, parts.caution, parts.body, parts.empty);
   const [nav, beside] = buildNav();
@@ -269,13 +271,17 @@ function buildFrame() {
   parts.messages.addEventListener("scroll", () => {
     if (parts.messages.scrollTop < 200) loadOlder();
   }, { passive: true });
-  // Клавиатура телефона не должна закрывать последние сообщения.
-  let height = 0;
-  new ResizeObserver(() => {
-    const { scrollHeight, scrollTop, clientHeight } = parts.messages;
-    if (height && scrollHeight - scrollTop - height < 60) parts.messages.scrollTop = scrollHeight;
-    height = clientHeight;
-  }).observe(parts.messages);
+  // Ни клавиатура телефона, ни выросшее поле не должны закрывать последние сообщения.
+  let before = 0;
+  const watch = new ResizeObserver(() => {
+    const list = parts.messages;
+    const low = before && list.scrollHeight - list.scrollTop - before < 60;
+    list.style.paddingBottom = `${dock.offsetHeight + 6}px`;
+    if (low) list.scrollTop = list.scrollHeight;
+    before = list.clientHeight;
+  });
+  watch.observe(parts.messages);
+  watch.observe(dock);
   return parts;
 }
 

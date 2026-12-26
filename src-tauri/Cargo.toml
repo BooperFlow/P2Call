@@ -11,6 +11,10 @@ rust-version.workspace = true
 name = "p2call_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[test]]
+name = "system-libraries"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
