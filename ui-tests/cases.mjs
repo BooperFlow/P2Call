@@ -229,6 +229,23 @@ export default {
     assert.deepEqual((await page.called("view")).at(-1), { base, chat: "dm:anna" });
   },
 
+  "чат: поле висит над перепиской и не закрывает последнее": async (page, assert) => {
+    const bottom = (one) => page.run(`document.querySelector(${JSON.stringify(one)}).getBoundingClientRect().bottom`);
+    const last = () => page.run("document.querySelector('.messages').lastElementChild.getBoundingClientRect().bottom <= document.querySelector('.composer textarea').getBoundingClientRect().top");
+    for (const size of [undefined, phone]) {
+      await page.open(`?chat=${base}/dm:anna`, size);
+      await page.until("document.querySelectorAll('.message').length > 30");
+      assert.equal(await bottom(".messages"), await bottom(".main"), "переписка доходит до самого низа");
+      assert.equal(await page.run("getComputedStyle(document.querySelector('.composer')).backgroundColor"), "rgba(0, 0, 0, 0)");
+      assert.ok(await last(), "последнее сообщение видно");
+      // Поле выросло, и переписка поднялась вместе с ним.
+      await page.type(".composer textarea", "раз\nдва\nтри\nчетыре\nпять");
+      await page.until("document.querySelector('.composer textarea').offsetHeight > 90");
+      await page.until("document.querySelector('.messages').lastElementChild.getBoundingClientRect().bottom <= document.querySelector('.composer textarea').getBoundingClientRect().top");
+      await page.shot("floating");
+    }
+  },
+
   "новое устройство: предупреждение и сверка кода": async (page, assert) => {
     await page.open();
     await friend(page, "Борис");

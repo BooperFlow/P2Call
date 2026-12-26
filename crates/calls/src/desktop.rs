@@ -146,9 +146,10 @@ impl<F: Future> Future for Portable<F> {
 
 impl CallEngine {
     pub fn new(handler: EventHandler) -> Result<Self> {
-        // Главный цикл GLib уже крутит GTK; второй дал бы гонку за контекст.
+        // У библиотеки своя glib (vendor/ntgcalls-sys), и кроме неё самой этот цикл крутить некому:
+        // без него система не смогла бы ответить на просьбу показать экран.
         #[cfg(target_os = "linux")]
-        NTgCalls::enable_glib_loop(false)?;
+        NTgCalls::enable_glib_loop(true)?;
 
         // SAFETY: функция живёт всё время программы и не ждёт данных.
         unsafe { sys::ntg_set_log_callback(Some(log_line), std::ptr::null_mut()) };
