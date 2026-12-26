@@ -26,6 +26,9 @@ use crate::shelf::{Disk, Folders, Shelf};
 use crate::store::{Account, Settings, Store};
 use crate::voice::Voice;
 
+/// Как часто смотреть, не перешёл ли компьютер в другую сеть. Пакетов это не требует.
+#[cfg(not(target_os = "android"))]
+const LOOK_AROUND: Duration = Duration::from_secs(3);
 /// Как часто обращаться к базе, чтобы она не уснула, и когда пробовать снова после неудачи.
 const KNOCK: Duration = Duration::from_secs(24 * 3600);
 const KNOCK_START: Duration = Duration::from_secs(30);
@@ -206,6 +209,17 @@ impl Online {
     }
 }
 
+impl Online {
+    /// Соединение пропало: проверяет остальные и связь с сервером, не дожидаясь их молчания.
+    pub(crate) fn recheck(&self) {
+        self.mail.lock().check();
+        match &self.way {
+            Way::Base { realtime, .. } => realtime.check(),
+            Way::Open(open) => open.nodes.check(),
+        }
+    }
+}
+
 impl Drop for Online {
     fn drop(&mut self) {
         self.work.get_mut().iter().for_each(tokio::task::JoinHandle::abort);
@@ -258,7 +272,34 @@ impl Core {
                 tokio::time::sleep(KNOCK_RETRY).await;
             }
         });
+        // Android о смене сети говорит сам, а компьютеры приходится спрашивать.
+        #[cfg(not(target_os = "android"))]
+        core.watch_network();
         Ok(core)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn watch_network(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut last = p2c_direct::home();
+            loop {
+                tokio::time::sleep(LOOK_AROUND).await;
+                let now = p2c_direct::home();
+                // Сети нет совсем: подождём, какой она вернётся.
+                if now == last || now == (None, None) {
+                    continue;
+                }
+                let moved =
+                    last.0.is_some() && last.0 != now.0 || last.1.is_some() && last.1 != now.1;
+                last = now;
+                let Some(core) = weak.upgrade() else { return };
+                if moved {
+                    tracing::info!("сеть сменилась");
+                    core.network_changed();
+                }
+            }
+        });
     }
 
     /// Обращается к каждой базе хотя бы раз в сутки, даже если в неё не вошли: бесплатный проект
@@ -521,6 +562,7 @@ impl Core {
         match news {
             News::Ready { topic } if topic.starts_with("user:") => {
                 *online.connected.lock() = true;
+                self.back_online(online);
                 self.touch();
                 self.catch_up(online).await;
             }
@@ -533,6 +575,7 @@ impl Core {
             }
             News::Lost => {
                 *online.connected.lock() = false;
+                online.mail.lock().check();
                 self.touch();
             }
             News::Event { topic, event, payload } => match event.as_str() {
@@ -557,6 +600,18 @@ impl Core {
                 self.touch();
             }
         }
+    }
+
+    /// Связь вернулась, а адрес за это время мог стать другим.
+    pub(crate) fn back_online(&self, online: &Online) {
+        {
+            let mut mail = online.mail.lock();
+            mail.check();
+            mail.retry();
+        }
+        online.lorry.notify_one();
+        online.roads.notify_one();
+        self.voice.address_changed();
     }
 
     /// Забирает всё, что случилось без нас.
@@ -588,6 +643,7 @@ impl Core {
                 Way::Open(open) => open.network_changed(),
             }
         }
+        self.voice.address_changed();
     }
 
     // ---------------------------------------------------------------- что видит интерфейс

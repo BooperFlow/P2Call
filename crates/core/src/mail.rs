@@ -324,6 +324,26 @@ impl Post {
         self.peers.retain(|_, peer| user.is_some_and(|user| peer.user != user));
     }
 
+    /// Проверяет открытые соединения: адрес мог смениться у нас или у собеседника.
+    pub fn check(&self) {
+        for peer in self.peers.values() {
+            if let Stage::Open(link) = &peer.stage {
+                link.check();
+            }
+        }
+    }
+
+    /// Связь с сервером вернулась: приглашения, которые в неё не попали, пора послать снова.
+    pub fn retry(&mut self) {
+        for peer in self.peers.values_mut() {
+            peer.hurry();
+            let asking = matches!(peer.stage, Stage::Opening | Stage::Asked { .. });
+            if asking && peer.since.elapsed() > Duration::from_secs(1) {
+                peer.stage = Stage::Idle;
+            }
+        }
+    }
+
     /// Устройства человека отвечают, но напрямую до них не достучаться.
     pub fn is_lost(&self, user: &str) -> bool {
         self.peers
@@ -837,6 +857,7 @@ impl Core {
         }
         let mut got = None;
         let meet = matches!(event, LinkEvent::Up) && lane == Lane::Letters;
+        let gone = matches!(event, LinkEvent::Down { reached: true });
         {
             let mut mail = online.mail.lock();
             let Some(peer) = mail.known(device, lane, turn) else { return Ok(()) };
@@ -865,6 +886,11 @@ impl Core {
         }
         if meet {
             self.say_look(online, user, device);
+        }
+        if gone {
+            // Пропал собеседник или это у нас другой адрес? Заодно узнаем, жива ли связь, по
+            // которой пойдут новые адреса.
+            online.recheck();
         }
         if let Some(id) = got {
             let first = self.change_account(online, |account| {

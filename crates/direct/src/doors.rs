@@ -123,6 +123,17 @@ async fn seen_outside(wires: &[Wire], servers: &[SocketAddr]) -> Vec<SocketAddr>
     one
 }
 
+/// Наши адреса в своей сети: по ним видно, что компьютер перешёл в другую. Пакетов не отправляет.
+/// У IPv6 смотрим на сеть: вторую половину система время от времени меняет сама.
+pub fn home() -> (Option<IpAddr>, Option<[u16; 4]>) {
+    let v4 = own_address(true).filter(|address| !address.is_loopback());
+    let v6 = own_address(false).and_then(|address| match address {
+        IpAddr::V6(ip) => ip.segments().first_chunk().copied(),
+        IpAddr::V4(_) => None,
+    });
+    (v4, v6)
+}
+
 /// С какого адреса система пошла бы в интернет. Пакетов при этом не отправляется.
 pub(crate) fn own_address(v4: bool) -> Option<IpAddr> {
     let (any, far): (IpAddr, IpAddr) = if v4 {

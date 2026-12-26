@@ -27,7 +27,9 @@ const SETTLING: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_millis(150);
 /// Роутер забывает о соединении, если по нему долго ничего не идёт.
 const KEEP: Duration = Duration::from_secs(12);
-const SILENT: Duration = Duration::from_secs(40);
+const SILENT: Duration = Duration::from_secs(20);
+/// Сколько ждать ответа, если есть повод думать, что у кого-то из двоих сменился адрес.
+const DOUBT: Duration = Duration::from_secs(4);
 /// Если сообщение в пути, а от собеседника столько ничего не слышно, дороги больше нет.
 const DEAF: Duration = Duration::from_secs(8);
 /// Звонок ещё идёт, если его пакеты были так недавно.
@@ -97,6 +99,7 @@ enum Order {
     Give(u32, u64, Vec<u8>),
     Refuse(u32),
     Carry(Vec<u8>),
+    Check,
     Close,
 }
 
@@ -138,6 +141,7 @@ impl Link {
                 path: None,
                 settled: None,
                 carried: None,
+                doubt: None,
                 up: false,
                 started: now,
                 heard: now,
@@ -174,6 +178,12 @@ impl Link {
     /// закрылся раньше последнего, соединение прервалось, и продолжить можно с того же места.
     pub fn fetch(&self, file: FileId, size: u64, from: u64, sink: mpsc::Sender<Portion>) {
         let _ = self.0.send(Order::Fetch(Request { file, size, from, sink }));
+    }
+
+    /// Проверяет, цела ли дорога: если собеседник не отзовётся за несколько секунд, соединение
+    /// закроется, и можно будет обменяться новыми адресами.
+    pub fn check(&self) {
+        let _ = self.0.send(Order::Check);
     }
 
     /// То, чем отправляют пакеты звонка.
@@ -299,6 +309,8 @@ struct Work {
     settled: Option<Instant>,
     /// Когда в последний раз шёл пакет звонка.
     carried: Option<Instant>,
+    /// С каких пор сомневаемся, что дорога цела.
+    doubt: Option<Instant>,
     up: bool,
     started: Instant,
     heard: Instant,
@@ -354,6 +366,12 @@ impl Work {
                     Some(Order::Carry(frame)) => {
                         self.carried = Some(Instant::now());
                         self.say(&[&[FRAME], frame.as_slice()].concat()).await?;
+                    }
+                    Some(Order::Check) => {
+                        if self.up && self.doubt.is_none() {
+                            self.doubt = Some(Instant::now());
+                            self.say(&[PING]).await?;
+                        }
                     }
                     Some(Order::Close) | None => {
                         self.part().await;
@@ -447,7 +465,8 @@ impl Work {
         if self.settled.is_some_and(|when| now - when < SETTLING) {
             self.say(&[PING]).await?;
         }
-        if now - self.heard > SILENT {
+        self.doubt.take_if(|asked| self.heard > *asked);
+        if now - self.heard > SILENT || self.doubt.is_some_and(|asked| now - asked > DOUBT) {
             bail!("собеседник пропал");
         }
         let lively = self.carried.is_some_and(|when| now - when < LIVELY);
@@ -463,7 +482,8 @@ impl Work {
             bail!("давно ничего не шло");
         }
         // Пока сообщение ждёт расписки, спрашиваем чаще: собеседник может его ещё сохранять.
-        let keep = if waiting { LAST_REPEAT } else { KEEP };
+        let silent = now - self.heard > KEEP + LAST_REPEAT;
+        let keep = if waiting || silent || self.doubt.is_some() { LAST_REPEAT } else { KEEP };
         // Просьбы о кусках сами по себе не доказывают, что нас слышат, поэтому стучим и при них.
         if now - self.said > keep || waiting && now - self.heard > LAST_REPEAT {
             self.say(&[PING]).await?;

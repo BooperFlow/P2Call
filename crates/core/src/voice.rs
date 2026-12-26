@@ -134,6 +134,8 @@ enum Order {
     Engine(EngineEvent),
     /// Кто-то вошёл, вышел или исчез с сервера.
     Places,
+    /// Наш адрес, возможно, сменился.
+    Moved,
     Volumes,
     Tick,
     /// Сменили, чем сжимать видео.
@@ -412,6 +414,10 @@ impl Voice {
 
     pub(crate) fn places_changed(&self) {
         self.tell(Order::Places);
+    }
+
+    pub(crate) fn address_changed(&self) {
+        self.tell(Order::Moved);
     }
 
     pub(crate) fn look_elsewhere(&self, online: Arc<Online>) {

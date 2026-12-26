@@ -462,6 +462,7 @@ impl Core {
                         // что он занят. Узлы подключаются по одному, и хватит одного раза на всех.
                         let first = open.nodes.status().iter().filter(|(_, r)| *r).count() == 1;
                         if first && open.check().is_ok() {
+                            core.back_online(&online);
                             core.greet(&online, None);
                             online.mailbox.notify_one();
                         }

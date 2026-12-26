@@ -17,7 +17,7 @@ mod wire;
 
 pub use bridge::Bridge;
 pub use bulk::{FileId, Gone, PIECE, Portion, Wish};
-pub use doors::{Doors, Plan, Way};
+pub use doors::{Doors, Plan, Way, home};
 pub use link::{Carrier, Event, Giver, Link, Receipt};
 pub use near::{Near, Scope};
 pub use p2c_crypto::Tunnel;

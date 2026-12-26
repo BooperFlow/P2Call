@@ -215,3 +215,35 @@ async fn neighbours_without_the_internet() {
     anna.core.voice().hang_up().await;
     [anna, boris].into_iter().for_each(App::close);
 }
+
+/// У обоих динамический адрес, и он сменился у обоих сразу, прямо посреди разговора.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_get_new_addresses_and_keep_in_touch() {
+    let relay = Relay::start().await;
+    let mut anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+    anna.say(&boris_id, "до").await;
+    boris.hears(&anna_id, "до").await;
+    anna.core.voice().call(OPEN, &boris_id).await.unwrap();
+    boris.until_state("звонок", |state, _| state.incoming.is_some()).await;
+    boris.core.voice().accept().await.unwrap();
+    let linked = |state: &State, _: &BaseView| talking(state);
+    tokio::join!(anna.until_state("разговор", linked), boris.until_state("разговор", linked));
+
+    for round in ["раз", "два"] {
+        let started = std::time::Instant::now();
+        anna.core.network_changed();
+        boris.core.network_changed();
+        let (from_anna, from_boris) = (format!("{round}, Анна"), format!("{round}, Борис"));
+        anna.say(&boris_id, &from_anna).await;
+        boris.say(&anna_id, &from_boris).await;
+        boris.hears(&anna_id, &from_anna).await;
+        anna.hears(&boris_id, &from_boris).await;
+        println!("договорились заново за {:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_secs(12));
+    }
+    tokio::join!(anna.until_state("разговор", linked), boris.until_state("разговор", linked));
+    anna.core.voice().hang_up().await;
+    boris.until_state("конец", |state, _| state.call.is_none()).await;
+}

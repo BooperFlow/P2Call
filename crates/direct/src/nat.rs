@@ -33,6 +33,8 @@ struct Hole {
 
 #[derive(Default)]
 struct Net {
+    /// Сколько раз провайдер менял адреса домов.
+    moves: u8,
     houses: Vec<(Router, Arc<UdpSocket>)>,
     holes: HashMap<SocketAddr, Hole>,
 }
@@ -51,7 +53,7 @@ impl Net {
             hole.known.insert(to);
             return *address;
         }
-        let ip = Ipv4Addr::new(203, 0, 113, 1 + house as u8);
+        let ip = Ipv4Addr::new(203, 0, 113 + self.moves, 1 + house as u8);
         let mut next = 20_000;
         let port = loop {
             let port = match router {
@@ -68,6 +70,13 @@ impl Net {
         self.holes.insert(address, Hole { house, inside, known, only });
         address
     }
+}
+
+/// Провайдер выдал всем новые адреса, и роутеры забыли прежние соединения.
+fn move_everyone(internet: &Internet) {
+    let mut net = internet.lock();
+    net.moves += 1;
+    net.holes.clear();
 }
 
 /// Дом с роутером; возвращает адрес, на который пишут изнутри.
@@ -115,7 +124,15 @@ async fn house(internet: &Internet, router: Router) -> (usize, SocketAddr) {
 
 /// Двери за роутером. Внешний адрес узнали у STUN: у мобильной сети для собеседника он не годится.
 async fn doors(internet: &Internet, router: Router) -> Doors {
-    let (house, gate) = house(internet, router).await;
+    let place = house(internet, router).await;
+    doors_at(internet, router, place).await
+}
+
+async fn doors_at(
+    internet: &Internet,
+    router: Router,
+    (house, gate): (usize, SocketAddr),
+) -> Doors {
     let mut doors = Doors::open(&Plan::default()).await.unwrap();
     doors.wires.retain(|wire| wire.is_v4());
     doors.wires[0].gate = Some(gate);
@@ -188,6 +205,61 @@ async fn homes_meet_at_once() {
     let internet = Internet::default();
     let one = doors(&internet, Router::Home).await;
     let two = doors(&internet, Router::Home).await;
+    let started = Instant::now();
+    let (mut one, mut two) = meet(one, two);
+    assert_eq!(tokio::join!(found(&mut one), found(&mut two)), (true, true));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    talk(&mut one, &mut two).await;
+}
+
+/// Динамические адреса сменились сразу у обоих посреди разговора: каждый замечает это сам, и по
+/// новым адресам они встречаются снова.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_addresses_change_and_friends_meet_again() {
+    let internet = Internet::default();
+    let homes = [house(&internet, Router::Home).await, house(&internet, Router::Home).await];
+    let open = async |home| doors_at(&internet, Router::Home, home).await;
+    let (mut one, mut two) = meet(open(homes[0]).await, open(homes[1]).await);
+    assert_eq!(tokio::join!(found(&mut one), found(&mut two)), (true, true));
+    talk(&mut one, &mut two).await;
+    // Пустая тревога целое соединение не рвёт.
+    one.link.check();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    talk(&mut one, &mut two).await;
+
+    move_everyone(&internet);
+    let started = Instant::now();
+    // Первый получил повод проверить, а второй замечает только по молчанию.
+    one.link.check();
+    let gone = async |side: &mut Side| {
+        while !matches!(side.events.recv().await.unwrap(), Event::Down { reached: true }) {}
+        started.elapsed()
+    };
+    let (first, second) = tokio::join!(gone(&mut one), gone(&mut two));
+    assert!(first < Duration::from_secs(6), "{first:?}");
+    assert!(second < Duration::from_secs(22), "{second:?}");
+
+    let (mut one, mut two) = meet(open(homes[0]).await, open(homes[1]).await);
+    assert_eq!(tokio::join!(found(&mut one), found(&mut two)), (true, true));
+    talk(&mut one, &mut two).await;
+    talk(&mut two, &mut one).await;
+}
+
+/// Обе мобильные сети прячут порты IPv4, но у обеих есть IPv6: там порт не меняется.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_mobile_networks_meet_over_ipv6() {
+    let mobile = async || {
+        let mut doors = Doors::open(&Plan::default()).await.unwrap();
+        let port = doors.wires.iter().find(|wire| !wire.is_v4())?.local().unwrap().port();
+        doors.addresses =
+            vec!["198.51.100.7:40000".parse().unwrap(), format!("[::1]:{port}").parse().unwrap()];
+        doors.hard = true;
+        Some(doors)
+    };
+    let (Some(one), Some(two)) = (mobile().await, mobile().await) else {
+        eprintln!("пропущено: нет IPv6");
+        return;
+    };
     let started = Instant::now();
     let (mut one, mut two) = meet(one, two);
     assert_eq!(tokio::join!(found(&mut one), found(&mut two)), (true, true));

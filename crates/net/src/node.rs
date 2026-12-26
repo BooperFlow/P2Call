@@ -42,6 +42,8 @@ const CONNECT: Duration = Duration::from_secs(12);
 /// Роутеры забывают молчащие соединения примерно через минуту.
 const BEAT: u64 = 45;
 const SILENCE: Duration = Duration::from_secs(15);
+/// То же, если есть повод думать, что связи уже нет.
+const DOUBT: Duration = Duration::from_secs(4);
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LAST_PAUSE: Duration = Duration::from_secs(120);
 /// Сколько ждать, пока хоть один узел примет сигнал.
@@ -99,6 +101,7 @@ struct Node {
 enum Order {
     Publish(Arc<String>),
     Reconnect,
+    Check,
 }
 
 struct Shared {
@@ -221,6 +224,13 @@ impl Nodes {
         }
     }
 
+    /// Живы ли соединения: спрашивает узлы и с теми, кто молчит, соединяется заново.
+    pub fn check(&self) {
+        for handle in self.own.lock().values() {
+            let _ = handle.orders.send(Order::Check);
+        }
+    }
+
     /// Отправляет на все свои узлы и на узлы `also`, которые слушает адресат. Успех — когда
     /// событие принял хотя бы один.
     pub async fn publish(&self, tag: &str, content: &str, also: &[String]) -> Result<()> {
@@ -334,6 +344,7 @@ impl Worker {
                             pause = FIRST_PAUSE;
                             break;
                         }
+                        Some(Order::Check) => {}
                         Some(Order::Publish(event)) => self.keep(event),
                     },
                 }
@@ -400,13 +411,14 @@ impl Worker {
 
         let mut beat = next_beat();
         let mut asked: Option<Instant> = None;
+        let mut patience = SILENCE;
         let mut used = Instant::now();
         let (mut credit, mut counted) = (BURST, Instant::now());
         loop {
-            let deadline = asked.map_or(beat, |asked| (asked + SILENCE).min(beat));
+            let deadline = asked.map_or(beat, |asked| (asked + patience).min(beat));
             tokio::select! {
                 () = sleep_until(deadline) => {
-                    if asked.is_some_and(|asked| asked.elapsed() >= SILENCE) {
+                    if asked.is_some_and(|asked| asked.elapsed() >= patience) {
                         bail!("замолчал");
                     }
                     if !self.own && used.elapsed() > GUEST {
@@ -422,6 +434,11 @@ impl Worker {
                 order = self.inbox.recv() => match order {
                     None => return Ok(()),
                     Some(Order::Reconnect) => bail!("сменилась сеть"),
+                    Some(Order::Check) => {
+                        patience = DOUBT;
+                        asked = Some(Instant::now());
+                        out.send(Message::Ping(Vec::new().into())).await.map_err(broken)?;
+                    }
                     Some(Order::Publish(event)) => {
                         used = Instant::now();
                         out.send(Message::text(event.as_str())).await.map_err(broken)?;
@@ -438,7 +455,7 @@ impl Worker {
                 }
                 message = incoming.next() => {
                     let message = message.context("закрыл связь")?.map_err(broken)?;
-                    asked = None;
+                    (asked, patience) = (None, SILENCE);
                     let text = match message {
                         Message::Text(text) => text,
                         Message::Close(_) => bail!("закрыл связь"),

@@ -15,6 +15,8 @@ use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 use crate::{Client, TLS};
 
 const HEARTBEAT: Duration = Duration::from_secs(20);
+/// Сколько ждать ответа, если есть повод думать, что связи уже нет.
+const DOUBT: Duration = Duration::from_secs(4);
 /// Как часто отдавать серверу свежий пропуск.
 const TOKEN_CHECK: Duration = Duration::from_secs(60);
 const REJOIN: Duration = Duration::from_secs(5);
@@ -48,6 +50,7 @@ enum Order {
     Leave(String),
     Track { topic: String, state: Value },
     Reconnect,
+    Check,
 }
 
 /// Связь живёт, пока жив этот объект, и сама восстанавливается после обрывов.
@@ -72,6 +75,11 @@ impl Realtime {
     /// Что сообщить о себе на канале. Частые перемены сливаются в последнюю.
     pub fn track(&self, topic: String, state: Value) {
         let _ = self.0.send(Order::Track { topic, state });
+    }
+
+    /// Жива ли связь: спрашивает сервер и, если он молчит, соединяется заново.
+    pub fn check(&self) {
+        let _ = self.0.send(Order::Check);
     }
 
     /// Сменилась сеть: не ждать, пока обрыв заметят по молчанию.
@@ -165,6 +173,11 @@ impl Topic {
     }
 }
 
+fn heartbeat(number: &str) -> Message {
+    let beat = json!({ "topic": "phoenix", "event": "heartbeat", "ref": number, "payload": {} });
+    Message::text(beat.to_string())
+}
+
 struct Worker {
     client: Arc<Client>,
     news: mpsc::UnboundedSender<News>,
@@ -224,7 +237,7 @@ impl Worker {
                 let joined = self.topics.remove(&topic).and_then(|known| known.joined);
                 return joined.map(|joined| (topic, joined));
             }
-            Order::Reconnect => {}
+            Order::Reconnect | Order::Check => {}
         }
         None
     }
@@ -260,6 +273,8 @@ impl Worker {
         let mut check = tokio::time::interval(TOKEN_CHECK);
         check.tick().await;
         let mut unanswered: Option<String> = None;
+        // Когда терпение кончится, если сомневаемся, что связь жива.
+        let mut doubt: Option<Instant> = None;
 
         loop {
             let now = Instant::now();
@@ -309,8 +324,10 @@ impl Worker {
                 out.send(Message::text(message.to_string())).await.map_err(hidden)?;
             }
 
+            let limit = doubt.unwrap_or(now + Duration::from_secs(3600));
             tokio::select! {
                 () = sleep_until(wake) => {}
+                () = sleep_until(limit) => bail!("сервер не отозвался"),
                 order = self.inbox.recv() => {
                     let Some(order) = order else {
                         let _ = out.send(Message::Close(None)).await;
@@ -318,6 +335,15 @@ impl Worker {
                     };
                     if matches!(order, Order::Reconnect) {
                         bail!("сменилась сеть");
+                    }
+                    if matches!(order, Order::Check) {
+                        if doubt.is_none() {
+                            doubt = Some(Instant::now() + DOUBT);
+                            let number = self.number();
+                            out.send(heartbeat(&number)).await.map_err(hidden)?;
+                            unanswered = Some(number);
+                        }
+                        continue;
                     }
                     if let Some((topic, joined)) = self.remember(order) {
                         let leave = json!({
@@ -332,11 +358,8 @@ impl Worker {
                         bail!("сервер замолчал");
                     }
                     let number = self.number();
-                    let beat = json!({
-                        "topic": "phoenix", "event": "heartbeat", "ref": number, "payload": {},
-                    });
+                    out.send(heartbeat(&number)).await.map_err(hidden)?;
                     unanswered = Some(number);
-                    out.send(Message::text(beat.to_string())).await.map_err(hidden)?;
                 }
                 _ = check.tick() => {
                     let fresh = self.client.token().await?;
@@ -357,7 +380,7 @@ impl Worker {
                         let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
                         if message["topic"] == "phoenix" {
                             if message["ref"].as_str() == unanswered.as_deref() {
-                                unanswered = None;
+                                (unanswered, doubt) = (None, None);
                             }
                             continue;
                         }

@@ -23,6 +23,9 @@ const SILENT: Duration = Duration::from_secs(13);
 const ANSWER: Duration = Duration::from_secs(8);
 const OPENING: Duration = Duration::from_secs(20);
 const LOST: Duration = Duration::from_secs(10);
+/// То же, если сменился адрес: по старой дороге связь уже не вернётся.
+const LOST_MOVED: Duration = Duration::from_secs(2);
+const MOVED: Duration = Duration::from_secs(20);
 /// После стольких секунд тишины личный звонок окончен.
 const GIVE_UP: Duration = Duration::from_secs(45);
 /// На сколько уступаем первенство устройству с меньшим номером.
@@ -46,6 +49,8 @@ pub(super) struct Room {
     /// Где проложены дороги для звонка.
     roads: Option<Arc<Online>>,
     next: LinkId,
+    /// Когда в последний раз сменился адрес.
+    moved: Option<Instant>,
     /// Виденные предложения: повторно на них не отвечают.
     seen: VecDeque<String>,
     seen_set: HashSet<String>,
@@ -214,6 +219,7 @@ pub(super) async fn run(
         links: BTreeMap::new(),
         roads: None,
         next: 1,
+        moved: None,
         seen: VecDeque::new(),
         seen_set: HashSet::new(),
         muted: false,
@@ -373,6 +379,10 @@ impl Room {
             }
             Order::Engine(event) => self.on_engine(event).await,
             Order::Places => self.sync_places().await,
+            Order::Moved => {
+                self.moved = Some(Instant::now());
+                Ok(())
+            }
             Order::Volumes => {
                 let links: Vec<LinkId> = self.links.keys().copied().collect();
                 links.into_iter().for_each(|link| self.set_volume(link));
@@ -1247,6 +1257,9 @@ impl Room {
                     ConnectionState::Connecting => {
                         if known.up() {
                             known.stage = Stage::Lost(Instant::now());
+                            if let Ok(home) = self.home() {
+                                home.recheck();
+                            }
                         }
                     }
                     ConnectionState::Failed | ConnectionState::Closed => self.fail(link).await,
@@ -1643,6 +1656,8 @@ impl Room {
         }
         let private = matches!(talk.place, Place::Dm { .. });
 
+        let moved = self.moved.is_some_and(|when| when.elapsed() < MOVED);
+        let patience = if moved { LOST_MOVED } else { LOST };
         let mut late = Vec::new();
         for (id, link) in &mut self.links {
             match &mut link.stage {
@@ -1654,7 +1669,7 @@ impl Room {
                 }
                 Stage::Offered { sent, .. } if sent.elapsed() > ANSWER => late.push(*id),
                 Stage::Opening if link.since.elapsed() > OPENING => late.push(*id),
-                Stage::Lost(since) if since.elapsed() > LOST => late.push(*id),
+                Stage::Lost(since) if since.elapsed() > patience => late.push(*id),
                 _ => {}
             }
         }

@@ -95,6 +95,9 @@ impl Client {
             .timeout(Duration::from_secs(20))
             .connect_timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(60))
+            // Адрес мог смениться: по старому соединению ответа не будет никогда.
+            .http2_keep_alive_interval(Duration::from_secs(3))
+            .http2_keep_alive_timeout(Duration::from_secs(3))
             .user_agent("P2Call")
             .build()?;
         Ok(Arc::new(Self {
