@@ -81,7 +81,10 @@ async fn house(internet: &Internet, router: Router) -> (usize, SocketAddr) {
     let (internet, address) = (internet.clone(), gate.local_addr().unwrap());
     tokio::spawn(async move {
         let mut buffer = [0; 4096];
-        while let Ok((length, inside)) = gate.recv_from(&mut buffer).await {
+        loop {
+            // Windows отвечает ошибкой, если прошлый пакет ушёл в закрытый порт: стороны как раз
+            // закрывают лишние проходы. Роутеру это не помеха.
+            let Ok((length, inside)) = gate.recv_from(&mut buffer).await else { continue };
             let head = usize::from(buffer[0]);
             let to = std::str::from_utf8(&buffer[1..=head]).unwrap().parse().unwrap();
             let slow;
