@@ -1113,6 +1113,7 @@ export default {
     await page.click("dialog button", "Не добавлять");
     await page.until("window.mock.calls.some(([n]) => n === 'answer_meet')");
     assert.deepEqual(await page.called("answer_meet"), [{ id: "m9", yes: false }]);
+    await page.until("!document.body.innerText.includes('Ева')", "решённое знакомство ушло из списка");
     await page.run(`void mock.changeOpen({ meets: [{ ...${meet}, id: 'm8', came: true }] })`);
     await page.until("document.querySelector('dialog[open]')?.innerText.includes('Вы пришли по ссылке')", "гостя тоже спрашивают");
   },

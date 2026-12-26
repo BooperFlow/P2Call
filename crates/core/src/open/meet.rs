@@ -309,10 +309,10 @@ mod tests {
 
         assert_eq!(guest.hear(host.out()), [Turn::Met]);
         assert_eq!(guest.meet.peer.as_ref().unwrap().name, "Анна");
-        // Обе вести дошли дважды.
+        // Весть дошла дважды.
         let words = guest.out();
-        assert_eq!(host.hear(words.clone()), [Turn::Met, Turn::Nothing]);
-        host.hear(words);
+        assert_eq!(host.hear(words.clone()), [Turn::Met]);
+        assert_eq!(host.hear(words), [Turn::Nothing]);
         assert_eq!(host.meet.peer.as_ref().unwrap().name, "Борис");
         assert!(host.meet.peer.as_ref().unwrap().key == guest.identity.public);
         assert!(!host.meet.is_done(), "без согласия хозяина не добавляют");
