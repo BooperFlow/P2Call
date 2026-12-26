@@ -119,3 +119,32 @@ async fn settings_do_not_undo_the_list() {
     anna.core.set_nav(many).unwrap();
     assert_eq!(anna.core.settings().nav.pinned.len(), 500);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wallpaper_is_sealed_and_leaves_with_its_design() {
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let core = &anna.core;
+    let count = || std::fs::read_dir(anna.dir.join("walls")).unwrap().count();
+    let paper = |id| Paper { kind: "picture".into(), picture: Some(id), ..Default::default() };
+    let image = portrait(3, 90_000);
+    let abandoned = core.add_wall(&image).unwrap();
+    let common = core.add_wall(&image).unwrap();
+    assert!(core.wall(abandoned).is_err(), "выбрали и бросили");
+    core.set_design(Design { paper: Some(paper(common)), ..Default::default() }).unwrap();
+    let own = core.add_wall(&portrait(4, 90_000)).unwrap();
+    let papers = [("~/dm:1".to_owned(), paper(own))].into();
+    let design = Design { paper: Some(paper(common)), papers, ..Default::default() };
+    core.set_design(design.clone()).unwrap();
+    assert!(core.wall(common).unwrap() == image && count() == 2);
+    for file in std::fs::read_dir(anna.dir.join("walls")).unwrap() {
+        let stored = std::fs::read(file.unwrap().path()).unwrap();
+        assert!(!stored.windows(4).any(|part| part == b"IHDR"), "картинка лежит открыто");
+    }
+    // Сохранённые настройки оформления не трогают.
+    core.set_settings(Settings::default()).unwrap();
+    assert_eq!(core.settings().design, design);
+    core.set_design(Design::default()).unwrap();
+    assert_eq!(count(), 0);
+    assert!(core.add_wall(b"<svg/>").is_err());
+}

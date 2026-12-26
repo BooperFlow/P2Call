@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result, bail};
 use p2c_core::shared::{NoiseSuppression, Preset, StreamQuality};
-use p2c_core::{ChannelKind, Cue, MediaServer, Nav, Settings, StreamRequest};
+use p2c_core::{ChannelKind, Cue, Design, MediaServer, Nav, Settings, StreamRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri_plugin_opener::OpenerExt;
@@ -272,6 +272,11 @@ pub enum Ask {
         title: String,
         kind: ChannelKind,
     },
+    RenameChannel {
+        base: String,
+        channel: String,
+        title: String,
+    },
     DeleteChannel {
         base: String,
         channel: String,
@@ -345,6 +350,13 @@ pub enum Ask {
     SetNav {
         nav: Nav,
     },
+    SetDesign {
+        design: Design,
+    },
+    /// Картинка для фона в base64; ответ — её номер.
+    AddWall {
+        data: String,
+    },
     /// Дать послушать, как звучат действия.
     TryCue,
     Sound,
@@ -410,6 +422,16 @@ pub async fn frame(
 pub async fn face(base: String, user: String) -> tauri::ipc::Response {
     let read = tokio::task::spawn_blocking(move || {
         App::get().context("приложение ещё запускается")?.core.face(&base, &user)
+    });
+    let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
+    tauri::ipc::Response::new(data.unwrap_or_default())
+}
+
+/// Картинка фона; пустой ответ — её нет.
+#[tauri::command]
+pub async fn wall(id: Uuid) -> tauri::ipc::Response {
+    let read = tokio::task::spawn_blocking(move || {
+        App::get().context("приложение ещё запускается")?.core.wall(id)
     });
     let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
     tauri::ipc::Response::new(data.unwrap_or_default())
@@ -571,6 +593,9 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::CreateChannel { base, server, title, kind } => {
             json!(core.create_channel(&base, &server, &title, kind).await?)
         }
+        Ask::RenameChannel { base, channel, title } => {
+            json!(core.rename_channel(&base, &channel, &title).await?)
+        }
         Ask::DeleteChannel { base, channel } => json!(core.delete_channel(&base, &channel).await?),
 
         Ask::Call { base, user } => json!(voice.call(&base, &user).await?),
@@ -596,6 +621,8 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Settings => json!(core.settings()),
         Ask::SetSettings { settings } => json!(core.set_settings(*settings)?),
         Ask::SetNav { nav } => json!(core.set_nav(nav)?),
+        Ask::SetDesign { design } => json!(core.set_design(design)?),
+        Ask::AddWall { data } => json!(core.add_wall(&share::read_paste(&data)?)?),
         Ask::TryCue => json!(voice.audio.play(Cue::Message, core.settings().cues.volume)),
         Ask::Sound => sound().await?,
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),

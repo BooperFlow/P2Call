@@ -170,12 +170,20 @@ for (const [n, q, args] of [
   ['kick', 'select kick_member($1,$2)', [s, a]],
   ['channel', 'select create_channel($1,$2,$3)', [s, 'x', 'text']],
   ['delch', 'select delete_channel($1)', [txt]],
+  ['rench', 'select rename_channel($1,$2)', [txt, 'x']],
   ['del', 'select delete_server($1)', [s]],
 ])
   await fails('не владелец: ' + n, () => as(b, q, args), 'owner_only');
 await fails('владелец не уходит', () => as(a, 'select leave_server($1)', [s]), 'owner_stays');
 await fails('себя не выгнать', () => as(a, 'select kick_member($1,$2)', [s, a]), 'owner_stays');
 const ch = await one(a, 'select create_channel($1,$2,$3)', [s, 'игры', 'voice']);
+await as(a, 'select rename_channel($1,$2)', [ch, '  кино  ']);
+check(
+  'канал переименован',
+  (await db.query('select name from p2call.channels where id = $1', [ch])).rows[0].name === 'кино',
+);
+await fails('пустое имя канала', () => as(a, 'select rename_channel($1,$2)', [ch, '  ']), 'channels_name_check');
+await fails('канал без входа', () => as(null, 'select rename_channel($1,$2)', [ch, 'x'], 'anon'), 'permission denied');
 await as(a, 'select delete_channel($1)', [ch]);
 await fails(
   'удалить чужой/несуществующий',

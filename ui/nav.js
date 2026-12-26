@@ -4,9 +4,10 @@ import { h, icon, tool } from "./dom.js";
 import { face } from "./faces.js";
 import { baseCard, newBase, newChannel, newPerson, newServer, personCard, serverCard, signIn } from "./dialogs.js";
 import { ask, please } from "./link.js";
+import { appearance } from "./look.js";
 import { OPEN, begin, drawOpen, openCard } from "./open.js";
 import { openMenu } from "./tiles.js";
-import { app, badge, baseOf, ch, channelCard, dm, handle, hue, openChat, place, view } from "./app.js";
+import { app, badge, baseOf, ch, channelItems, dm, handle, hue, openChat, place, view } from "./app.js";
 
 export const HOME = "home";
 
@@ -114,6 +115,7 @@ function friend(chat) {
     pinning(key),
     reading(chat.unread ? [{ base: chat.base, chat: `dm:${chat.id}` }] : []),
     !chat.asks && !chat.blocked && ["phone", "Позвонить", () => { openChat(key); please("call", { base: chat.base, user: chat.id }); }],
+    ["brush", "Фон этого чата", () => appearance(key)],
     ["people", "О человеке", () => personCard(chat)],
   ]);
   return row;
@@ -129,7 +131,7 @@ function channelRows(server, channel) {
     pinning(key),
     reading(channel.unread ? [{ base: server.base, chat: `ch:${channel.id}` }] : []),
     voice && ["chat", "Открыть чат без разговора", () => openChat(key)],
-    server.mine && ["close", "Удалить канал", () => channelCard(server, channel)],
+    ...channelItems(server, channel),
   ]);
   if (!voice || !channel.people.length) return [row];
   // Где идёт разговор, видно и в свёрнутом списке.

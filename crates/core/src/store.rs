@@ -312,10 +312,64 @@ pub struct Design {
     pub dense: bool,
     /// Сообщения облачками, а не лентой.
     pub bubbles: bool,
-    /// Рисунок позади переписки.
+    /// Узор позади переписки из версий до 0.9; новее — `paper`.
     pub wall: String,
+    /// Фон переписки и свои фоны отдельных разговоров.
+    pub paper: Option<Paper>,
+    pub papers: BTreeMap<String, Paper>,
+    /// Фон виден и под списками.
+    pub spread: bool,
+    pub font: String,
+    /// Размер букв в сообщениях, в процентах от остальных.
+    pub text: u16,
+    /// Скругление и прозрачность облачков.
+    pub radius: u8,
+    pub clear: u8,
+    /// Свои сообщения справа.
+    pub sides: bool,
+    pub faces: bool,
+    /// Имена разного цвета.
+    pub names: bool,
+    /// Аватарки квадратные.
+    pub square: bool,
     /// Темы, которые человек собрал сам.
     pub own: Vec<Palette>,
+}
+
+/// Что позади переписки.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Paper {
+    /// Пусто — цвет темы, `color` — свои цвета, `picture` — картинка.
+    pub kind: String,
+    pub colors: Vec<String>,
+    pub pattern: String,
+    /// Насколько заметен узор, в процентах.
+    pub strength: u8,
+    pub picture: Option<Uuid>,
+    pub dim: u8,
+    pub blur: u8,
+    pub tile: bool,
+    /// Какая часть картинки видна, когда она не помещается, в процентах.
+    pub x: u8,
+    pub y: u8,
+}
+
+impl Default for Paper {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            colors: Vec::new(),
+            pattern: String::new(),
+            strength: 50,
+            picture: None,
+            dim: 0,
+            blur: 0,
+            tile: false,
+            x: 50,
+            y: 50,
+        }
+    }
 }
 
 /// Своя тема: три цвета, остальные интерфейс выводит из них.
@@ -327,6 +381,8 @@ pub struct Palette {
     pub ground: String,
     pub text: String,
     pub accent: String,
+    /// Цвета, которые человек поменял сам.
+    pub more: BTreeMap<String, String>,
 }
 
 impl Default for Design {
@@ -338,6 +394,17 @@ impl Default for Design {
             dense: false,
             bubbles: false,
             wall: String::new(),
+            paper: None,
+            papers: BTreeMap::new(),
+            spread: false,
+            font: String::new(),
+            text: 100,
+            radius: 14,
+            clear: 0,
+            sides: false,
+            faces: true,
+            names: false,
+            square: false,
             own: Vec::new(),
         }
     }

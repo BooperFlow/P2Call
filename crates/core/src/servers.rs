@@ -256,6 +256,16 @@ impl Core {
         self.act(base, "create_channel", arguments).await
     }
 
+    pub async fn rename_channel(
+        self: &Arc<Self>,
+        base: &str,
+        channel: &str,
+        name: &str,
+    ) -> Result<()> {
+        let arguments = json!({ "p_channel": channel, "p_name": check_name(name)? });
+        self.act(base, "rename_channel", arguments).await
+    }
+
     pub async fn delete_channel(self: &Arc<Self>, base: &str, channel: &str) -> Result<()> {
         self.act(base, "delete_channel", json!({ "p_channel": channel })).await
     }

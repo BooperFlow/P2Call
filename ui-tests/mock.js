@@ -118,6 +118,9 @@
       return "vera";
     },
     settings: () => structuredClone(settings),
+    set_design: ({ design }) => { settings.design = design; },
+    add_wall: () => "11111111-2222-4333-8444-555555555555",
+    rename_channel: ({ channel, title }) => { state.bases.flatMap((one) => one.servers).flatMap((server) => server.channels).find((one) => one.id === channel).name = title; change({}); },
     set_nav: ({ nav }) => { settings.nav = nav; },
     try_cue: () => null,
     view: ({ base: home, chat }) => { const own = state.bases.find((one) => one.id === home); const known = own?.chats.find((one) => `dm:${one.id}` === chat) ?? own?.servers.flatMap((server) => server.channels).find((one) => `ch:${one.id}` === chat); if (known?.unread) { known.unread = 0; change({}); } },
@@ -209,6 +212,20 @@
     return data.buffer;
   }
 
+  /** Пёстрая картинка, как настоящий снимок: небо, солнце, холмы. */
+  async function scenery() {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 1200, height: 800 });
+    const pen = canvas.getContext("2d");
+    const sky = pen.createLinearGradient(0, 0, 0, 800);
+    [[0, "#1d3b6f"], [0.55, "#f08a5d"], [1, "#ffe9b0"]].forEach(([at, color]) => sky.addColorStop(at, color));
+    pen.fillStyle = sky;
+    pen.fillRect(0, 0, 1200, 800);
+    const spot = (color, x, y, size) => { pen.fillStyle = color; pen.beginPath(); pen.arc(x, y, size, 0, 7); pen.fill(); };
+    spot("#fff3c4", 820, 330, 90);
+    [["#5b3a6b", 200, 900, 420], ["#3c2a55", 760, 980, 460], ["#231a3a", 1150, 900, 300]].forEach((one) => spot(...one));
+    return (await new Promise((resolve) => canvas.toBlob(resolve))).arrayBuffer();
+  }
+
   async function picture() {
     const canvas = Object.assign(document.createElement("canvas"), { width: 160, height: 90 });
     const paint = canvas.getContext("2d");
@@ -249,6 +266,7 @@
         if (name) window.mock.calls.push([name, inner]);
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
         if (command === "photo" || command === "face") return picture();
+        if (command === "wall") return scenery();
         if (command === "frame") {
           if (!shared || !args.letter) return frame(320, 180);
           shared.given += 1;

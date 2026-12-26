@@ -733,9 +733,10 @@ impl Core {
     pub fn set_settings(&self, settings: Settings) -> Result<()> {
         self.voice.audio.apply(&settings.audio);
         self.vault()?.store.change(|saved| {
-            // Окошко настроек списка не знает: пока оно открыто, список могли разложить иначе.
+            // Список и оформление меняют отдельно: пока окошко настроек открыто, они могли смениться.
             let nav = std::mem::take(&mut saved.settings.nav);
-            saved.settings = Settings { nav, ..settings };
+            let design = std::mem::take(&mut saved.settings.design);
+            saved.settings = Settings { nav, design, ..settings };
         });
         self.voice.settings_changed();
         Ok(())

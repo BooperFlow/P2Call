@@ -639,6 +639,17 @@ begin
   return channel;
 end $$;
 
+create or replace function public.rename_channel(p_channel uuid, p_name text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  server uuid;
+begin
+  select c.server_id into server from p2call.channels c where c.id = p_channel;
+  perform p2call.own_server(server);
+  update p2call.channels set name = btrim(p_name) where id = p_channel;
+  perform p2call.tell_server(server);
+end $$;
+
 create or replace function public.delete_channel(p_channel uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -667,7 +678,8 @@ begin
     'me', 'set_name', 'register_device', 'remove_device', 'my_devices', 'find_user', 'people',
     'set_blocked', 'my_contacts', 'set_contact', 'delete_account', 'send_messages', 'fetch_mail', 'ack_mail', 'signal',
     'ice_servers', 'my_servers', 'create_server', 'join_server', 'leave_server', 'delete_server',
-    'rename_server', 'renew_invite', 'kick_member', 'create_channel', 'delete_channel'
+    'rename_server', 'renew_invite', 'kick_member', 'create_channel', 'rename_channel',
+    'delete_channel'
   ] loop
     select p.oid::regprocedure into strict signature from pg_proc p
     where p.pronamespace = 'public'::regnamespace and p.proname = name;

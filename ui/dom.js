@@ -27,7 +27,9 @@ function set(element, options) {
   }
 }
 
-const PATHS = {
+export const PATHS = {
+  brush: "M20 4c-5 1-9 5-11 9l2 2c4-2 8-6 9-11zM8 14c-2 0-3 1.500-3 3 0 1.500-1 2-2 2.500 3 1.500 7 .500 7-3.500z",
+  edit: "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
   back: "M15 5l-7 7 7 7",
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6L6 18",

@@ -449,6 +449,14 @@ async fn server_with_text_and_voice_channels() {
         channels.find(|channel| channel.kind == kind).unwrap().id.clone()
     };
     let (text, voice) = (find(ChannelKind::Text), find(ChannelKind::Voice));
+    // Новое название видят все, а сменить его может только владелец.
+    assert!(b.core.rename_channel(&b.base, &text, "чужое").await.is_err());
+    a.core.rename_channel(&a.base, &text, "болталка").await.unwrap();
+    let named = |state: &View| {
+        let mut channels = state.servers.iter().flat_map(|server| &server.channels);
+        channels.any(|view| view.channel.id == text && view.channel.name == "болталка")
+    };
+    b.until("новое название", named).await;
     let chat = format!("ch:{text}");
     a.core.send(&a.base, &chat, "всем привет").await.unwrap();
     b.message(&chat, is("всем привет")).await;

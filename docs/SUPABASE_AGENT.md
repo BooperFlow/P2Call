@@ -72,7 +72,8 @@
 Выполни в SQL Editor:
 
 ```sql
-select 'функции на месте' as check, public.p2call_version() = 1 as ok
+select 'функции на месте' as check,
+  public.p2call_version() = 1 and to_regprocedure('public.rename_channel(uuid, text)') is not null as ok
 union all
 select 'все таблицы закрыты RLS', count(*) = 10 and bool_and(c.relrowsecurity)
 from pg_class c where c.relnamespace = 'p2call'::regnamespace and c.relkind = 'r'

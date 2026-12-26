@@ -1,9 +1,10 @@
 // Интерфейс P2Call. Приложение присылает состояние целиком, а страница его рисует.
 
 import { copy, h, icon, linked, tool } from "./dom.js";
-import { dress, isLight } from "./design.js";
-import { face } from "./faces.js";
-import { confirmed, personCard, safety, settings, startStream } from "./dialogs.js";
+import { dress, isLight, paint, paperOf } from "./design.js";
+import { face, tintOf } from "./faces.js";
+import { confirmed, personCard, renameChannel, safety, settings, startStream } from "./dialogs.js";
+import { appearance } from "./look.js";
 import { ask, notice, please } from "./link.js";
 import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, term, timerCard } from "./files.js";
 import { OPEN, askAboutMeets, beginning, continueInvite, invited } from "./open.js";
@@ -327,7 +328,7 @@ export function place(name) {
 function renderList() {
   renderNav();
   const { me } = place(app.chat)?.base ?? app.state.bases.find((base) => base.signed);
-  frame.me.replaceChildren(...[face(me), h("div.grow", h("div.cut", me.name), h("div.soft.small.cut", handle(me))),
+  frame.me.replaceChildren(...[h("button.mine-card.grow", { type: "button", title: "Ваш профиль", "aria-label": "Ваш профиль", onclick: () => personCard(me) }, face(me), h("span.grow", h("div.cut", me.name), h("div.soft.small.cut", handle(me)))),
     badge(me.base), app.update.state === "ready" && h("button.button.main", { type: "button", onclick: () => please("install_update") }, "Обновить"),
     tool("gear", "Настройки", () => settings())].filter(Boolean));
 }
@@ -367,7 +368,7 @@ function renderHead() {
     ] : [
       clearing,
       channel.kind === "voice" && !calling && h("button.button.main", { type: "button", onclick: () => please("join", { base: base.id, server: server.id, channel: channel.id }) }, "Войти"),
-      server.mine && tool("more", "Канал", () => channelCard(server, channel)),
+      tool("more", "Канал", (event) => openMenu(event, `#${channel.name}`, channelItems(server, channel))),
     ]).filter(Boolean),
   );
   const warning = person ? caution(base, person) : exposure(base, server);
@@ -406,7 +407,14 @@ function exposure(base, server) {
     act("Спрятать", false), act("Показывать", true, "main")];
 }
 
-export async function channelCard(server, channel) {
+/** Что можно сделать с каналом: в меню и списка, и шапки. */
+export const channelItems = (server, channel) => [
+  ["brush", "Фон этого чата", () => appearance(ch(server.base, channel.id))],
+  server.mine && ["edit", "Переименовать", () => renameChannel(server, channel)],
+  server.mine && ["close", "Удалить канал", () => channelCard(server, channel)],
+];
+
+async function channelCard(server, channel) {
   const text = "Вместе с каналом исчезнут сообщения, которые ещё не дошли. Те, что уже получены, останутся на устройствах участников.";
   if (await confirmed(`Удалить канал «${channel.name}»?`, text, "Удалить канал")) please("delete_channel", { base: server.base, channel: channel.id });
 }
@@ -453,9 +461,18 @@ const spot = () => {
 
 const callName = (call) => (call.user ? dm(call.user) : ch(call.base, call.channel));
 
+/** Фон открытого разговора: под перепиской или под всем приложением. */
+function repaint() {
+  if (!frame) return;
+  const spread = document.documentElement.classList.contains("spread");
+  paint(spread ? frame.root : frame.talk, paperOf(app.chat));
+  paint(spread ? frame.talk : frame.root, null);
+}
+
 async function showChat() {
   const { chat } = app;
   view();
+  repaint();
   frame.messages.replaceChildren();
   forgetFiles();
   frame.input.value = drafts.get(chat) ?? "";
@@ -547,6 +564,13 @@ function who(id) {
   return known ?? { id, name: "Бывший участник", username: "" };
 }
 
+/** Аватарка у сообщения открывает карточку человека. */
+function avatar(person) {
+  const circle = face(person);
+  if (person.base) circle.onclick = () => personCard(person);
+  return circle;
+}
+
 function drawMessages(messages, previous = null, waiting = []) {
   const drawn = [];
   for (const message of messages) {
@@ -564,9 +588,9 @@ function drawMessages(messages, previous = null, waiting = []) {
       const person = who(from);
       const odd = body.kind === "unreadable";
       drawn.push(h("article.message", { class: `${first ? "first" : ""} ${from === place(app.chat)?.base.me.id ? "mine" : ""}`, title: first ? "" : clock(at) },
-        first && [face(person), h("header", h("strong.cut", person.name), h("time", clock(at)))],
-        h("div.text", { class: odd ? "odd" : "" }, body.kind === "file" ? drawFile(person.base ?? place(app.chat).base.id, message.id, body.file) : odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })),
-          waiting.includes(message.id) && h("span.waiting", { title: "Уйдёт, когда собеседник будет в сети", "aria-label": "Ещё не доставлено", role: "img", data: { waiting: message.id } }, icon("clock")))));
+        first && avatar(person),
+        h("div.cloud", first && h("header", h("strong.cut", { class: `t${tintOf(person)}` }, person.name), h("time", clock(at))), h("div.text", { class: odd ? "odd" : "" }, body.kind === "file" ? drawFile(person.base ?? place(app.chat).base.id, message.id, body.file) : odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })),
+          waiting.includes(message.id) && h("span.waiting", { title: "Уйдёт, когда собеседник будет в сети", "aria-label": "Ещё не доставлено", role: "img", data: { waiting: message.id } }, icon("clock")), h("time.stamp", { "aria-hidden": "true" }, clock(at))))));
     }
     previous = message;
   }
@@ -937,6 +961,7 @@ function tone(kind) {
 }
 
 document.addEventListener("nav", markSpeaking);
+document.addEventListener("dressed", repaint);
 
 // ------------------------------------------------------------------ события
 

@@ -1,6 +1,6 @@
 // Аватарки: показать, выбрать и сжать. Картинки ходят между устройствами напрямую, минуя сервер.
 
-import { h } from "./dom.js";
+import { h, tool } from "./dom.js";
 import { ask, notice, please } from "./link.js";
 
 const SIDE = 256;
@@ -30,11 +30,13 @@ function load(person) {
   return fresh;
 }
 
+/** Каким цветом рисовать человека, пока он не выбрал свой. */
+export const tintOf = (person) => person.look?.tint ?? [...person.id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7) % 6;
+
 /** Кружок человека: аватарка, а без неё — первая буква имени. */
 export function face(person, extra = "") {
-  const own = [...person.id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7) % 6;
   const letter = [...(person.name || "?")][0].toUpperCase();
-  const circle = h("span.face", { class: `t${person.look?.tint ?? own} ${extra}`, "aria-hidden": "true" }, h("span.letter", letter));
+  const circle = h("span.face", { class: `t${tintOf(person)} ${extra}`, "aria-hidden": "true" }, h("span.letter", letter));
   if (person.look?.face && person.base) {
     const show = (url) => circle.replaceChildren(h("img", { src: url, alt: "", draggable: false }));
     const picture = load(person);
@@ -42,6 +44,25 @@ export function face(person, extra = "") {
     else picture.ready.then(show, () => {});
   }
   return circle;
+}
+
+/** Кружок, который по нажатию открывает аватарку крупно. Без картинки это просто кружок. */
+export function showFace(person, extra = "") {
+  const circle = face(person, extra);
+  if (!person.look?.face || !person.base) return circle;
+  return h("button.show-face", { type: "button", title: "Посмотреть аватарку", "aria-label": `Аватарка: ${person.name}`, onclick: async () => {
+    let src;
+    try {
+      src = await load(person).ready;
+    } catch {
+      return void notice("Аватарка ещё не загрузилась", true);
+    }
+    const dialog = h("dialog.viewer.portrait-view", { "aria-label": `Аватарка: ${person.name}`, onclick: () => dialog.close() },
+      h("img", { src, alt: `Аватарка: ${person.name}`, draggable: false }), h("div.name", person.name), h("div.corner", tool("close", "Закрыть", () => dialog.close())));
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+  } }, circle);
 }
 
 /** Сжимает холст, пока он не станет достаточно лёгким. */
@@ -53,7 +74,7 @@ async function squeeze(canvas) {
   throw new Error("Эту картинку не вышло сжать, выберите другую");
 }
 
-const inBase64 = (blob) => new Promise((resolve, reject) => {
+export const inBase64 = (blob) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   Object.assign(reader, { onload: () => resolve(reader.result.slice(reader.result.indexOf(",") + 1)), onerror: () => reject(reader.error) });
   reader.readAsDataURL(blob);
@@ -135,7 +156,7 @@ export function lookPart(base, me, parts) {
   const draw = () => {
     const now = me();
     if (!now) return;
-    portrait.replaceChildren(face(now), h("div.grow.stack", h("div.actions",
+    portrait.replaceChildren(showFace(now), h("div.grow.stack", h("div.actions",
       button(now.look?.face ? "Сменить картинку" : "Выбрать картинку", () => picker.click(), now.look?.face ? "" : "main"),
       now.look?.face && button("Убрать", () => please("set_face", { base, data: null })))));
     swatches.replaceChildren(...TINTS.map((color, tint) => {

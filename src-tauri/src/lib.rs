@@ -111,7 +111,8 @@ pub fn run() {
             commands::ask,
             commands::frame,
             commands::photo,
-            commands::face
+            commands::face,
+            commands::wall
         ])
         .build(tauri::generate_context!())
         .expect("не удалось запустить P2Call");
