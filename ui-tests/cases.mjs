@@ -22,6 +22,12 @@ const serverMenu = async (page, choice, server = "Друзья") => {
   await page.click(".menu .item", choice);
 };
 
+const LANGUAGES = { en: "Settings", uk: "Налаштування", be: "Налады", pl: "Ustawienia", de: "Einstellungen", fr: "Paramètres", it: "Impostazioni" };
+// Надпись не вылезает из своей кнопки или строки, а всё вместе — за край окна.
+const spill = `[...document.querySelectorAll("button, label, h1, h2, h3, p, summary, .item, .field")]
+  .filter((e) => !e.closest(".rail") && !e.querySelector("[type=range]") && e.checkVisibility() && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && getComputedStyle(e).overflowX === "visible")
+  .map((e) => (e.innerText || e.ariaLabel || "").trim().slice(0, 60)).filter(Boolean)`;
+
 export default {
   "вход: код подключения, ошибка и логин": async (page, assert) => {
     await page.open("?stage=connect");
@@ -771,7 +777,7 @@ export default {
     assert.deepEqual(await page.called("forget_base"), [{ base: "second.supabase.co" }]);
     // Базы есть, но входа нет ни в одну: на экране входа можно выбрать.
     await page.open("?stage=login&bases=out");
-    await page.until("document.querySelectorAll('select option').length === 2");
+    await page.until("document.querySelector('select').options.length === 2");
     await page.shot("login-two");
     await page.run("(() => { const s = document.querySelector('select'); s.value = mock.base; s.dispatchEvent(new Event('change')); })()");
     await page.type("input[name=username]", "sasha");
@@ -1657,5 +1663,41 @@ export default {
       await page.until("document.querySelector('.ring .badge')?.innerText === 'Работа'");
       await page.shot(size ? "badges-ring-phone" : "badges-ring");
     }
+  },
+
+  ...Object.fromEntries(Object.entries(LANGUAGES).map(([lang, settings]) => [`языки: ${lang} помещается на всех экранах`, async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      const check = async (where) => {
+        assert.deepEqual(await page.run(spill), [], `${lang}, ${where}`);
+        assert.ok(await page.run(inside), `${lang}, ${where}: шире окна`);
+      };
+      await page.open(`?stage=connect&lang=${lang}`, size);
+      assert.equal(await page.run("document.documentElement.lang"), lang);
+      await check("первый экран");
+      if (!size) await page.shot(`lang-${lang}-first`);
+      await page.open(`?lang=${lang}`, size);
+      await check("главный экран");
+      await page.shot(`lang-${lang}${size ? "-phone" : ""}`);
+      await page.click(`button[aria-label='${settings}']`);
+      await page.until("document.querySelector('dialog[open] select')");
+      await page.run("document.querySelectorAll('dialog details').forEach((one) => (one.open = true))");
+      await check("настройки");
+      await page.shot(`lang-${lang}-settings${size ? "-phone" : ""}`);
+    }
+  }])),
+
+  "языки: выбираются в настройках": async (page, assert) => {
+    await page.open("?lang=it");
+    await page.click(`button[aria-label='${LANGUAGES.it}']`);
+    await page.until("document.querySelector('dialog[open] select')");
+    await page.run("(() => { const e = [...document.querySelectorAll('dialog select')].find((one) => one.value === 'it'); e.value = 'pl'; e.dispatchEvent(new Event('change')); })()");
+    assert.deepEqual((await page.called("set_language")).at(-1), { language: "pl", quiet: false });
+  },
+
+  "языки: незнакомый язык системы не мешает, а выбранный сам сохраняется тихо": async (page, assert) => {
+    await page.open("?lang=");
+    const lang = await page.run("document.documentElement.lang");
+    assert.ok(["ru", "en", "uk", "be", "pl", "de", "fr", "it"].includes(lang), lang);
+    assert.deepEqual(await page.called("set_language"), [{ language: lang, quiet: true }]);
   },
 };
