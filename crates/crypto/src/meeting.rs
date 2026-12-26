@@ -56,7 +56,7 @@ impl Secret {
     }
 }
 
-fn mac(key: &[u8], purpose: &str, fields: &[&str]) -> Hmac<Sha256> {
+pub(crate) fn mac(key: &[u8], purpose: &str, fields: &[&str]) -> Hmac<Sha256> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("годится ключ любой длины");
     for field in [&[purpose], fields].concat() {
         // Длина перед каждым полем: иначе «ab»+«c» совпало бы с «a»+«bc».

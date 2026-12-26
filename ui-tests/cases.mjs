@@ -898,6 +898,35 @@ export default {
     assert.deepEqual(await page.called("create_channel"), [{ base, server: "s1", title: "Кино", kind: "voice" }]);
   },
 
+  "сервер без ключа: закрыть, а потерянный выпустить заново": async (page, assert) => {
+    await page.open("?guard=open");
+    await page.click(".rail .spot[aria-label^='Друзья']");
+    await page.until("document.querySelector('.side .stranger')");
+    await page.shot("server-unsealed");
+    await page.click(".side .stranger button", "Закрыть");
+    await page.click("dialog button", "Закрыть ключом");
+    await page.click("dialog:last-of-type button.main", "Закрыть");
+    await page.until("window.mock.calls.some(([n]) => n === 'rekey_server')");
+    await page.until("!document.querySelector('.side .stranger')");
+    assert.match(await page.text("dialog"), /Названия закрыты ключом/);
+    await page.shot("server-sealed");
+    await page.open("?guard=lost");
+    await page.click(".rail .spot[aria-label^='Закрытый сервер']");
+    await page.until("document.querySelector('.side .stranger')");
+    await page.click("[aria-label='Пригласить людей']");
+    await page.until("/нет ключа сервера/.test(document.querySelector('dialog')?.textContent)");
+    await page.click("dialog [aria-label='Закрыть']");
+    await page.click(".side .stranger button", "Что делать");
+    await page.shot("server-lost");
+    assert.match(await page.text("dialog"), /новое приглашение/);
+    await page.open("?guard=lost&mine");
+    await page.click(".rail .spot[aria-label^='Закрытый сервер']");
+    await page.click(".side .stranger button", "Что делать");
+    await page.click("dialog button", "Выпустить новый ключ");
+    await page.click("dialog:last-of-type button.main", "Выпустить");
+    await page.until("window.mock.calls.some(([n]) => n === 'rekey_server')");
+  },
+
   "новый человек: ошибка и успех": async (page) => {
     await page.open();
     await page.click("button[aria-label='Написать человеку']");

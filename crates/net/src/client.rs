@@ -288,7 +288,7 @@ pub fn explain(error: &anyhow::Error) -> String {
             _ if known("owner_stays") => "Владелец не может выйти: сервер можно только удалить",
             _ if known("too_many") => "Достигнут предел: удалите что-нибудь лишнее",
             // База живёт у владельца сервера, и обновляет её только он.
-            _ if known("PGRST202") && (known("rename_channel") || known("set_server_face")) => {
+            _ if known("PGRST202") && !known("p2call_version") && !known("register_device") => {
                 "База этого сервера старее приложения. Её владельцу нужно один раз выполнить обновление из раздела «Настройка Supabase» на GitHub"
             }
             _ if known("PGRST202") => "Сервер не настроен: в базе нет функций P2Call",

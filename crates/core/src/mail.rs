@@ -676,8 +676,20 @@ impl Core {
                 continue;
             }
             for (device, key) in keys.into_iter().filter(|(device, _)| *device != own) {
-                let wanted =
-                    |parcel: &&Parcel| parcel.to.contains(user) && !parcel.done.contains(&device);
+                // На сервере письма получают только устройства, доказавшие, что они участники.
+                let key_text = key.to_text();
+                let places: BTreeSet<String> = self.account(online, |account| {
+                    let servers = account.servers.iter();
+                    let ours = servers.filter(|server| {
+                        *user == online.user || account.admits(server, user, &key_text)
+                    });
+                    ours.flat_map(|s| &s.channels).map(|channel| channel.id.clone()).collect()
+                });
+                let wanted = |parcel: &&Parcel| {
+                    parcel.to.contains(user)
+                        && !parcel.done.contains(&device)
+                        && parcel.channel.as_ref().is_none_or(|id| places.contains(id))
+                };
                 let parcels: Vec<&Parcel> = waiting.iter().filter(wanted).collect();
                 if !parcels.is_empty() {
                     let pause = self.hand_over(
@@ -738,8 +750,12 @@ impl Core {
                         server.is_some_and(|s| s.members.iter().any(|m| m.id == *user))
                     });
                     // Новое устройство, возможно, ещё признают: письмо его подождёт.
+                    let place = server.flatten().filter(|_| online.user != *user);
                     let devices: Option<Vec<&String>> = account.people.get(user).map(|person| {
-                        person.devices.keys().chain(person.strangers.keys()).collect()
+                        let all = person.devices.iter().chain(&person.strangers);
+                        let ours = all
+                            .filter(|(_, key)| place.is_none_or(|s| account.admits(s, user, key)));
+                        ours.map(|(device, _)| device).collect()
                     });
                     let waits = devices.is_none_or(|devices| {
                         let mut left = devices.iter().filter(|id| !parcel.done.contains(**id));

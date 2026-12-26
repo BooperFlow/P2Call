@@ -1566,7 +1566,12 @@ impl Room {
                 .filter_map(|member| Some((member.id.clone(), account.people.get(&member.id)?)))
                 .filter(|(_, person)| !person.blocked)
                 .flat_map(|(user, person)| {
-                    person.devices.iter().filter_map(move |(device, key)| {
+                    let devices = person.devices.iter();
+                    let ours = devices.filter({
+                        let user = user.clone();
+                        move |(_, key)| known.is_some_and(|s| account.admits(s, &user, key))
+                    });
+                    ours.filter_map(move |(device, key)| {
                         Some((device.clone(), (user.clone(), PublicKey::parse(key).ok()?)))
                     })
                 })

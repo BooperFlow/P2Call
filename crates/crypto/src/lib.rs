@@ -9,6 +9,7 @@
 //! - знакомство без сервера — `Noise_XX`, подробнее в `meeting`.
 
 mod backup;
+mod hall;
 mod meeting;
 mod tunnel;
 mod vault;
@@ -21,6 +22,7 @@ use snow::{Builder, HandshakeState};
 use zeroize::Zeroizing;
 
 pub use backup::{login_key, open_backup, seal_backup};
+pub use hall::{Hall, is_sealed_name};
 pub use meeting::{Channel, MAX_SIGNAL, Meeting, Secret};
 pub use tunnel::Tunnel;
 pub use vault::Sealer;

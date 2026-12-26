@@ -53,6 +53,12 @@ pub struct Server {
     /// Номер канала присутствия: сменяется, когда кого-то исключают. Старая база его не знает.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<String>,
+    /// Номер ключа, которым закрыт сервер; ноль — ключа нет.
+    #[serde(default)]
+    pub epoch: u32,
+    /// Пропуска устройств участников.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passes: BTreeMap<String, String>,
     pub channels: Vec<Channel>,
     pub members: Vec<Profile>,
 }
@@ -341,6 +347,18 @@ pub struct ChatView {
     pub timer: u32,
 }
 
+/// Закрыт ли сервер от владельца базы.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HallView {
+    /// Ключа у сервера ещё нет: названия и состав решает база.
+    #[default]
+    Open,
+    Sealed,
+    /// Ключ есть, но не на этом устройстве.
+    Lost,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerView {
     pub id: String,
@@ -356,6 +374,9 @@ pub struct ServerView {
     pub here: Vec<String>,
     /// Видят ли участники, с которыми мы не знакомы, наш сетевой адрес; пусто — ещё не решено.
     pub shown: Option<bool>,
+    pub guard: HallView,
+    /// Участники, чьи устройства ещё не показали пропуска: им ничего не уходит.
+    pub outside: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

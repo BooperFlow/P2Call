@@ -259,10 +259,14 @@ function drawServer(server) {
     const own = server.channels.filter((channel) => (channel.kind === "voice") === (kind === "voice"));
     return own.length > 0 && folding(`${name}/${kind}`, title, own.flatMap((channel) => channelRows(server, channel)), { tools: plus() });
   };
+  const guard = server.guard === "lost" || (server.mine && server.guard === "open" && !later.has(name));
   return [
+    guard && h("section.stranger", h("p", server.guard === "lost" ? tr("На этом устройстве нет ключа сервера, поэтому названия и новые сообщения сюда не приходят.") : tr("Владелец базы видит названия этого сервера и может вписать в него человека.")),
+      h("div.actions", server.guard === "open" && h("button.button", { type: "button", data: { key: `${name}/later` }, onclick: () => { later.add(name); renderNav(); } }, tr("Позже")),
+        h("button.button.main", { type: "button", data: { key: `${name}/guard` }, onclick: () => serverCard(server) }, server.guard === "lost" ? tr("Что делать") : tr("Закрыть")))),
     channels("text", tr("Текстовые каналы")),
     channels("voice", tr("Голосовые каналы")),
-    !server.channels.length && h("p.hint", server.mine ? tr("Каналов пока нет. Создайте первый.") : tr("Каналов пока нет.")),
+    !server.channels.length && server.guard !== "lost" && h("p.hint", server.mine ? tr("Каналов пока нет. Создайте первый.") : tr("Каналов пока нет.")),
     server.mine && !server.channels.length && h("button.item", { type: "button", data: { key: `${name}/new` }, onclick: () => newChannel(server) }, icon("plus"), tr("Новый канал")),
     ...(beside(server) ? [] : members(server)),
   ].filter(Boolean);

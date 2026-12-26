@@ -10,6 +10,7 @@ mod core;
 mod crest;
 mod face;
 mod files;
+mod halls;
 mod history;
 mod keys;
 mod mail;

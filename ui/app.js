@@ -46,6 +46,8 @@ function adopt(state) {
   const mark = (base, things) => things.forEach((thing) => (thing.base = base));
   for (const base of state.bases) {
     base.name = base.open ? tr("Без аккаунта") : (base.title ?? base.id);
+    // Название закрыто, а ключа ещё нет.
+    for (const server of base.servers) server.name ||= tr("Закрытый сервер");
     mark(base.id, [base.me, ...base.chats, ...base.servers, ...base.servers.flatMap((server) => server.members)]);
   }
   const { call } = state;

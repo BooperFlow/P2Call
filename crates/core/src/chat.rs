@@ -96,9 +96,15 @@ impl Core {
                         // При первом входе здесь о прежних устройствах спросит сама страница.
                         let first = !person.listed;
                         let own = online.identity.public.to_text();
-                        entered |= person.meet_own(devices, &own) && !first;
-                    } else if person.meet(devices) && person.contact {
-                        changed.push(id);
+                        entered |= person.meet_own(devices.clone(), &own) && !first;
+                        account.check_passes(&id, &devices);
+                    } else {
+                        account.check_passes(&id, &devices);
+                        let devices = account.proven(&id, devices);
+                        let person = account.people.entry(id.clone()).or_default();
+                        if person.meet(devices) && person.contact {
+                            changed.push(id);
+                        }
                     }
                 }
             })?;
@@ -181,7 +187,13 @@ impl Core {
         if user == online.user {
             bail!("Это вы");
         }
+        let known = |online: &Online| self.person(online, user).unwrap_or_default();
         self.learn(&online, &[user.to_owned()], false).await?;
+        if !known(&online).contact && known(&online).keys().is_empty() {
+            // Сосед без пропуска на общий сервер: о знакомых решают не по нему.
+            self.change_account(&online, |account| account.set_contact(user, true))?;
+            self.learn(&online, &[user.to_owned()], true).await?;
+        }
         self.change_account(&online, |account| {
             account.set_contact(user, true);
             let chat = account.chats.entry(dm(user)).or_default();
@@ -779,17 +791,30 @@ impl Core {
     }
 
     /// Знает ли устройство канал и состоит ли в нём отправитель.
-    async fn is_heard_in(self: &Arc<Self>, online: &Arc<Online>, id: &str, from: &str) -> bool {
+    async fn is_heard_in(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        id: &str,
+        (from, device): (&str, &str),
+    ) -> bool {
         let known = || {
             self.account(online, |account| {
                 let mut servers = account.servers.iter();
                 let server = servers.find(|server| server.channels.iter().any(|c| c.id == id));
-                server.is_some_and(|s| s.members.iter().any(|m| m.id == from))
+                let key = account.people.get(from).and_then(|person| person.devices.get(device));
+                server.is_some_and(|server| {
+                    server.members.iter().any(|member| member.id == from)
+                        && (from == online.user
+                            || key.is_some_and(|key| account.admits(server, from, key)))
+                })
             })
         };
         // Канал или участник могли появиться только что.
         if !known() {
             self.refresh_servers(online).await;
+            if let Err(error) = self.learn(online, &[from.to_owned()], false).await {
+                tracing::info!("ключи: {}", p2c_net::explain(&error));
+            }
         }
         known()
     }
@@ -823,7 +848,11 @@ impl Core {
             bail!("своё устройство прислало чужое письмо");
         };
         let chat = match (&letter.channel, with) {
-            (Some(id), None) if self.is_heard_in(online, id, &letter.from).await => channel(id),
+            (Some(id), None)
+                if self.is_heard_in(online, id, (&letter.from, &letter.device)).await =>
+            {
+                channel(id)
+            }
             (None, Some(user)) if user != online.user && Uuid::parse_str(&user).is_ok() => {
                 if !self.person(online, &user).is_some_and(|person| person.contact) {
                     // Знакомство завели на том устройстве: здесь о нём расскажет сервер.
@@ -856,7 +885,7 @@ impl Core {
         let chat = match &letter.channel {
             None => dm(&letter.from),
             Some(id) => {
-                if !self.is_heard_in(online, id, &letter.from).await {
+                if !self.is_heard_in(online, id, (&letter.from, &letter.device)).await {
                     tracing::info!("письмо в чужой канал отброшено");
                     return Ok(());
                 }

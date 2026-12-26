@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::chat::FRESH;
@@ -57,6 +57,9 @@ impl Core {
                 return;
             }
         };
+        if let Err(error) = self.fetch_grants(online, &servers).await {
+            tracing::info!("ключи серверов: {}", p2c_net::explain(&error));
+        }
         let old: BTreeSet<String> = {
             let here = online.here.lock();
             here.keys().cloned().collect()
@@ -82,7 +85,20 @@ impl Core {
                     person.name.clone_from(&member.name);
                 }
             }
-            account.servers = servers;
+            account.servers =
+                servers.into_iter().map(|server| account.open_server(server)).collect();
+            account.settle_halls();
+            // У кого появилось новое устройство с пропуском, о тех пора спросить заново.
+            let people = account.people.values();
+            let devices: BTreeSet<&String> = people
+                .flat_map(|person| person.devices.keys().chain(person.strangers.keys()))
+                .collect();
+            let news = |server: &&Server| server.passes.keys().any(|id| !devices.contains(id));
+            let mut met = online.met.lock();
+            for member in account.servers.iter().filter(news).flat_map(|server| &server.members) {
+                met.remove(&member.id);
+            }
+            drop(met);
             let known: BTreeSet<&String> =
                 account.servers.iter().map(|server| &server.id).collect();
             account.shown_to.retain(|id, _| known.contains(id));
@@ -107,8 +123,13 @@ impl Core {
         for (server, here) in places {
             self.get_acquainted(online, &server, &here).await;
         }
+        if let Err(error) = self.show_passes(online).await {
+            tracing::info!("пропуска: {}", p2c_net::explain(&error));
+        }
         self.sweep_crests(online);
         self.seek_crests(online);
+        // Кто показал пропуск только что, тому, возможно, есть что отдать.
+        online.mailbox.notify_one();
         self.voice.places_changed();
         self.touch();
     }
@@ -146,7 +167,13 @@ impl Core {
                         person.devices.contains_key(device) || person.strangers.contains_key(device)
                     })
                 };
-                here.keys().any(|device| !known(device))
+                // Без пропуска ключ ничего не изменит, и спрашивать о нём незачем.
+                let place = account.servers.iter().find(|known| known.id == server);
+                let sealed = place.is_some_and(|known| known.epoch > 0);
+                let shown = |device: &String| {
+                    !sealed || place.is_some_and(|known| known.passes.contains_key(device))
+                };
+                here.keys().any(|device| shown(device) && !known(device))
             })
         };
         if !strangers() {
@@ -190,7 +217,8 @@ impl Core {
         // Устройство говорит о себе само, а чьё оно, решают известные ключи.
         let owner = |device: &str| {
             let known = server.members.iter().find(|member| {
-                account.people.get(&member.id).is_some_and(|p| p.devices.contains_key(device))
+                let key = account.people.get(&member.id).and_then(|p| p.devices.get(device));
+                key.is_some_and(|key| account.admits(server, &member.id, key))
             });
             let me = Some(device) == own.as_deref();
             if me { Some(online.user.clone()) } else { known.map(|member| member.id.clone()) }
@@ -220,19 +248,21 @@ impl Core {
             name: server.name.clone(),
             mine: server.owner == online.user,
             owner: server.owner.clone(),
-            invite: server.invite.clone(),
+            invite: account.invite(server),
             face: account.crests.get(&server.id).map(|one| one.mark.clone()),
             channels: channels.collect(),
             members: members.collect(),
             here: present,
             shown: account.shown_to.get(&server.id).copied(),
+            guard: account.guard_of(server),
+            outside: account.outside(server, &online.user),
         }
     }
 
     // ---------------------------------------------------------------- действия
 
     /// Зовёт функцию базы и сразу показывает, что изменилось.
-    async fn act<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn act<T: serde::de::DeserializeOwned>(
         self: &Arc<Self>,
         base: &str,
         function: &str,
@@ -245,11 +275,12 @@ impl Core {
     }
 
     pub async fn create_server(self: &Arc<Self>, base: &str, name: &str) -> Result<String> {
-        self.act(base, "create_server", json!({ "p_name": check_name(name)? })).await
+        let channels = [("общий", ChannelKind::Text), ("Голосовой", ChannelKind::Voice)];
+        self.found_server(base, check_name(name)?, channels).await
     }
 
     pub async fn join_server(self: &Arc<Self>, base: &str, invite: &str) -> Result<String> {
-        self.act(base, "join_server", json!({ "p_invite": invite.trim() })).await
+        self.enter_server(base, invite).await
     }
 
     pub async fn leave_server(self: &Arc<Self>, base: &str, server: &str) -> Result<()> {
@@ -266,16 +297,27 @@ impl Core {
         server: &str,
         name: &str,
     ) -> Result<()> {
-        self.act(base, "rename_server", json!({ "p_server": server, "p_name": check_name(name)? }))
-            .await
+        let name = self.closed_name(&*self.online(base)?, server, None, check_name(name)?)?;
+        self.act(base, "rename_server", json!({ "p_server": server, "p_name": name })).await
     }
 
     pub async fn renew_invite(self: &Arc<Self>, base: &str, server: &str) -> Result<String> {
-        self.act(base, "renew_invite", json!({ "p_server": server })).await
+        let online = self.online(base)?;
+        // Прежний код мог попасть не в те руки, а в нём был и ключ.
+        self.mark_stale(&online, server, true)?;
+        let () = self.act(base, "renew_invite", json!({ "p_server": server })).await?;
+        self.renew_stale(&online).await;
+        let view = |a: &Account| Some(a.invite(a.servers.iter().find(|one| one.id == server)?));
+        self.account(&online, view).context("Этого сервера больше нет")
     }
 
     pub async fn kick(self: &Arc<Self>, base: &str, server: &str, user: &str) -> Result<()> {
-        self.act(base, "kick_member", json!({ "p_server": server, "p_user": user })).await
+        let online = self.online(base)?;
+        self.mark_stale(&online, server, true)?;
+        let () =
+            self.act(base, "kick_member", json!({ "p_server": server, "p_user": user })).await?;
+        self.renew_stale(&online).await;
+        Ok(())
     }
 
     pub async fn create_channel(
@@ -285,7 +327,11 @@ impl Core {
         name: &str,
         kind: ChannelKind,
     ) -> Result<String> {
-        let arguments = json!({ "p_server": server, "p_name": check_name(name)?, "p_kind": kind });
+        let channel = uuid::Uuid::new_v4().to_string();
+        let online = self.online(base)?;
+        let name = self.closed_name(&online, server, Some((&channel, kind)), check_name(name)?)?;
+        let arguments =
+            json!({ "p_server": server, "p_name": name, "p_kind": kind, "p_channel": channel });
         self.act(base, "create_channel", arguments).await
     }
 
@@ -295,8 +341,18 @@ impl Core {
         channel: &str,
         name: &str,
     ) -> Result<()> {
-        let arguments = json!({ "p_channel": channel, "p_name": check_name(name)? });
-        self.act(base, "rename_channel", arguments).await
+        let online = self.online(base)?;
+        let place = self.account(&online, |account| {
+            let mut channels = account
+                .servers
+                .iter()
+                .flat_map(|server| server.channels.iter().map(move |one| (server, one)));
+            let (server, one) = channels.find(|(_, one)| one.id == channel)?;
+            Some((server.id.clone(), one.kind))
+        });
+        let (server, kind) = place.context("Этого канала больше нет")?;
+        let name = self.closed_name(&online, &server, Some((channel, kind)), check_name(name)?)?;
+        self.act(base, "rename_channel", json!({ "p_channel": channel, "p_name": name })).await
     }
 
     pub async fn delete_channel(self: &Arc<Self>, base: &str, channel: &str) -> Result<()> {

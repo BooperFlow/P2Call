@@ -150,12 +150,37 @@ export function renameChannel(server, channel) {
 /** Код и как его передать. */
 function invitation(server) {
   const code = h("div.code", server.invite);
+  if (server.guard === "lost") return { part: h("p.soft", tr("Приглашать пока нечем: на этом устройстве нет ключа сервера.")), code };
   const part = h("div.stack", h("p.soft", tr("Передайте код. На сервер входят через «+» в полосе слева. Подойдёт он тем, у кого подключена эта же база.")), code,
+    server.guard === "sealed" && h("p.soft.small", tr("В коде лежит и ключ сервера, которого база не знает. Отправляйте его там, где не прочтут чужие.")),
     h("div.actions", server.mine && button(tr("Сменить код"), async () => {
       const got = await please("renew_invite", { base: server.base, server: server.id });
       if (got) code.textContent = got.value;
     }), button(tr("Скопировать"), () => copied(code.textContent), "main")));
   return { part, code };
+}
+
+/** Кто может прочесть названия сервера и вписать в него человека. */
+function hallPart(server) {
+  const { base, id, mine } = server;
+  const renew = (title, about, yes) => async (event) => {
+    const { target } = event;
+    target.disabled = true;
+    if ((await confirmed(title, about, yes, "main")) && (await please("rekey_server", { base, server: id }))) notice(tr("Сервер закрыт новым ключом"));
+    target.disabled = false;
+  };
+  const words = {
+    sealed: [tr("Названия закрыты ключом, который знают только участники. Владелец базы их не прочтёт и никого сюда не впишет.")],
+    open: mine
+      ? [tr("Владелец базы видит названия этого сервера и может вписать в него кого угодно. Закройте сервер ключом: его получат только нынешние участники."),
+        button(tr("Закрыть ключом"), renew(tr("Закрыть сервер ключом?"), tr("Всем участникам нужна версия 0.10.1 или новее: со старой они перестанут видеть названия и новые сообщения в каналах."), tr("Закрыть")), "main")]
+      : [tr("Владелец базы видит названия этого сервера и может вписать в него кого угодно. Закрыть сервер ключом может его владелец.")],
+    lost: mine
+      ? [tr("На этом устройстве нет ключа сервера. Подтвердите это устройство на другом своём, и ключ придёт сам. Если другого нет, выпустите новый ключ."),
+        button(tr("Выпустить новый ключ"), renew(tr("Выпустить новый ключ?"), tr("Участникам нужно будет войти по новому приглашению."), tr("Выпустить")))]
+      : [tr("На этом устройстве нет ключа сервера. Попросите у владельца новое приглашение и войдите по нему через «+».")],
+  }[server.guard ?? "open"];
+  return h("div.stack", h("p.soft", words[0]), words[1] && h("div.actions", words[1]));
 }
 
 export const inviteCard = (server) => open(tr`Пригласить в «${server.name}»`, invitation(server).part);
@@ -176,6 +201,7 @@ export function serverCard(server) {
   title.setAttribute("aria-label", tr("Название"));
   const picture = crestPart(server, { open, button });
   const invite = invitation(server);
+  const hall = h("div", hallPart(server));
   const amount = h("h3");
   const list = h("div.choices");
   const find = h("input", { type: "text", placeholder: tr("Найти участника"), "aria-label": tr("Найти участника"), autocomplete: "off", spellcheck: false, oninput: () => draw(server) });
@@ -189,7 +215,7 @@ export function serverCard(server) {
     amount.textContent = tr`Участники: ${now.members.length}, в сети ${now.members.filter(here).length}`;
     find.hidden = now.members.length < 9;
     list.replaceChildren(...(people.length ? people.map((person) => h("div.row",
-      h("button.item.grow", { type: "button", onclick: () => { dialog.close(); personCard(person); } }, face(person, `small ${here(person) ? "here" : ""}`), h("span.grow.cut", person.name), person.id === now.owner && h("span.soft.small", tr("владелец"))),
+      h("button.item.grow", { type: "button", onclick: () => { dialog.close(); personCard(person); } }, face(person, `small ${here(person) ? "here" : ""}`), h("span.grow.cut", person.name), person.id === now.owner ? h("span.soft.small", tr("владелец")) : now.outside?.includes(person.id) && h("span.soft.small", tr("без ключа"))),
       now.mine && person.id !== now.owner && tool("close", tr`Исключить ${person.name}`, () => kick(person)))) : [h("p.hint", tr("Никого не нашлось"))]));
   };
   const follow = () => {
@@ -198,6 +224,7 @@ export function serverCard(server) {
     // Свежее имя подставляем, только если его сейчас не правят.
     if (now.name !== server.name && title.value === server.name) title.value = now.name;
     if (now.face !== server.face) picture.draw(now);
+    if (now.guard !== server.guard) hall.replaceChildren(hallPart(now));
     invite.code.textContent = now.invite;
     draw(now);
   };
@@ -208,6 +235,7 @@ export function serverCard(server) {
     h("div.portrait", picture.look, h("div.grow.stack", name, picture.acts)),
     server.mine && h("p.soft.small", tr("Картинка сжимается до 20 КБ и расходится между участниками напрямую. В базе хранится только её отпечаток.")),
     h("section", h("h3", tr("Приглашение")), invite.part),
+    h("section", h("h3", tr("Защита")), hall, server.outside?.length > 0 && h("p.soft.small", tr("«Без ключа» — участник ещё не доказал, что ключ у него есть: у него старая версия или его вписала база. Сообщения каналов ему не уходят."))),
     h("section", amount, find, list),
     h("section", h("label.row", h("input", { type: "checkbox", checked: server.shown === true, onchange: (event) => please("show_address", { base, server: id, on: event.target.checked }) }),
       h("span.grow", tr("Показывать участникам мой IP-адрес"), h("div.soft.small", tr("Нужно для прямого соединения. Тем, с кем у вас есть личная переписка, он виден и так."))))),

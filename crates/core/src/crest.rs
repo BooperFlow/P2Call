@@ -121,10 +121,22 @@ impl Core {
         })
     }
 
+    /// Участник ли это сервера, доказавший это пропуском.
+    fn is_ours(&self, online: &Online, server: &str, user: &str, device: &str) -> bool {
+        self.account(online, |account| {
+            let server = account.servers.iter().find(|known| known.id == server);
+            let key = account.people.get(user).and_then(|person| person.devices.get(device));
+            server.zip(key).is_some_and(|(server, key)| {
+                server.members.iter().any(|member| member.id == user)
+                    && (user == online.user || account.admits(server, user, key))
+            })
+        })
+    }
+
     /// Просит недостающее у собеседника, с которым есть соединение.
     pub(crate) fn ask_crests(&self, online: &Online, user: &str, device: &str) {
-        for (server, face, _, members) in self.lacking(online) {
-            if members.iter().any(|member| member == user) {
+        for (server, face, ..) in self.lacking(online) {
+            if self.is_ours(online, &server, user, device) {
                 self.say(online, device, &Word { want: Some(face), ..Word::about(&server) });
             }
         }
@@ -151,7 +163,10 @@ impl Core {
         });
         let Some((mark, members)) = known else { return };
         let near = online.mail.lock().near();
-        for (_, device) in near.iter().filter(|(user, _)| members.contains(user)) {
+        let ours = near.iter().filter(|(user, device)| {
+            members.contains(user) && self.is_ours(online, server, user, device)
+        });
+        for (_, device) in ours {
             self.say(online, device, &Word { have: Some(mark.clone()), ..Word::about(server) });
         }
     }
@@ -167,8 +182,13 @@ impl Core {
             self.account(online, |account| {
                 for user in members {
                     let Some(person) = account.people.get(&user) else { continue };
-                    let devices = person.devices.iter().filter(|(device, _)| {
+                    let place = account.servers.iter().find(|known| known.id == server);
+                    let ours = |key: &str| {
+                        user == online.user || place.is_some_and(|s| account.admits(s, &user, key))
+                    };
+                    let devices = person.devices.iter().filter(|(device, key)| {
                         !person.blocked
+                            && ours(key)
                             && here.contains_key(*device)
                             && Some(*device) != own.as_ref()
                     });
@@ -194,7 +214,10 @@ impl Core {
         let word: Word = serde_json::from_value(body)?;
         let known = self.account(online, |account| {
             let server = account.servers.iter().find(|server| server.id == word.server)?;
-            let member = server.members.iter().any(|member| member.id == user);
+            let key = account.people.get(user).and_then(|person| person.devices.get(device));
+            let member = server.members.iter().any(|member| member.id == user)
+                && (user == online.user
+                    || key.is_some_and(|key| account.admits(server, user, key)));
             let blocked = account.people.get(user).is_none_or(|person| person.blocked);
             let held = account.crests.get(&word.server).map(|one| one.mark.clone());
             (member && !blocked).then(|| (server.face.clone(), held))

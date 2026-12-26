@@ -217,12 +217,60 @@ check('о перемене сказали на прежнем', (await db.query(
 await as(a, 'select rename_server($1,$2)', [s, 'Дом']);
 check('дальше говорят на новом', (await db.query(news)).rows[0].topic === `server:${s}:${room}`);
 await fails('старое приглашение', () => as(b, 'select join_server($1)', [inv]), 'bad_invite');
+// ключи серверов: база хранит только закрытое
+{
+  const id = '11111111-2222-4333-8444-555555555555';
+  const room = '11111111-2222-4333-8444-666666666666';
+  const sealed = 'p2c1.' + 'A'.repeat(200) + '==';
+  const pass = (n) => Buffer.alloc(16, n).toString('base64');
+  const list = JSON.stringify([{ id: room, name: sealed, kind: 'text' }]);
+  check('закрытый сервер', (await one(a, 'select create_server($1,$2,$3)', [sealed, id, list])) === id);
+  const mine = async (who) => (await one(who, 'select my_servers()')).find((x) => x.id === id);
+  check('названия закрыты', (await mine(a)).name === sealed && (await mine(a)).channels[0].id === room);
+  check('ключ первый', (await mine(a)).epoch === 1 && Object.keys((await mine(a)).passes).length === 0);
+  await fails('длинное открытое название', () => as(a, 'select rename_server($1,$2)', [id, 'x'.repeat(61)]), 'servers_name_check');
+  await fails('слишком длинное закрытое', () => as(a, 'select rename_server($1,$2)', [id, 'p2c1.' + 'A'.repeat(600)]), 'servers_name_check');
+  await as(b, 'select join_server($1)', [(await mine(a)).invite]);
+  await as(b, 'select show_pass($1,$2,1,$3)', [id, db1, pass(1)]);
+  check('пропуск видят участники', (await mine(a)).passes[db1] === pass(1));
+  await fails('пропуск за чужое устройство', () => as(b, 'select show_pass($1,$2,1,$3)', [id, da, pass(1)]), 'unknown_device');
+  await fails('кривой пропуск', () => as(b, 'select show_pass($1,$2,1,$3)', [id, db1, 'x']), 'passes_pass_check');
+  await as(c, 'select show_pass($1,$2,1,$3)', [id, dc, pass(3)]);
+  check('пропуск чужого не принят', !(await mine(a)).passes[dc]);
+  const names = JSON.stringify({ [room]: sealed });
+  const grants = JSON.stringify([{ device: db1, box: 'ключ для b' }, { device: dc, box: 'ключ для c' }]);
+  const rekey = (who, device, epoch) => as(who, 'select rekey_server($1,$2,$3,$4,$5,$6)', [id, device, epoch, sealed, names, grants]);
+  await fails('ключ меняет только владелец', () => rekey(b, db1, 2), 'owner_only');
+  await rekey(a, da, 2);
+  await fails('второй раз тот же номер', () => rekey(a, da, 2), 'stale');
+  check('прежние пропуска не годятся', (await mine(a)).epoch === 2 && !(await mine(a)).passes[db1]);
+  const waits = await one(b, 'select my_grants($1)', [db1]);
+  check('ключ ждёт участника', waits.length === 1 && waits[0].box === 'ключ для b' && waits[0].user === a && waits[0].device === da);
+  check('чужому ключ не положили', (await one(c, 'select my_grants($1)', [dc])).length === 0);
+  await fails('чужие ключи не отдают', () => as(c, 'select my_grants($1)', [db1]), 'unknown_device');
+  await fails('ключ чужому устройству', () => as(b, 'select grant_server($1,$2,$3,2,$4)', [id, db1, dc, 'x']), 'unknown_device');
+  await as(b, 'select show_pass($1,$2,1,$3)', [id, db1, pass(1)]);
+  check('пропуск со старым ключом не принят', !(await mine(a)).passes[db1]);
+  await as(b, 'select show_pass($1,$2,2,$3)', [id, db1, pass(2)]);
+  check('ключ больше не нужен', (await one(b, 'select my_grants($1)', [db1])).length === 0);
+  const db2 = await one(b, 'select register_device($1)', [key(200)]);
+  await as(b, 'select grant_server($1,$2,$3,2,$4)', [id, db1, db2, 'своему']);
+  check('ключ своему устройству', (await one(b, 'select my_grants($1)', [db2]))[0].box === 'своему');
+  await as(a, 'select kick_member($1,$2)', [id, b]);
+  check('у исключённого всё забрали', (await db.query('select (select count(*) from p2call.passes)::int + (select count(*) from p2call.grants)::int n')).rows[0].n === 0);
+  for (const q of ['my_grants($1::uuid)', 'show_pass($1::uuid,$1::uuid,1,$1::text)', 'grant_server($1::uuid,$1::uuid,$1::uuid,1,$1::text)'])
+    await fails('anon ' + q, () => as(null, 'select ' + q, [id], 'anon'), 'permission denied');
+  await as(a, 'select delete_server($1)', [id]);
+  await as(b, 'select remove_device($1)', [db2]);
+}
 for (const t of [
   'profiles',
   'devices',
   'members',
   'servers',
   'channels',
+  'passes',
+  'grants',
   'blocks',
   'contacts',
   'spending',

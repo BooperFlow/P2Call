@@ -16,6 +16,7 @@ use crate::core::dm;
 use crate::crest::Crest;
 use crate::face::Worn;
 use crate::files;
+use crate::halls::Keyring;
 use crate::keys::{self, Guard, Opened};
 use crate::mail::Parcel;
 use crate::model::{Contact, Profile, Server};
@@ -137,6 +138,15 @@ pub struct Account {
     /// Сменные секреты с каждым чужим устройством.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) seals: BTreeMap<String, Vec<Seal>>,
+    /// Ключи серверов, которых база не знает.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) halls: BTreeMap<String, Keyring>,
+    /// Ключи, которые ещё не нашли своего сервера.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) brought: Vec<String>,
+    /// Серверы, которые мы знали ещё без ключа: первый ключ им пришлёт владелец.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) legacy: BTreeSet<String>,
     /// Картинки серверов.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) crests: BTreeMap<String, Crest>,

@@ -14,7 +14,7 @@
     guard: "system",
     bases: [{ id: "example.supabase.co", title: null, signed: true, online: true, me, trust: "unchecked", chats: [chat(anna, { unread: 3 }), chat(boris, { trust: "changed" }), chat(vera)],
     servers: [{
-      id: "s1", name: "Друзья", mine: true, owner: "me", invite: "abcd-efgh-jkmn", shown: true, here: ["anna"], members: [me, anna, boris, vera],
+      id: "s1", name: "Друзья", guard: "sealed", outside: ["vera"], mine: true, owner: "me", invite: "abcd-efgh-jkmn", shown: true, here: ["anna"], members: [me, anna, boris, vera],
       channels: [
         { id: "general", name: "общий", kind: "text", unread: 0, people: [] },
         { id: "room", name: "Гостиная", kind: "voice", unread: 1, people: [{ device: "da", user: "anna", live: true }] },
@@ -31,6 +31,8 @@
     base.servers.push(...Array.from({ length: 14 }, (_, index) => ({ ...base.servers[0], id: `c${index}`, name: `Клуб ${index + 1}`, mine: false, owner: "anna", here: [], members: [me, ...base.chats.slice(0, 20)],
       channels: Array.from({ length: 8 }, (_, at) => ({ id: `c${index}-${at}`, name: `канал ${at + 1}`, kind: at < 5 ? "text" : "voice", unread: index === 9 && at === 3 ? 5 : 0, people: [] })) })));
   }
+  if (query.has("guard")) base.servers[0].guard = query.get("guard");
+  if (query.get("guard") === "lost") Object.assign(base.servers[0], { name: "", channels: [], mine: query.has("mine") });
   if (query.has("empty")) Object.assign(base, { chats: [], servers: [] });
   if (state.stage === "login") base.signed = false;
   if (state.stage === "connect") state.bases = [];
@@ -176,6 +178,7 @@
     stream: ({ request }) => changeCall({ stream: Boolean(request) }),
     watch: ({ on }) => changeCall({ people: state.call.people.map((one) => (one.device === "da" ? { ...one, watching: on, stream: on ? "v1" : null } : one)) }),
     base_code: () => "p2call1.test",
+    rekey_server: ({ base: home, server }) => { state.bases.find((one) => one.id === home).servers.find((one) => one.id === server).guard = "sealed"; change({}); },
     renew_invite: ({ base: home, server }) => { state.bases.find((one) => one.id === home).servers.find((one) => one.id === server).invite = "new1-new2-new3"; change({}); return "new1-new2-new3"; },
     check_update: () => ({ state: "none" }),
     unlock_with: ({ password }) => {

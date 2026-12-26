@@ -130,6 +130,8 @@ pub(crate) struct Online {
     pub servers: Arc<Notify>,
     /// Список обновляют по одному: опоздавший ответ не должен затереть свежий.
     pub refreshing: tokio::sync::Mutex<()>,
+    /// Какие пропуска и ключи серверов уже отправили: сервер, номер ключа и устройство.
+    pub passes: Mutex<BTreeSet<(String, u32, String)>>,
     work: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -164,6 +166,7 @@ impl Online {
             contacts: Arc::default(),
             servers: Arc::default(),
             refreshing: tokio::sync::Mutex::default(),
+            passes: Mutex::default(),
             work: Mutex::default(),
         }
     }
@@ -671,7 +674,9 @@ impl Core {
 
     /// Забирает всё, что случилось без нас.
     async fn catch_up(self: &Arc<Self>, online: &Arc<Online>) {
+        online.passes.lock().clear();
         self.refresh_servers(online).await;
+        self.renew_stale(online).await;
         online.contacts.notify_one();
         online.mailbox.notify_one();
         let own = self.learn(online, std::slice::from_ref(&online.user), true).await;

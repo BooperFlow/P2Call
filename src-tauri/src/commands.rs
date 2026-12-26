@@ -305,6 +305,10 @@ pub enum Ask {
         base: String,
         server: String,
     },
+    RekeyServer {
+        base: String,
+        server: String,
+    },
     Kick {
         base: String,
         server: String,
@@ -679,6 +683,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::RenameServer { base, server, title } => {
             json!(core.rename_server(&base, &server, &title).await?)
         }
+        Ask::RekeyServer { base, server } => json!(core.rekey_server(&base, &server).await?),
         Ask::RenewInvite { base, server } => json!(core.renew_invite(&base, &server).await?),
         Ask::Kick { base, server, user } => json!(core.kick(&base, &server, &user).await?),
         Ask::CreateChannel { base, server, title, kind } => {

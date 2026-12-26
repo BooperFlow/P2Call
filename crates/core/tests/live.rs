@@ -470,6 +470,12 @@ async fn server_with_text_and_voice_channels() {
     let server = a.core.create_server(&a.base, "Дом").await.unwrap();
     let state = a.until("сервер", |state| !state.servers.is_empty()).await;
     let invite = state.servers[0].invite.clone();
+    // Сервер закрыт с самого начала, а ключ едет в приглашении.
+    assert_eq!(state.servers[0].guard, HallView::Sealed);
+    let (bare, _) = invite.split_once('.').expect("в приглашении нет ключа");
+    assert!(c.core.join_server(&c.base, bare).await.is_err());
+    c.until("без ключа", |s| s.servers.first().is_some_and(|s| s.guard == HallView::Lost)).await;
+    assert!(c.state().servers[0].name.is_empty() && c.state().servers[0].channels.is_empty());
     assert!(b.core.join_server(&b.base, "nonsense").await.is_err());
     b.core.join_server(&b.base, &invite).await.unwrap();
     c.core.join_server(&c.base, &invite).await.unwrap();
@@ -605,6 +611,26 @@ async fn server_with_text_and_voice_channels() {
     })
     .await;
     c.core.voice().hang_up().await;
+    // Ключ после исключения новый: оставшиеся получили его сами, а телефон — от компьютера.
+    let state = a.state();
+    assert_ne!(
+        state.servers[0].invite.split_once('.').unwrap().1,
+        invite.split_once('.').unwrap().1
+    );
+    let sealed = |state: &View| {
+        state.servers.first().is_some_and(|s| s.guard == HallView::Sealed && s.name == "Дом")
+    };
+    let same = |app: &App| app.state().servers[0].invite == a.state().servers[0].invite;
+    c.until("новый ключ", |state| sealed(state) && same(&c)).await;
+    a.core.send(&a.base, &chat, "остались свои").await.unwrap();
+    c.message(&chat, is("остались свои")).await;
+    let phone = a.second().await;
+    a.admit(&phone).await;
+    phone
+        .until("ключ сервера на телефоне", |state| {
+            sealed(state) && same(&phone)
+        })
+        .await;
     a.core.delete_server(&a.base, &server).await.unwrap();
     c.until("сервер удалён", |state| state.servers.is_empty()).await;
 
