@@ -1,6 +1,7 @@
 // Окно оформления: тема, фон, сообщения и буквы. Всё видно сразу на примере переписки.
 
-import { ACCENTS, FONTS, MORE, NO_PAPER, PATTERNS, PLAIN, READY, SIZES, THEMES, colors, contrast, dress, isPalette, neatPaper, paint, paperOf, readTheme, themeCode } from "./design.js";
+import { ACCENTS, FONTS, NO_PAPER, PATTERNS, PLAIN, READY, SIZES, THEMES, colorOf, colors, contrast, dress, isColor, isPalette, neatPaper, paint, paperOf, readTheme, recolored, themeCode } from "./design.js";
+import { brush, colorList } from "./brush.js";
 import { button, confirmed, open, text } from "./dialogs.js";
 import { h, icon, tool } from "./dom.js";
 import { face, inBase64 } from "./faces.js";
@@ -84,7 +85,6 @@ function themeEditor(from, look, done, undo) {
   const name = text({ value: made.name, maxLength: 30, oninput: () => (made.name = name.value.trim() || "Моя тема") });
   const warning = h("p.warm.small", { role: "status" });
   const example = sample();
-  const all = h("div.stack.deep");
   const show = () => {
     dress({ ...look, theme: made.id, own: [made], ...(paper && { paper }) });
     const drawn = colors(made);
@@ -93,21 +93,13 @@ function themeEditor(from, look, done, undo) {
     warning.textContent = poor.length ? `${poor.join(". ")}.` : "";
     warning.hidden = !poor.length;
     for (const { key, input } of main) input.value = made[key];
-    for (const { key, input, back } of extra) {
-      input.value = drawn[key];
-      back.hidden = !made.more[key];
-    }
+    all.refresh();
   };
   const main = [["ground", "Фон"], ["text", "Буквы"], ["accent", "Кнопки и отметки"]].map(([key, label]) => {
     const input = hue(label, made[key], (value) => { made[key] = value; show(); });
     return { key, input, row: h("label.row.color", h("span.grow", label), input) };
   });
-  const extra = MORE.map(([key, label]) => {
-    const input = hue(label, "#000000", (value) => { made.more[key] = value; show(); });
-    const back = tool("back", `${label}: подобрать автоматически`, () => { delete made.more[key]; show(); });
-    return { key, input, back, row: h("div.row.color", h("span.grow", label), back, input) };
-  });
-  all.append(...extra.map(({ row }) => row));
+  const all = colorList(() => made, () => show());
   const code = text({ required: false, placeholder: "p2theme:…", oninput: () => {
     const got = readTheme(code.value);
     if (!got) return;
@@ -121,9 +113,9 @@ function themeEditor(from, look, done, undo) {
   const repaint = () => paint(example, paper ?? paperOf(null));
   const dialog = open(from ? "Изменить тему" : "Новая тема", [
     example,
-    h("p.soft", "Достаточно трёх цветов, остальные приложение подберёт само. Любой из них можно поменять ниже."),
+    h("p.soft", "Достаточно трёх цветов, остальные приложение подберёт само. Ниже можно поменять цвет каждого элемента отдельно."),
     h("label.field", "Название", name), main.map(({ row }) => row), warning,
-    h("details", h("summary", "Все цвета"), all),
+    h("details", h("summary", "Цвет каждого элемента"), h("div.deep", all.host)),
     h("label.field", "Или вставьте тему друга", code),
     h("div.actions", from && button("Удалить", () => finish(null), "danger"), button("Отмена", () => dialog.close()), button("Сохранить", () => finish(made), "main")),
   ], { wide: true, onclose: () => { document.removeEventListener("dressed", repaint); if (!kept) undo(); } });
@@ -222,7 +214,9 @@ export async function appearance(chat = null) {
     example.classList.toggle("movable", paperOf(chat).kind === "picture" && !paperOf(chat).tile);
   };
   document.addEventListener("dressed", repaint);
-  const onclose = () => document.removeEventListener("dressed", repaint);
+  const painted = ({ detail }) => { Object.assign(look, detail); if (!chat) drawThemes(); };
+  document.addEventListener("recolored", painted);
+  const onclose = () => { document.removeEventListener("dressed", repaint); document.removeEventListener("recolored", painted); };
   const get = () => neatPaper(paperOf(chat));
   const set = (paper) => show(chat ? { papers: { ...look.papers, [chat]: paper } } : { paper });
   movable(example, get, set, save);
@@ -269,13 +263,24 @@ export async function appearance(chat = null) {
       drawThemes();
       picker.draw();
     }, () => dress(look));
-    // У своей темы цвет кнопок свой, поэтому выбирать его отдельно незачем.
+    const recolor = (color) => ({ own: own.map((one) => (one === chosen ? recolored(chosen, color) : one)) });
+    const accent = chosen?.accent ?? look.accent;
+    const swatches = group("Главный цвет", "div.swatches", ACCENTS.map(([id, title, color]) => [chosen ? color : id, title, color]), accent, ([, title, color]) => {
+      const one = h("button.swatch", { type: "button", role: "radio", "aria-label": title, title });
+      one.style.setProperty("--dot", color);
+      return one;
+    }, (accent) => { change(chosen ? recolor(accent) : { accent }); drawThemes(); });
+    // Последний кружок — любой цвет: он виден сразу, а сохраняется, когда выбрали.
+    const free = hue("Свой цвет", chosen ? accent : colorOf(look), (color) => { show(chosen ? recolor(color) : { accent: color }); any.classList.add("chosen"); any.style.setProperty("--dot", color); }, () => { save(); drawThemes(); });
+    const any = h("label.swatch.own-color", { title: "Свой цвет" }, free);
+    if (isColor(accent) && !ACCENTS.some(([, , color]) => color === accent)) {
+      any.classList.add("chosen");
+      any.style.setProperty("--dot", accent);
+      any.setAttribute("aria-checked", "true");
+    }
     themes.replaceChildren(list,
-      ...(chosen ? [] : [h("div.field", h("div.soft.small", "Цвет"), group("Цвет", "div.swatches", ACCENTS, look.accent, ([, title, color]) => {
-        const one = h("button.swatch", { type: "button", role: "radio", "aria-label": title, title });
-        one.style.setProperty("--dot", color);
-        return one;
-      }, (accent) => change({ accent })))]),
+      h("div.field", h("div.soft.small", "Главный цвет: за ним меняется оттенок всей темы"), h("div.swatches", swatches, any)),
+      h("div.card", h("p", "Можно поменять цвет любого элемента: нажмите на него прямо в приложении."), h("div.actions.start", button("Раскрасить нажатием", () => { all.close(); brush(); }, "main"))),
       h("div.actions", chosen && button("Скопировать тему", () => copied(themeCode(chosen, look.paper))), chosen && button("Изменить тему", () => edit(chosen)), button("Создать тему", () => edit(null))));
   };
 
@@ -315,7 +320,7 @@ export async function appearance(chat = null) {
 
   const draw = () => { drawThemes(); picker.draw(); drawMessages(); drawLetters(); drawOther(); };
   draw();
-  open("Оформление", [example,
+  const all = open("Оформление", [example,
     h("div.stack", h("h3", "Тема"), themes),
     h("section", h("h3", "Фон"), picker.host, h("p.soft.small", "У отдельного чата может быть свой фон: нажмите на него в списке правой кнопкой или подержите палец.")),
     h("section", h("h3", "Сообщения"), messages),

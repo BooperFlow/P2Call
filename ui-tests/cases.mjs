@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 // Сценарии интерфейса. Каждый открывает страницу заново.
 
 const inside = "document.documentElement.scrollWidth <= innerWidth";
@@ -214,6 +215,43 @@ export default {
     await page.run(`void ((${select}.value = 'cuda:0'), ${select}.dispatchEvent(new Event('change', { bubbles: true })))`);
     await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
     assert.equal((await page.called("set_settings")).at(-1).settings.encoder, "cuda:0");
+  },
+
+  "настройки: открываются сразу, даже когда система медлит": async (page, assert) => {
+    for (const os of ["windows", "android"]) {
+      await page.open(`?os=${os}`, os === "android" ? phone : undefined);
+      await page.run("void (window.mock.slow = new Promise((resume) => (window.mock.wake = resume)))");
+      // Нетерпеливое второе нажатие не открывает второе окошко.
+      await page.run("void [1, 2, 3].forEach(() => document.querySelector(\"button[aria-label='Настройки']\").click())");
+      await page.until("!!document.querySelector('dialog .choice')");
+      assert.equal(await page.run("document.querySelectorAll('dialog').length"), 1);
+      if (os === "android") continue;
+      const selects = "[...document.querySelectorAll('dialog select')]";
+      assert.equal(await page.run(`${selects}.filter((one) => one.textContent === 'Ищем…' && one.disabled).length`), 3);
+      await page.shot("settings-waiting");
+      await page.run("void window.mock.wake()");
+      await page.until(`${selects}.some((one) => one.textContent.includes('Микрофон USB')) && ${selects}.some((one) => one.textContent.includes('RTX 3060'))`);
+      assert.equal(await page.run(`${selects}.filter((one) => one.disabled).length`), 0);
+      assert.equal(await page.run("document.querySelector('dialog [aria-busy]')"), null);
+    }
+  },
+
+  "настройки: запись о вылете можно прочитать, скопировать и забыть": async (page, assert) => {
+    await page.open("?os=windows");
+    await page.click("button[aria-label='Настройки']");
+    await page.until("!!document.querySelector('dialog .choice')");
+    assert.ok(!(await page.text("dialog")).includes("Вылеты"), "без вылетов и говорить не о чем");
+    await page.run("void document.querySelector('dialog').close()");
+    await page.run("void (window.mock.crashes = '1766750000 P2Call 0.9.2 [просмотр стрима] C0000005 ntdll.dll+1f2a3 <p2call.exe+12\\n')");
+    await page.click("button[aria-label='Настройки']");
+    await page.click("dialog summary", "Показать запись");
+    const text = await page.text("dialog .code");
+    assert.ok(text.includes("[просмотр стрима] C0000005 ntdll.dll+1f2a3") && text.includes("2025") && !text.includes("1766750000"), text);
+    assert.ok(await page.run("document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth"), "по ширине");
+    await page.run("void document.querySelector('dialog .code').scrollIntoView({ block: 'center' })");
+    await page.shot("crashes");
+    await page.click("dialog button", "Забыть");
+    await page.until("window.mock.calls.some(([n]) => n === 'forget_crashes')");
   },
 
   "голосовой канал: чат рядом, стрим, кнопки": async (page, assert) => {
@@ -1150,6 +1188,115 @@ export default {
       await page.click("dialog button", "Изменить тему");
       await page.click("dialog button", "Удалить");
       await page.until(`getComputedStyle(document.documentElement).getPropertyValue('--ground').trim() === '${before}'`);
+    }
+  },
+
+  "оформление: в стилях нет цветов, которые нельзя поменять": async (page, assert) => {
+    await page.open("");
+    const source = String(await readFile(new URL("../ui/style.css", import.meta.url)));
+    const plain = source.replace(/\/\*[\s\S]*?\*\//g, "");
+    const roots = [...plain.matchAll(/^:root(?:\[[^\]]*\])* \{([^}]*)\}/gm)].map(([, inside]) => inside).join("\n");
+    const rest = plain.replace(/^:root(?:\[[^\]]*\])* \{[^}]*\}/gm, "");
+    // Чёрная тень и радуга на кнопке «Свой цвет» — единственные исключения.
+    const wild = rest.split("\n").filter((line) => /#[0-9a-f]{3,8}\b|rgb\(|hsl\(|:\s*(white|black|red|green)\b/i.test(line.replace(/rgb\(0 0 0 \/ [\d.]+\)/g, "")));
+    assert.deepEqual(wild, [], "цвет мимо реестра");
+    const names = await page.run("import('./palette.js').then(({ COLORS, css }) => COLORS.map(([name]) => css(name)))");
+    assert.equal(new Set(names).size, names.length, "имя повторяется");
+    const set = new Set([...roots.matchAll(/(--[\w-]+):/g)].map(([, name]) => name));
+    for (const name of names) {
+      assert.ok(set.has(name), `${name} без обычного цвета`);
+      assert.ok(source.includes(`var(${name})`), `${name} ничего не красит`);
+    }
+    const inner = ["--on-lit", "--brush", "--brush-text", "--brush-soft", "--brush-line", "--brush-main", "--brush-main-text"];
+    assert.deepEqual([...set].filter((name) => !names.includes(name) && !inner.includes(name)), [], "цвета нет в списке");
+    // Подпись должна вести к настоящим элементам: опечатка в селекторе была бы незаметна.
+    assert.ok(await page.run("import('./palette.js').then(({ COLORS }) => COLORS.every(([, label, at]) => { document.querySelector(at || '*'); return label; }))"));
+  },
+
+  "оформление: вслед за главным цветом меняется вся тема": async (page, assert) => {
+    await page.open(`?chat=${base}/dm:anna`);
+    const got = await page.run(`import('./design.js').then(({ dress, PLAIN, ACCENTS, shown, contrast }) => {
+      const turn = (hex) => { const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)); return { r, g, b, green: g - Math.max(r, b) }; };
+      const out = [];
+      for (const theme of ['dark', 'black', 'light']) for (const accent of [...ACCENTS.map(([id]) => id), '#ff0044', '#3050ff', '#808080']) {
+        dress({ ...PLAIN, theme, accent });
+        const greens = ['ground', 'panel', 'raised', 'line', 'soft', 'mine', 'stage', 'tile', 'round', 'clock', 'logo', 'logo-one', 'base0', 'base-open', 'accent'].filter((name) => turn(shown(name)).green > 6);
+        out.push({ theme, accent, greens, soft: Math.min(...['ground', 'panel'].map((on) => contrast(shown('soft'), shown(on)))), text: contrast(shown('text'), shown('raised')), clock: contrast(shown('clock'), shown('stage')) });
+      }
+      dress({ ...PLAIN });
+      return out;
+    })`);
+    for (const { theme, accent, greens, soft, text, clock } of got) {
+      if (accent !== "mint") assert.deepEqual(greens, [], `${theme} ${accent}: осталось зелёное`);
+      assert.ok(soft >= 4.5 && text >= 4.5 && clock >= 4.5, `${theme} ${accent}: плохо видно (${soft.toFixed(1)}, ${text.toFixed(1)}, ${clock.toFixed(1)})`);
+    }
+    // Любой свой цвет, а не только готовые.
+    await page.click("button[aria-label='Настройки']");
+    await page.click("dialog .item", "Тема, фон, сообщения и буквы");
+    await page.until("!!document.querySelector('.own-color input')");
+    await page.run("void (() => { const i = document.querySelector('.own-color input'); i.value = '#ff5500'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new Event('change')); })()");
+    await page.until("window.mock.calls.filter(([n]) => n === 'set_design').at(-1)?.[1].design.accent === '#ff5500'");
+    assert.equal(await page.run("import('./design.js').then(({ shown }) => shown('main'))"), "#ff5500");
+    await page.shot("accent-own");
+    await page.click(".swatch[aria-label='Сиреневый']");
+    await page.until("window.mock.calls.filter(([n]) => n === 'set_design').at(-1)[1].design.accent === 'violet'");
+    await page.run("void document.querySelector('dialog').close()");
+    await page.shot("accent-violet");
+  },
+
+  "оформление: раскраска нажатием": async (page, assert) => {
+    const design = async () => (await page.called("set_design")).at(-1)?.design;
+    const paint = (label, color) => page.run(`void (() => { const i = document.querySelector("input[type=color][aria-label='${label}']"); i.value = '${color}'; i.dispatchEvent(new Event('input')); i.dispatchEvent(new Event('change')); })()`);
+    const back = (selector) => page.run(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).backgroundColor`);
+    for (const size of [undefined, phone]) {
+      const tail = size ? "-phone" : "";
+      await page.open(`?chat=${base}/dm:anna`, size);
+      await page.run("void import('./look.js').then(({ appearance }) => appearance())");
+      await page.click("dialog button", "Раскрасить нажатием");
+      await page.until("!document.querySelector('dialog') && !!document.querySelector('.brush')");
+      const ground = await back(".main");
+      const button = await back(".rail .home");
+      // Нажатие не срабатывает как обычно, а показывает цвета.
+      await page.click(".composer .send");
+      assert.equal((await page.called("send")).length, 0);
+      await page.until("!!document.querySelector(\"[aria-label='Поле сообщения: Отправить']\")");
+      await page.shot(`brush${tail}`);
+      await paint("Поле сообщения: Отправить", "#ff0000");
+      assert.equal(await back(".composer .send"), "rgb(255, 0, 0)");
+      assert.deepEqual([await back(".main"), await back(".rail .home")], [ground, button], "остальное как было");
+      await page.click(".head");
+      await paint("Чат: Шапка", "#0000ff");
+      assert.equal(await back(".head"), "rgb(0, 0, 255)");
+      assert.ok(await page.run("(() => { const b = document.querySelector('.brush').getBoundingClientRect(); return b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight; })()"), "кисть вся на экране");
+      await page.until("window.mock.calls.filter(([n]) => n === 'set_design').at(-1)?.[1].design.own[0]?.more.head === '#0000ff'");
+      const made = await design();
+      assert.deepEqual([made.own.length, made.theme, made.own[0].more.send], [1, made.own[0].id, "#ff0000"]);
+      // Шаг назад убирает только последнее.
+      await page.click(".brush button", "Шаг назад");
+      assert.equal(await back(".head"), ground);
+      assert.equal(await back(".composer .send"), "rgb(255, 0, 0)");
+      // Чтобы покрасить окошко, его сначала открывают; кисть остаётся поверх него.
+      await page.click(".brush button", "Открыть другое место");
+      await page.run("void import('./look.js').then(({ appearance }) => appearance())");
+      await page.until("!!document.querySelector('dialog .brush')");
+      await page.click(".brush button", "Выбирать цвета");
+      await page.click("dialog h2");
+      await paint("Окошки и меню: Окошко", "#112233");
+      assert.equal(await back("dialog"), "rgb(17, 34, 51)");
+      assert.equal(await page.run("import('./design.js').then(({ shown }) => shown('window-text'))"), "#ffffff", "буквы на тёмном окошке остались читаемыми");
+      await page.shot(`brush-dialog${tail}`);
+      await page.click(".brush button", "Открыть другое место");
+      await page.click("dialog [aria-label='Закрыть']");
+      await page.until("!document.querySelector('dialog') && !!document.querySelector('body > .brush')");
+      await page.click(".brush button", "Готово");
+      assert.equal(await page.run("document.querySelector('.brush, .brush-box, .brushing')"), null);
+      await page.until("window.mock.calls.filter(([n]) => n === 'set_design').at(-1)[1].design.own[0].more.window === '#112233'");
+      // Раскрашенная тема целиком едет к другу одной строкой, а новый главный цвет её не портит.
+      const [same, next] = await page.run(`import('./design.js').then(({ readTheme, themeCode, recolored, worn }) => { const [own] = worn().own; return [JSON.stringify(readTheme(themeCode(own)).more) === JSON.stringify(readTheme(themeCode(own)).more) && readTheme(themeCode(own)).more.send, recolored(own, '#c4b0ff')]; })`);
+      assert.equal(same, "#ff0000");
+      assert.deepEqual([next.more.send, next.more.window, next.accent], ["#ff0000", "#112233", "#c4b0ff"]);
+      const [red, green, blue] = [1, 3, 5].map((at) => parseInt(next.ground.slice(at, at + 2), 16));
+      assert.ok(green < Math.max(red, blue), `фон остался зелёным: ${next.ground}`);
     }
   },
 

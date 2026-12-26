@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
-use p2c_shared::{VideoCard, VideoSources};
+use p2c_shared::{VideoCard, VideoSource, VideoSources};
 use serde_json::json;
 
 use crate::*;
@@ -237,6 +237,10 @@ impl CallEngine {
         if let Err(error) = stopped.await {
             tracing::warn!("остановка захвата: {error:#}");
         }
+    }
+
+    pub async fn screens() -> Result<Vec<VideoSource>> {
+        Ok(Self::video_sources().await?.screens)
     }
 
     pub async fn video_sources() -> Result<VideoSources> {

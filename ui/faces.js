@@ -6,7 +6,8 @@ import { ask, notice, please } from "./link.js";
 const SIDE = 256;
 /** Столько байт весит аватарка самое большее: она лежит у каждого знакомого. */
 const LIMIT = 20000;
-export const TINTS = ["#f0b45c", "#8fd3a4", "#a9c1f5", "#f2a59a", "#d7b9ee", "#d9d48a", "#8fd6d6", "#c9ccc4"];
+/** Сколько цветов у кружков; сами они лежат в style.css. */
+const TINTS = 8;
 
 /** «база/человек» → какая картинка уже загружена. */
 const known = new Map();
@@ -159,9 +160,9 @@ export function lookPart(base, me, parts) {
     portrait.replaceChildren(showFace(now), h("div.grow.stack", h("div.actions",
       button(now.look?.face ? "Сменить картинку" : "Выбрать картинку", () => picker.click(), now.look?.face ? "" : "main"),
       now.look?.face && button("Убрать", () => please("set_face", { base, data: null })))));
-    swatches.replaceChildren(...TINTS.map((color, tint) => {
+    swatches.replaceChildren(...Array.from({ length: TINTS }, (_, tint) => {
       const one = h("button.swatch", { type: "button", role: "radio", "aria-checked": String(now.look?.tint === tint), "aria-label": `Цвет ${tint + 1}`, onclick: () => save({ tint }) }, [...now.name][0]?.toUpperCase());
-      one.style.setProperty("--dot", color);
+      one.style.setProperty("--dot", `var(--face${tint})`);
       return one;
     }));
   };

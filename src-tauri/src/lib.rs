@@ -4,6 +4,8 @@ mod app;
 mod backup;
 mod carry;
 mod commands;
+#[cfg(not(target_os = "android"))]
+mod crash;
 #[cfg(target_os = "android")]
 mod java;
 #[cfg(target_os = "android")]
@@ -38,6 +40,16 @@ fn start_logging() {
     });
 }
 
+/// Без этого система выгружала бы свои библиотеки — звук, камеры, съёмку — вместе с последним
+/// потоком, который ими пользовался, а ссылки на них остались бы и уронили приложение.
+#[cfg(windows)]
+fn keep_com_alive() {
+    // SAFETY: вызов без условий; отпускать до конца программы не будем намеренно.
+    if let Err(error) = unsafe { ::windows::Win32::System::Com::CoIncrementMTAUsage() } {
+        tracing::warn!("библиотеки Windows: {error}");
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
@@ -50,6 +62,8 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     start_logging();
+    #[cfg(windows)]
+    keep_com_alive();
     let builder = tauri::Builder::default();
     #[cfg(not(target_os = "android"))]
     let builder = desktop_plugins(builder);
@@ -57,6 +71,8 @@ pub fn run() {
     let running = builder
         .plugin(tauri_plugin_opener::init())
         .setup(|handle| {
+            #[cfg(not(target_os = "android"))]
+            crash::watch(&handle.path().app_data_dir()?);
             let app = App::boot(handle.path().app_data_dir()?)?;
             app.attach(handle.handle().clone());
             #[cfg(not(target_os = "android"))]

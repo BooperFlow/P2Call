@@ -1,6 +1,7 @@
 // Оформление: тема, фон, шрифт, облачка. Живёт на устройстве и никуда не уходит.
 
 import { PATHS } from "./dom.js";
+import { NAMES, ON, css } from "./palette.js";
 
 export const THEMES = [["system", "Как в системе"], ["dark", "Тёмная"], ["black", "Чёрная"], ["light", "Светлая"]];
 export const ACCENTS = [["mint", "Мятный", "#5fe0b0"], ["sky", "Голубой", "#7fc4ff"], ["violet", "Сиреневый", "#c4b0ff"], ["rose", "Розовый", "#ff9fbf"], ["amber", "Янтарный", "#f5c156"], ["plain", "Спокойный", "#dfe5e1"]];
@@ -13,8 +14,6 @@ export const READY = [
   ["Ночь", ["#101a35", "#26345f", "#432e63", "#0c1226"], "stars"], ["Хвоя", ["#0d2b24", "#1c4a3c", "#2f6b4f", "#0b1f1c"], "cells"],
   ["Песок", ["#efe3cd", "#e0c9a0"], "cross"], ["Уголь", ["#1b1d20", "#33373d"], "dots"],
 ];
-/** Цвета темы, которые можно поменять по одному. */
-export const MORE = [["mine", "Свои сообщения"], ["mine-text", "Буквы в своих сообщениях"], ["cloud", "Чужие сообщения"], ["cloud-text", "Буквы в чужих сообщениях"], ["panel", "Списки и окошки"], ["rail", "Полоса серверов"], ["raised", "Выбранное и обычные кнопки"], ["line", "Линии"], ["soft", "Второстепенные надписи"], ["on-mint", "Буквы на главных кнопках"], ["warm", "Предупреждения"], ["bad", "Ошибки"]];
 export const SIZES = [85, 140];
 export const PLAIN = { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", paper: null, papers: {}, spread: false, font: "", text: 100, radius: 14, clear: 0, sides: false, faces: true, names: false, square: false, own: [] };
 export const NO_PAPER = { kind: "", colors: [], pattern: "", strength: 50, picture: null, dim: 0, blur: 0, tile: false, x: 50, y: 50 };
@@ -25,7 +24,7 @@ let now = {};
 // ------------------------------------------------------------------ цвета
 
 const HEX = /^#[0-9a-f]{6}$/i;
-const isColor = (color) => typeof color === "string" && HEX.test(color);
+export const isColor = (color) => typeof color === "string" && HEX.test(color);
 const parts = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
 /** Смесь двух цветов: `share` — доля второго. */
 const mix = (one, two, share) => `#${parts(one).map((value, index) => Math.round(value + (parts(two)[index] - value) * share).toString(16).padStart(2, "0")).join("")}`;
@@ -53,18 +52,40 @@ export function colors({ ground, text, accent, more = {} }) {
   const mine = set("mine", mix(panel, accent, 0.24));
   const cloud = set("cloud", raised);
   return {
-    ground, text, mint: accent, panel, raised, mine, cloud,
+    ground, text, panel, raised, mine, cloud,
     line: set("line", mix(ground, text, 0.2)), soft: set("soft", mix(text, ground, 0.32)), rail: set("rail", ground),
     "mine-text": set("mine-text", readable(text, mine)), "cloud-text": set("cloud-text", readable(text, cloud)),
     "on-mint": set("on-mint", ink(accent)),
     warm: set("warm", bright ? "#8a5a00" : "#f0b45c"), bad: set("bad", bright ? "#b3261e" : "#ff8073"),
   };
 }
-const NAMES = ["ground", "text", "mint", ...MORE.map(([name]) => name)];
+
+const toned = ([red, green, blue]) => {
+  const [most, least] = [Math.max(red, green, blue), Math.min(red, green, blue)];
+  const [middle, span] = [(most + least) / 2, most - least];
+  if (!span) return [0, 0, middle];
+  const turn = most === red ? (green - blue) / span : most === green ? 2 + (blue - red) / span : 4 + (red - green) / span;
+  return [(turn * 60 + 360) % 360, span / (1 - Math.abs(2 * middle - 1)), middle];
+};
+/** Тот же по яркости цвет, но оттенка `accent`. От бесцветного `accent` и он станет серым. */
+export function tinted(hex, accent) {
+  const [, own, middle] = toned(parts(hex).map((value) => value / 255));
+  const [turn, strong] = toned(parts(accent).map((value) => value / 255));
+  const full = own * Math.min(1, Math.max(0, (strong - 0.12) / 0.3));
+  const reach = full * Math.min(middle, 1 - middle);
+  const at = (shift) => {
+    const place = (shift + turn / 30) % 12;
+    return Math.round((middle - reach * Math.max(-1, Math.min(place - 3, 9 - place, 1))) * 255).toString(16).padStart(2, "0");
+  };
+  return `#${at(0)}${at(8)}${at(4)}`;
+}
+/** Обычные темы нарисованы под мятный цвет. С другим они меняют оттенок целиком, а не только кнопки. */
+const CALM = ["ground", "panel", "raised", "line", "text", "soft"];
+const SCENE = ["stage", "tile", "round", "round-hover", "clock", "plate", "shade", "logo", "base-open"];
 
 // ------------------------------------------------------------------ тема одной строкой
 
-const pickMore = (more) => Object.fromEntries(MORE.map(([name]) => [name, more?.[name]]).filter(([, color]) => isColor(color)));
+const pickMore = (more) => Object.fromEntries(NAMES.map((name) => [name, more?.[name]]).filter(([, color]) => isColor(color)));
 const within = (value, most, usual) => (Number.isFinite(value) ? Math.round(Math.min(most, Math.max(0, value))) : usual);
 
 /** Фон, которому можно верить: незнакомое становится обычным. */
@@ -88,7 +109,7 @@ export function themeCode({ name, ground, text, accent, more }, paper = null) {
 const nameOf = (name) => (typeof name === "string" && [...name].slice(0, 30).join("").trim()) || "Без имени";
 
 export function readTheme(code) {
-  const rich = /^p2theme2:([\w-]{1,6000})$/.exec(code.trim());
+  const rich = /^p2theme2:([\w-]{1,20000})$/.exec(code.trim());
   if (rich) {
     try {
       const bytes = Uint8Array.from(atob(rich[1].replaceAll("-", "+").replaceAll("_", "/")), (letter) => letter.charCodeAt(0));
@@ -245,19 +266,65 @@ function fontOf(font) {
   return { round: 'ui-rounded, "Nunito", "Varela Round", "Comfortaa", "Quicksand", "Arial Rounded MT Bold", system-ui, sans-serif', serif: 'ui-serif, "Noto Serif", Georgia, "Times New Roman", serif', mono: 'ui-monospace, "Cascadia Mono", "Noto Sans Mono", "DejaVu Sans Mono", Consolas, monospace' }[font] ?? "";
 }
 
+const BASES = ["#f0b45c", "#a9c1f5", "#f2a59a", "#d7b9ee", "#d9d48a"];
+const near = (one, two) => parts(one).reduce((sum, value, index) => sum + Math.abs(value - parts(two)[index]), 0) < 60;
+
+let probe;
+/** Каким этот цвет сейчас виден, вида #rrggbb. */
+export function shown(name) {
+  probe ??= Object.assign(document.createElement("i"), { hidden: true });
+  if (!probe.isConnected) document.body.append(probe);
+  probe.style.color = `var(${css(name)})`;
+  const seen = getComputedStyle(probe).color;
+  // «rgb(1, 2, 3)» или, если цвет смешанный, «color(srgb 0.1 0.2 0.3)».
+  const scale = seen.startsWith("color(") ? 255 : 1;
+  return `#${seen.match(/[\d.]+(e-\d+)?/g).slice(0, 3).map((value) => Math.round(value * scale).toString(16).padStart(2, "0")).join("")}`;
+}
+/** Выбранный главный цвет обычной темы: готовый или любой свой. */
+export const colorOf = ({ accent }) => (isColor(accent) ? accent : ACCENTS.find(([id]) => id === known(ACCENTS, accent))[2]);
+
+/** Та же тема с другим главным цветом. Оттенки за ним идут, а цвета, выбранные отдельно, остаются. */
+export function recolored(theme, accent) {
+  const follow = (color) => (near(color, tinted(color, theme.accent)) ? tinted(color, accent) : color);
+  const { "on-mint": _, lit, ...more } = theme.more ?? {};
+  return { ...theme, ground: follow(theme.ground), text: follow(theme.text), accent, more: Object.fromEntries(Object.entries(more).map(([name, color]) => [name, CALM.includes(name) && isColor(color) ? follow(color) : color])) };
+}
+
+/** Нынешнее оформление. */
+export const worn = () => now;
+
 /** Применяет оформление ко всей странице. Незнакомое значение — это обычное. */
 export function dress(design) {
   now = { ...PLAIN, ...(design ?? now) };
   const root = document.documentElement;
   const own = (now.own ?? []).find((one) => one.id === now.theme && isPalette(one));
-  const drawn = own && colors(own);
-  for (const name of NAMES) drawn ? root.style.setProperty(`--${name}`, drawn[name]) : root.style.removeProperty(`--${name}`);
   const theme = own ? (light(own.ground) > 0.35 ? "light" : "dark") : known(THEMES, now.theme);
-  const bold = own ? own.accent : ACCENTS.find(([id]) => id === known(ACCENTS, now.accent))[2];
-  const lit = contrast(bold, "#08110f") >= 4.5 ? bold : mix(bold, "#ffffff", 0.55);
-  root.style.setProperty("--lit", lit);
-  root.style.setProperty("--on-lit", ink(lit));
+  const chosen = !own && isColor(now.accent) ? now.accent : "";
+  // Сначала всё обычное: от него считаются оттенки.
+  for (const name of ["accent", "ground", "text", "on-lit", ...NAMES]) root.style.removeProperty(css(name));
   Object.assign(root.dataset, { theme: theme === "system" ? (system.matches ? "light" : "dark") : theme, accent: known(ACCENTS, now.accent) });
+  const usual = getComputedStyle(root);
+  const bold = own ? own.accent : colorOf(now);
+  const made = {};
+  if (own || bold !== ACCENTS[0][2]) {
+    for (const name of [...(own ? [] : CALM), ...SCENE]) {
+      const color = usual.getPropertyValue(css(name)).trim();
+      if (isColor(color)) made[name] = tinted(color, bold);
+    }
+  }
+  if (chosen) Object.assign(made, { accent: chosen, "on-mint": ink(chosen) });
+  const lit = isColor(own?.more?.lit) ? own.more.lit : contrast(bold, "#08110f") >= 4.5 ? bold : mix(bold, "#ffffff", 0.55);
+  Object.assign(made, { lit, "on-lit": ink(lit) });
+  // Метка первой базы — главного цвета: с остальными её путать нельзя.
+  BASES.forEach((color, index) => { if (near(color, lit)) made[`base${index + 1}`] = "#8fd6d6"; });
+  if (own) Object.assign(made, colors(own), { accent: own.accent }, pickMore(own.more));
+  for (const [name, color] of Object.entries(made)) root.style.setProperty(css(name), color);
+  if (own) {
+    for (const [back, words] of Object.entries(ON)) {
+      if (!isColor(own.more?.[back])) continue;
+      for (const name of words) if (!isColor(own.more[name])) root.style.setProperty(css(name), readable(shown(name), own.more[back]));
+    }
+  }
   for (const [name, on] of Object.entries({ dense: now.dense, bubbles: now.bubbles, sides: now.bubbles && now.sides, "no-faces": !now.faces, names: now.names, square: now.square, spread: now.spread })) root.classList.toggle(name, Boolean(on));
   root.style.fontSize = `${(16 * Math.min(SIZES[1], Math.max(SIZES[0], now.size || 100))) / 100}px`;
   root.style.fontFamily = fontOf(now.font);

@@ -17,8 +17,12 @@ use parking_lot::Mutex;
 #[cfg(not(target_os = "android"))]
 use crate::channels::Channels;
 use crate::cues::Cues;
+#[cfg(not(target_os = "android"))]
+use crate::devices::look;
 use crate::dsp::{Equalizer, Limiter};
-use crate::{Cue, FRAME, Mixer, VoiceChain, list_devices, to_i16};
+#[cfg(target_os = "android")]
+use crate::list_devices as look;
+use crate::{Cue, FRAME, Mixer, VoiceChain, to_i16};
 
 #[cfg(target_os = "android")]
 #[path = "engine_android.rs"]
@@ -307,7 +311,7 @@ fn control_loop(
             Ok(Command::Refresh) | Err(RecvTimeoutError::Timeout) => {}
         }
 
-        let devices = list_devices();
+        let devices = look();
         if known.as_ref().is_some_and(|k| *k != devices) {
             (shared.callbacks.devices_changed)();
         }

@@ -60,6 +60,17 @@ jobs:
           mkdir out
           find target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.exe' -o -name '*.sig' \) -exec cp {} out/ \;
           ls -l out
+      # По этой карте запись о вылете превращается в имена функций. В выпуск она не входит.
+      - name: Найти карту программы
+        if: runner.os == 'Windows'
+        shell: bash
+        run: mkdir map && find target/release/build -name p2call.map -exec cp {} map/ \; && ls -l map/p2call.map
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: map-windows
+          path: map
+          if-no-files-found: error
       - name: Установить, запустить и удалить
         if: runner.os == 'Windows'
         shell: pwsh
@@ -137,6 +148,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
+          pattern: "{desktop-*,android}"
           merge-multiple: true
       - name: Внутри файлов нет чужих ключей и адресов
         run: .github/check-files.sh files

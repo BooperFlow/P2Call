@@ -28,7 +28,7 @@ pub use keys::Guard;
 pub use model::*;
 pub use open::{OPEN, picture as qr_code};
 pub use p2c_audio::Cue;
-pub use p2c_audio::list_devices;
+pub use p2c_audio::{computer_sound, list_devices};
 pub use p2c_calls as calls;
 pub use p2c_direct::Scope;
 pub use p2c_net::explain;

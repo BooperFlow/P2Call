@@ -40,7 +40,28 @@ fn forget_host() {
 /// Id псевдоустройства «весь звук компьютера, кроме самого P2Call».
 pub(crate) const SYSTEM_EXCEPT_SELF: &str = "system-except-self";
 
+/// Звуковые устройства. Можно звать из любого потока.
+///
+/// На Windows опрос переводит свой поток в однопоточный режим COM и так его и оставляет.
+/// Достанься такой поток потом библиотеке звонков, она аварийно закрыла бы всю программу. Поэтому
+/// поток здесь свой и дальше опроса не живёт.
 pub fn list_devices() -> AudioDevices {
+    #[cfg(windows)]
+    return std::thread::Builder::new()
+        .name("audio-devices".into())
+        .spawn(|| {
+            let _ = wasapi::initialize_mta();
+            look()
+        })
+        .ok()
+        .and_then(|asked| asked.join().ok())
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    look()
+}
+
+/// То же самое для потока, который занимается только звуком.
+pub(crate) fn look() -> AudioDevices {
     let host = host();
     let default_input = host.default_input_device().and_then(|d| id_of(&d));
     let default_output = host.default_output_device().and_then(|d| id_of(&d));
@@ -64,19 +85,23 @@ pub fn list_devices() -> AudioDevices {
         result.outputs = devices.filter_map(|d| describe(&d, default_output.as_deref())).collect();
     }
 
+    result.loopbacks.extend(computer_sound());
+    result
+}
+
+/// Звук компьютера без голосов из звонка, если система умеет его отдать. Устройства ради этого
+/// не перебираем: на Windows это бывает долго.
+pub fn computer_sound() -> Option<AudioDevice> {
     // В Linux звук отдельных программ отдаёт только PulseAudio или PipeWire.
     #[cfg(target_os = "linux")]
-    let separable = host.id() == cpal::HostId::PulseAudio;
+    let separable = host().id() == cpal::HostId::PulseAudio;
     #[cfg(not(target_os = "linux"))]
     let separable = cfg!(windows);
-    if separable {
-        result.loopbacks.push(AudioDevice {
-            id: SYSTEM_EXCEPT_SELF.into(),
-            name: "Звук компьютера".into(),
-            is_default: true,
-        });
-    }
-    result
+    separable.then(|| AudioDevice {
+        id: SYSTEM_EXCEPT_SELF.into(),
+        name: "Звук компьютера".into(),
+        is_default: true,
+    })
 }
 
 fn is_monitor(id: &str) -> bool {

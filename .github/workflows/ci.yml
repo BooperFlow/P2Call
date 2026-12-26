@@ -121,6 +121,12 @@ jobs:
       - run: rustup component add clippy
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Окна стрима открываются и закрываются по кругу
+        shell: pwsh
+        run: |
+          cargo build -p p2call --example frames --features custom-protocol
+          & target/debug/examples/frames.exe
+          if ($LASTEXITCODE) { throw "код $LASTEXITCODE" }
       - run: cargo tauri build --debug --bundles nsis
       - name: Установить, запустить и удалить
         shell: pwsh

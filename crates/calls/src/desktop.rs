@@ -529,6 +529,19 @@ impl CallEngine {
         }
     }
 
+    /// Только экраны и окна. Камеры и звук не трогаем: их драйверы на Windows отвечают долго, а
+    /// показу экрана они ни к чему.
+    pub async fn screens() -> Result<Vec<VideoSource>> {
+        #[cfg(windows)]
+        return Ok(tokio::task::spawn_blocking(crate::windows_screen::sources).await?);
+        #[cfg(not(windows))]
+        if under_wayland() {
+            Ok(vec![portal_choice()])
+        } else {
+            Ok(Self::video_sources().await?.screens)
+        }
+    }
+
     /// Экраны, окна и камеры. Опрос устройств медленный, поэтому уходит из рабочих потоков.
     pub async fn video_sources() -> Result<VideoSources> {
         let listed = tokio::task::spawn_blocking(NTgCalls::get_media_devices).await?;

@@ -314,6 +314,8 @@ pub enum Ask {
         device: String,
         on: bool,
     },
+    /// Что можно показать и отдаст ли система свой звук.
+    Screens,
     VideoSources,
     VideoCards,
     // Настройки
@@ -359,7 +361,9 @@ pub enum Ask {
     },
     /// Дать послушать, как звучат действия.
     TryCue,
+    /// Из чего выбирают в настройках звука. Отвечает сразу, а устройства — отдельно.
     Sound,
+    Devices,
     MicTest {
         on: bool,
     },
@@ -378,6 +382,9 @@ pub enum Ask {
     RingScreen {
         ask: bool,
     },
+    /// Записи о вылетах, если они были.
+    Crashes,
+    ForgetCrashes,
     CheckUpdate,
     InstallUpdate,
     OpenLink {
@@ -395,6 +402,7 @@ struct Choice<T> {
 #[tauri::command]
 pub async fn ask(window: tauri::WebviewWindow, ask: Ask) -> Result<Value, String> {
     let app = App::get().ok_or("приложение ещё запускается")?;
+    mark(&ask);
     answer(app, &window, ask).await.map_err(|error| p2c_core::explain(&error))
 }
 
@@ -609,6 +617,10 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Camera { device } => json!(voice.camera(device).await?),
         Ask::Stream { request } => json!(voice.stream(request).await?),
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
+        Ask::Screens => {
+            let sound = tokio::task::spawn_blocking(p2c_core::computer_sound);
+            json!({ "screens": voice.screens().await?, "sound": sound.await? })
+        }
         Ask::VideoSources => json!(voice.video_sources().await?),
         Ask::VideoCards => json!(voice.video_cards().await?),
 
@@ -624,7 +636,8 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::SetDesign { design } => json!(core.set_design(design)?),
         Ask::AddWall { data } => json!(core.add_wall(&share::read_paste(&data)?)?),
         Ask::TryCue => json!(voice.audio.play(Cue::Message, core.settings().cues.volume)),
-        Ask::Sound => sound().await?,
+        Ask::Sound => sound(),
+        Ask::Devices => json!(tokio::task::spawn_blocking(p2c_core::list_devices).await?),
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),
         Ask::Bars { light } => {
             #[cfg(target_os = "android")]
@@ -637,6 +650,12 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Autostart { on } => autostart(app, on)?,
         Ask::Background { ask } => background(ask).await?,
         Ask::RingScreen { ask } => ring_screen(ask).await?,
+        Ask::Crashes => crashes(),
+        Ask::ForgetCrashes => {
+            #[cfg(not(target_os = "android"))]
+            crate::crash::forget()?;
+            done
+        }
         Ask::CheckUpdate => json!(update::check(app).await?),
         Ask::InstallUpdate => json!(update::install(app).await?),
         Ask::OpenLink { url } => {
@@ -651,8 +670,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
 }
 
 /// Устройства, пресеты и виды шумоподавления для настроек.
-async fn sound() -> Result<Value> {
-    let devices = tokio::task::spawn_blocking(p2c_core::list_devices).await?;
+fn sound() -> Value {
     let presets = Preset::ALL.map(|preset| Choice {
         value: preset.processing(),
         label: preset.label(),
@@ -674,8 +692,46 @@ async fn sound() -> Result<Value> {
         let (_, height, fps) = quality.dimensions();
         json!({ "value": quality, "label": format!("{height}p, {fps} к/с") })
     });
-    Ok(json!({ "devices": devices, "presets": presets, "noise": noise, "qualities": qualities }))
+    json!({ "presets": presets, "noise": noise, "qualities": qualities })
 }
+
+#[cfg(not(target_os = "android"))]
+fn crashes() -> Value {
+    json!(crate::crash::report())
+}
+
+/// О вылетах на телефоне Android рассказывает сам.
+#[cfg(target_os = "android")]
+fn crashes() -> Value {
+    json!("")
+}
+
+/// Отмечает то, на чём бывают вылеты.
+#[cfg(not(target_os = "android"))]
+fn mark(ask: &Ask) {
+    let step = match ask {
+        Ask::Screens => "список экранов",
+        Ask::Stream { request: Some(_) } => "начало стрима",
+        Ask::Stream { request: None } => "конец стрима",
+        Ask::Watch { on: true, .. } => "просмотр стрима",
+        Ask::Watch { on: false, .. } => "конец просмотра",
+        Ask::PopOut { .. } => "окно стрима",
+        Ask::PopIn { .. } | Ask::CloseWindow => "закрытие окна стрима",
+        Ask::Camera { .. } => "камера",
+        Ask::VideoSources => "список камер",
+        Ask::VideoCards => "видеокарты",
+        Ask::Devices => "звуковые устройства",
+        Ask::Call { .. } | Ask::Join { .. } | Ask::Accept | Ask::Resume { .. } => {
+            "начало разговора"
+        }
+        Ask::Leave => "конец разговора",
+        _ => return,
+    };
+    crate::crash::step(step);
+}
+
+#[cfg(target_os = "android")]
+fn mark(_: &Ask) {}
 
 #[cfg(not(target_os = "android"))]
 fn autostart(app: &App, on: Option<bool>) -> Result<Value> {

@@ -21,11 +21,11 @@ use p2c_calls::{
     VideoFrame, VideoInput, VideoSize,
 };
 use p2c_crypto::{Offer, PublicKey, Received};
-use p2c_shared::{AudioSettings, MicLevel, StreamQuality, VideoCard, VideoSources};
+use p2c_shared::{AudioSettings, MicLevel, StreamQuality, VideoCard, VideoSource, VideoSources};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::core::{Core, Online};
@@ -379,9 +379,16 @@ impl Voice {
         CallEngine::video_sources().await
     }
 
-    pub async fn video_cards(&self) -> Result<Vec<VideoCard>> {
+    pub async fn screens(&self) -> Result<Vec<VideoSource>> {
         self.calls()?;
-        CallEngine::video_cards().await
+        CallEngine::screens().await
+    }
+
+    /// Видеокарты опрашиваются долго и на ходу не меняются, поэтому спрашиваем один раз.
+    pub async fn video_cards(&self) -> Result<Vec<VideoCard>> {
+        static CARDS: OnceCell<Vec<VideoCard>> = OnceCell::const_new();
+        self.calls()?;
+        CARDS.get_or_try_init(CallEngine::video_cards).await.cloned()
     }
 
     /// Кадр для интерфейса: `camera` и `screen` — свои, `v<номер>` — чужой.

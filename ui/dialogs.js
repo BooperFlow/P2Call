@@ -275,13 +275,17 @@ export function baseCard(id) {
 
 // ------------------------------------------------------------------ стрим
 
+let starting = false;
+
 export async function startStream() {
-  const [found, known, sound] = await Promise.all([please("video_sources"), please("settings"), please("sound")]);
+  if (starting) return;
+  starting = true;
+  const [found, known, sound] = await Promise.all([please("screens"), please("settings"), please("sound")]).finally(() => (starting = false));
   if (!found || !known || !sound) return;
   const options = known.value;
   const { screens } = found.value;
   if (!screens.length) return notice(app.platform === "linux" ? "Показ экрана работает только в сеансе Wayland: его выбирают на экране входа в систему" : "Показать экран не получится: система не дала ни одного источника", true);
-  const loopback = sound.value.devices.loopbacks.find((device) => device.is_default) ?? sound.value.devices.loopbacks[0];
+  const loopback = found.value.sound;
   let chosen = screens[0].id;
   const choices = h("div.choices", screens.map((screen) => h("button.choice", {
     type: "button", "aria-pressed": String(screen.id === chosen),
@@ -305,12 +309,17 @@ export async function startStream() {
 
 // ------------------------------------------------------------------ настройки
 
+let opening = false;
+
 export async function settings() {
   const android = app.platform === "android";
-  const [known, sound, start, allowed, rings, cards] = await Promise.all([please("settings"), please("sound"), please("autostart", { on: null }), please("background", { ask: false }), please("ring_screen", { ask: false }), android ? null : please("video_cards")]);
+  // Второе нажатие, пока окошко готовится, открыло бы ещё одно.
+  if (opening) return;
+  opening = true;
+  const [known, sound] = await Promise.all([please("settings"), please("sound")]).finally(() => (opening = false));
   if (!known || !sound) return;
   const options = known.value;
-  const { devices, presets, noise } = sound.value;
+  const { presets, noise } = sound.value;
   let saving = Promise.resolve();
   const save = () => (saving = saving.then(() => please("set_settings", { settings: options })));
   const { audio } = options;
@@ -318,7 +327,19 @@ export async function settings() {
   const check = (label, about, value, onchange) => h("label.check", h("input", { type: "checkbox", checked: value, onchange: (event) => onchange(event.target.checked) }), h("span", h("span", label), about && h("div.soft.small", about)));
   const flag = (label, about, host, name) => check(label, about, host[name], (on) => { host[name] = on; save(); });
   const pick = (label, list, value, onchange) => h("label.field", label, h("select", { onchange: (event) => onchange(event.target.value) }, list.map(([id, title]) => h("option", { value: id, selected: id === value }, title))));
-  const device = (label, list, name) => pick(label, [["", "Как в системе"], ...list.map((one) => [one.id, one.name])], audio[name] ?? "", (id) => { audio[name] = id || null; save(); });
+  /** Часть окошка, которую система готовит не сразу: окошко её не ждёт. */
+  const later = (asking, waiting, draw) => {
+    const host = h("div.stack", { "aria-busy": "true" }, waiting);
+    asking.then((got) => { host.replaceChildren(...[draw(got?.value)].flat().filter(Boolean)); host.removeAttribute("aria-busy"); });
+    return host;
+  };
+  const wait = (label) => h("label.field", label, h("select", { disabled: true }, h("option", "Ищем…")));
+  const device = (label, list, name) => {
+    const chosen = audio[name] ?? "";
+    // Выбранное могли отключить: показываем это, а не чужое имя.
+    const gone = chosen && !list.some((one) => one.id === chosen) ? [[chosen, "Выбранное раньше — сейчас не подключено"]] : [];
+    return pick(label, [["", "Как в системе"], ...list.map((one) => [one.id, one.name]), ...gone], chosen, (id) => { audio[name] = id || null; save(); });
+  };
   const range = (label, host, name, { min, max, step, unit, scale = 1 }) => {
     const shown = h("span");
     const input = h("input", { type: "range", min, max, step, oninput: () => show(), onchange: () => { host[name] = input.value / scale; markPreset(); save(); } });
@@ -419,26 +440,43 @@ export async function settings() {
     base.signed ? face(base.me) : icon("people"),
     h("div.grow", h("div.cut", base.signed ? base.me.name : "Вход не выполнен"), badge(base.id) || h("div.soft.small.cut", base.name)), icon("gear"))));
 
+  // Записи о вылетах никуда сами не уходят: их можно прочитать и переслать самому.
+  const crashes = h("section", { hidden: true });
+  please("crashes").then((got) => {
+    const report = got?.value?.trim().split("\n").slice(-10).map((line) => line.replace(/^\d+/, (time) => new Date(time * 1000).toLocaleString("ru"))).join("\n");
+    if (!report) return;
+    crashes.hidden = false;
+    crashes.append(h("h3", "Вылеты"), h("p.soft", "Приложение закрывалось само. Перешлите эту запись тому, кто чинит P2Call: в ней только коды ошибок и названия библиотек, личного нет."),
+      h("details", h("summary", "Показать запись"), h("p.code.small", report)),
+      h("div.actions", button("Скопировать", () => copied(report)), button("Забыть", async () => { if (await please("forget_crashes")) crashes.hidden = true; })));
+  });
+  const starts = !android && check("Запускать вместе с системой", null, false, (on) => please("autostart", { on }));
+  if (starts) {
+    const box = starts.querySelector("input");
+    box.disabled = true;
+    please("autostart", { on: null }).then((got) => { box.checked = Boolean(got?.value); box.disabled = false; });
+  }
   const dialog = open("Настройки", [
     h("div.stack", h("h3", "Аккаунты и базы"), bases, h("div.actions", button("Подключить ещё одну базу", () => { dialog.close(); newBase(); }))),
     h("section", h("h3", "Оформление"), lookButton(() => dialog.close())),
-    h("section", h("h3", "Микрофон"), !android && [device("Микрофон", devices.inputs, "input"), device("Наушники или колонки", devices.outputs, "output")],
+    h("section", h("h3", "Микрофон"), !android && later(please("devices"), [wait("Микрофон"), wait("Наушники или колонки")], (devices) => [device("Микрофон", devices?.inputs ?? [], "input"), device("Наушники или колонки", devices?.outputs ?? [], "output")]),
       range("Общая громкость", audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 }),
       presetList, h("details", h("summary", "Настроить самому"), h("div.stack", { class: "deep" }, fine)),
       h("details", h("summary", "Эквалайзер микрофона"), h("div.stack", { class: "deep" }, voiceTone.part)),
       h("details", h("summary", "Эквалайзер наушников"), h("div.stack", { class: "deep" }, heardTone.part)),
       mixer,
       h("div.meter", { "aria-hidden": "true" }, bar), h("div.actions", test)),
-    !android && h("section", h("h3", "Стримы"), encoder(cards?.value ?? [], options.encoder ?? "")),
+    !android && h("section", h("h3", "Стримы"), later(please("video_cards"), wait("Чем сжимать видео"), (cards) => encoder(cards ?? [], options.encoder ?? ""))),
     h("section", h("h3", "Звуки"), cueSettings()),
     h("section", h("h3", "Уведомления"), flag("Сообщать о новых сообщениях", null, options, "notify"), flag("Показывать текст сообщения", "Его увидит каждый, кто смотрит на ваш экран", options, "notify_text"),
       android
-        ? rings?.value === false && [h("p.soft", "Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление."), h("div.actions", button("Разрешить звонок на весь экран", () => please("ring_screen", { ask: true })))]
+        ? later(please("ring_screen", { ask: false }), null, (rings) => rings === false && [h("p.soft", "Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление."), h("div.actions", button("Разрешить звонок на весь экран", () => please("ring_screen", { ask: true })))])
         : [check("Звенеть, когда вам звонят", null, options.ring_sound, (on) => { options.ring_sound = app.ringSound = on; save(); }), flag("Подсвечивать приложение, когда вам звонят", "Кнопка в панели задач и значок у часов мигают, пока вы не ответите", options, "ring_flash")]),
     h("section", h("h3", android ? "Работа в фоне" : "Запуск"), android
-      ? [flag("Оставаться на связи", "Без этого звонки приходят, только пока приложение открыто", options, "background"), allowed?.value === false && button("Разрешить работу в фоне", () => please("background", { ask: true }))]
-      : [check("Запускать вместе с системой", null, start?.value, (on) => please("autostart", { on })), flag("Сразу прятаться в трей", null, options, "start_hidden"), flag("При закрытии окна оставаться на связи", null, options, "tray")]),
+      ? [flag("Оставаться на связи", "Без этого звонки приходят, только пока приложение открыто", options, "background"), later(please("background", { ask: false }), null, (allowed) => allowed === false && button("Разрешить работу в фоне", () => please("background", { ask: true })))]
+      : [starts, flag("Сразу прятаться в трей", null, options, "start_hidden"), flag("При закрытии окна оставаться на связи", null, options, "tray")]),
     h("section", h("h3", "Обновления"), update, flag("Скачивать обновления самому", null, options, "auto_update")),
+    crashes,
     h("section", h("h3", "Безопасность"), h("p.soft", guard), h("p.soft", "Во время звонка собеседники видят IP-адреса друг друга: соединение прямое.")),
   ], {
     wide: true,

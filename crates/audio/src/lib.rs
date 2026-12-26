@@ -21,10 +21,10 @@ mod resample;
 mod speech;
 
 #[cfg(target_os = "android")]
-pub use android::list_devices;
+pub use android::{computer_sound, list_devices};
 pub use cues::Cue;
 #[cfg(not(target_os = "android"))]
-pub use devices::list_devices;
+pub use devices::{computer_sound, list_devices};
 pub use dsp::VoiceChain;
 pub use engine::{AudioCallbacks, AudioEngine};
 pub use mixer::Mixer;

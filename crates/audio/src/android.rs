@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use jni::objects::{GlobalRef, JByteBuffer, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong};
 use jni::{JNIEnv, JavaVM};
-use p2c_shared::AudioDevices;
+use p2c_shared::{AudioDevice, AudioDevices};
 use parking_lot::Mutex;
 
 struct Java {
@@ -73,6 +73,10 @@ pub fn list_devices() -> AudioDevices {
         tracing::warn!("список устройств: {error:#}");
         AudioDevices::default()
     })
+}
+
+pub fn computer_sound() -> Option<AudioDevice> {
+    list_devices().loopbacks.into_iter().next()
 }
 
 /// Вызывается, когда гарнитуру подключили или отключили.

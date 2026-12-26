@@ -123,17 +123,19 @@
     rename_channel: ({ channel, title }) => { state.bases.flatMap((one) => one.servers).flatMap((server) => server.channels).find((one) => one.id === channel).name = title; change({}); },
     set_nav: ({ nav }) => { settings.nav = nav; },
     try_cue: () => null,
+    crashes: () => window.mock.crashes ?? "",
     view: ({ base: home, chat }) => { const own = state.bases.find((one) => one.id === home); const known = own?.chats.find((one) => `dm:${one.id}` === chat) ?? own?.servers.flatMap((server) => server.channels).find((one) => `ch:${one.id}` === chat); if (known?.unread) { known.unread = 0; change({}); } },
     set_settings: (args) => { settings = args.settings; },
     mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: [0.05, 0.8, 0.3, 0] }),
     set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),
     set_look: ({ base: home, tint, about }) => dressUp(home, { tint, about }),
     sound: () => ({
-      devices: { inputs: [device("mic", "Микрофон USB")], outputs: [device("out", "Наушники")], loopbacks: [device("loop", "Звук системы")] },
       presets: [{ value: processing, label: "Чистый голос", description: "Подходит почти всем" }, { value: { ...processing, noise: "maximum", gate: true }, label: "Шумное место", description: "Кафе, улица, вентилятор" }],
       noise: [{ value: "neural", label: "Нейросеть", description: "Убирает почти любой шум" }, { value: "maximum", label: "Максимум", description: "Для очень шумных мест" }],
       qualities: [{ value: "P720F30", label: "720p, 30 к/с" }, { value: "P1080F60", label: "1080p, 60 к/с" }],
     }),
+    devices: () => window.mock.slow.then(() => ({ inputs: [device("mic", "Микрофон USB")], outputs: [device("out", "Наушники")], loopbacks: [device("loop", "Звук системы")] })),
+    screens: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], sound: device("loop", "Звук системы") }),
     volume: () => null,
     window: () => ({ device: "da", can_pin: query.get("os") === "windows", ...look }),
     full: ({ on }) => { look.full = on; },
@@ -144,8 +146,8 @@
     own_devices: () => [{ id: "d1", key: "", created: now, seen: now, current: true }, { id: "d2", key: "", created: now, seen: now, current: false }],
     autostart: () => false,
     background: () => false,
-    video_cards: () => window.mock.cards ?? [{ id: "cuda:0", name: "NVIDIA GeForce RTX 3060", compresses: true }, { id: "vaapi:0", name: "Intel", compresses: false }],
-    video_sources: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], cameras: window.mock.cameras ?? [{ id: "cam", name: "Камера" }], problem: null }),
+    video_cards: () => window.mock.slow.then(() => window.mock.cards ?? [{ id: "cuda:0", name: "NVIDIA GeForce RTX 3060", compresses: true }, { id: "vaapi:0", name: "Intel", compresses: false }]),
+    video_sources: () => ({ screens: [], cameras: window.mock.cameras ?? [{ id: "cam", name: "Камера" }], problem: null }),
     safety: () => ({ code: "12345 67890 12345 67890 12345 67890", devices: 1, trust: "changed" }),
     call: ({ user }) => change({ call: callWith({ user: base.chats.find((one) => one.id === user), server: null, channel: null, title: "Анна", phase: "calling", since: null }) }),
     join: () => change({ call: callWith({ people: [inCall(anna, { live: true }), inCall(boris, { linked: false, muted: true })] }) }),
@@ -247,6 +249,8 @@
   const listeners = new Map();
   const emit = (name, payload) => listeners.get(name)?.forEach((listener) => listener({ payload }));
   window.mock = {
+    // Медленная система: списки устройств и видеокарт ждут этого.
+    slow: Promise.resolve(),
     calls: [], shared, state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
     fromPhone: (who, text, minutes) => {
@@ -273,7 +277,7 @@
           shared.arrive({ additionalData: args.letter, getBuffer: () => frame(320, 180) });
           return new Uint8Array([1]).buffer;
         }
-        return structuredClone(answers[name]?.(inner) ?? null);
+        return structuredClone((await answers[name]?.(inner)) ?? null);
       },
     },
     event: { listen: async (name, listener) => { listeners.set(name, [...(listeners.get(name) ?? []), listener]); return () => {}; } },

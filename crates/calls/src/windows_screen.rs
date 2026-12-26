@@ -269,6 +269,10 @@ fn film(
     let item = find(&input.device)?;
     let mut size = item.Size()?;
     let mut painter = Painter::new()?;
+    // Библиотека съёмки пользуется той же видеокартой из своих потоков.
+    let shared = painter.context.cast::<ID3D11Multithread>()?;
+    // SAFETY: вызов без условий; прежнее значение не нужно.
+    let _ = unsafe { shared.SetMultithreadProtected(true) };
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&painter.shared, FORMAT, 2, size)?;
     let session = Session(pool.clone(), pool.CreateCaptureSession(&item)?);
     // Рамку вокруг экрана разрешают убрать только новые версии системы.

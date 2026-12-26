@@ -108,10 +108,10 @@ function brand() {
   const svg = make("svg", { viewBox: "0 0 1024 1024", class: "brand", "aria-hidden": "true" });
   svg.append(
     make("rect", { width: 1024, height: 1024, rx: 232, class: "plate" }),
-    make("path", { d: "M348 676 676 348", stroke: "#5fe0b0", "stroke-width": 64, "stroke-linecap": "round" }),
-    make("circle", { cx: 330, cy: 694, r: 118, fill: "#f4f1e8" }),
-    make("circle", { cx: 694, cy: 330, r: 118, fill: "#5fe0b0" }),
-    make("path", { d: "M250 440a240 240 0 0 1 190-190M774 584a240 240 0 0 1-190 190", fill: "none", stroke: "#f4f1e8", "stroke-width": 52, "stroke-linecap": "round" }),
+    make("path", { d: "M348 676 676 348", class: "line", "stroke-width": 64 }),
+    make("circle", { cx: 330, cy: 694, r: 118, class: "two" }),
+    make("circle", { cx: 694, cy: 330, r: 118, class: "one" }),
+    make("path", { d: "M250 440a240 240 0 0 1 190-190M774 584a240 240 0 0 1-190 190", class: "arcs", "stroke-width": 52 }),
   );
   return svg;
 }
