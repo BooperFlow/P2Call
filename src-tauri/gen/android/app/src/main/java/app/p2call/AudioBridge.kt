@@ -82,15 +82,15 @@ object AudioBridge {
 
     private val AudioDeviceInfo.label: String
         get() = when (type) {
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> app.getString(R.string.phone_speaker)
-            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> app.getString(R.string.phone_earpiece)
-            AudioDeviceInfo.TYPE_BUILTIN_MIC -> app.getString(R.string.phone_microphone)
-            AudioDeviceInfo.TYPE_WIRED_HEADSET -> app.getString(R.string.wired_headset)
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> app.getString(R.string.wired_headphones)
-            AudioDeviceInfo.TYPE_HDMI -> app.getString(R.string.hdmi)
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> app.words(R.string.phone_speaker)
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> app.words(R.string.phone_earpiece)
+            AudioDeviceInfo.TYPE_BUILTIN_MIC -> app.words(R.string.phone_microphone)
+            AudioDeviceInfo.TYPE_WIRED_HEADSET -> app.words(R.string.wired_headset)
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> app.words(R.string.wired_headphones)
+            AudioDeviceInfo.TYPE_HDMI -> app.words(R.string.hdmi)
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ->
-                app.getString(R.string.music_quality, productName)
-            else -> if (isUsb) app.getString(R.string.usb_device, productName) else "$productName"
+                app.words(R.string.music_quality, productName)
+            else -> if (isUsb) app.words(R.string.usb_device, productName) else "$productName"
         }
 
     /** Чем привычнее устройство для разговора, тем раньше оно в списке. */
@@ -140,7 +140,7 @@ object AudioBridge {
         }
         val loopbacks = JSONArray()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            loopbacks.put(entry(APP_AUDIO, app.getString(R.string.app_audio), true))
+            loopbacks.put(entry(APP_AUDIO, app.words(R.string.app_audio), true))
         }
         return JSONObject()
             .put("inputs", list(inputs()))

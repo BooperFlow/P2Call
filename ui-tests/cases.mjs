@@ -1586,8 +1586,10 @@ export default {
       await page.click("dialog button[type=submit]");
       await page.until("!!document.querySelector(\"button[aria-label='Автоудаление: 15 минут']\")");
       assert.deepEqual((await page.called("set_timer")).map(({ seconds }) => seconds), [86400, 900]);
-      await page.run("void mock.event('gone', { base: mock.base, chat: 'dm:anna', ids: ['x'] })");
-      await page.until("window.mock.calls.filter(([n]) => n === 'history').length > 1");
+      const gone = await page.run("document.querySelector('.message:last-of-type').dataset.id");
+      await page.run(`void mock.event('gone', { base: mock.base, chat: 'dm:anna', ids: ['${gone}'] })`);
+      await page.until(`!document.querySelector('.message[data-id="${gone}"]')`);
+      assert.equal((await page.called("history")).length, 1, "лишний раз переписку не перечитывают");
     }
   },
 

@@ -19,6 +19,7 @@ mod tray;
 mod update;
 #[cfg(not(target_os = "android"))]
 mod windows;
+mod words;
 
 use std::sync::Once;
 

@@ -13,6 +13,7 @@ use zbus::{Connection, MatchRule, MessageStream, message::Type};
 
 use super::Note;
 use crate::app::{App, Choice};
+use crate::words::say;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -66,9 +67,10 @@ pub async fn show(note: &Note) -> Result<()> {
         // Звучит само приложение: о вызове до самого ответа, о сообщении — как выбрал человек.
         ("suppress-sound", Value::from(true)),
     ]);
+    let (open, accept, decline) = (say("Открыть"), say("Ответить"), say("Отклонить"));
     let actions: &[&str] = match note.ring {
-        true => &["default", "Открыть", "accept", "Ответить", "decline", "Отклонить"],
-        false => &["default", "Открыть"],
+        true => &["default", &open, "accept", &accept, "decline", &decline],
+        false => &["default", &open],
     };
     // Звонок висит, пока на него не ответят; остальное убирает сам рабочий стол.
     let wait = if note.ring { 0i32 } else { -1 };

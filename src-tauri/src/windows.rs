@@ -36,7 +36,7 @@ pub fn pop_out(app: &App, device: &str, pinned: bool) -> Result<()> {
     let person = call.people.iter().find(|one| one.device == device && one.stream.is_some());
     let name = &person.context("Этот стрим сейчас не идёт")?.person.name;
     let window = WebviewWindowBuilder::new(&handle, &label, WebviewUrl::App("stream.html".into()))
-        .title(format!("{name}: стрим"))
+        .title(format!("{name}: {}", crate::words::say("стрим")))
         .inner_size(800.0, 450.0)
         .min_inner_size(240.0, 135.0)
         .background_color(Color(0, 0, 0, 255))

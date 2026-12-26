@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::app::App;
 use crate::share;
 use crate::update;
+use crate::words::say;
 
 #[derive(Deserialize)]
 #[serde(tag = "name", content = "args", rename_all = "snake_case", deny_unknown_fields)]
@@ -415,20 +416,27 @@ pub enum Ask {
     OpenLink {
         url: String,
     },
+    /// Выбранный язык; пусто — его ещё не выбирали.
+    Language,
+    /// `quiet` — страница только что открылась и уже на этом языке.
+    SetLanguage {
+        language: String,
+        quiet: bool,
+    },
 }
 
 #[derive(Serialize)]
 struct Choice<T> {
     value: T,
-    label: &'static str,
-    description: &'static str,
+    label: String,
+    description: String,
 }
 
 #[tauri::command]
 pub async fn ask(window: tauri::WebviewWindow, ask: Ask) -> Result<Value, String> {
     let app = App::get().ok_or("приложение ещё запускается")?;
     mark(&ask);
-    answer(app, &window, ask).await.map_err(|error| p2c_core::explain(&error))
+    answer(app, &window, ask).await.map_err(|error| say(&p2c_core::explain(&error)))
 }
 
 /// Кадр видео, которого у зрителя ещё не было; пустой ответ — нового так и не дождались. Большой кадр приходит
@@ -506,7 +514,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
     let done = Value::Null;
     Ok(match ask {
         Ask::Start => json!({
-            "state": core.state(),
+            "state": crate::app::told(core.state()),
             "platform": std::env::consts::OS,
             "version": env!("CARGO_PKG_VERSION"),
             "visible": app.is_visible(),
@@ -515,7 +523,13 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             "popped": popped(app),
             "can_pin": can_pin(),
         }),
-        Ask::State => json!(core.state()),
+        Ask::State => json!(crate::app::told(core.state())),
+        Ask::Language => json!(crate::words::language()),
+        Ask::SetLanguage { language, quiet } => {
+            crate::words::choose(&language)?;
+            app.new_language(quiet);
+            done
+        }
         Ask::Unlock => {
             core.unlock();
             done
@@ -663,9 +677,9 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
         Ask::Screens => {
             let sound = tokio::task::spawn_blocking(p2c_core::computer_sound);
-            json!({ "screens": voice.screens().await?, "sound": sound.await? })
+            json!({ "screens": named(json!(voice.screens().await?)), "sound": named(json!(sound.await?)) })
         }
-        Ask::VideoSources => json!(voice.video_sources().await?),
+        Ask::VideoSources => named(json!(voice.video_sources().await?)),
         Ask::VideoCards => json!(voice.video_cards().await?),
 
         Ask::Volume { user, stream, value } => json!(core.set_volume(&user, stream, value)?),
@@ -713,17 +727,36 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
     })
 }
 
+/// Переводит названия источников, которые придумало само приложение: «Экран 1», «Звук компьютера».
+fn named(mut value: Value) -> Value {
+    match &mut value {
+        Value::Array(list) => list.iter_mut().for_each(|one| *one = named(one.take())),
+        Value::Object(fields) => {
+            for (key, one) in fields.iter_mut() {
+                *one = match one {
+                    Value::String(text) if ["name", "problem"].contains(&key.as_str()) => {
+                        json!(say(text))
+                    }
+                    _ => named(one.take()),
+                };
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
 /// Устройства, пресеты и виды шумоподавления для настроек.
 fn sound() -> Value {
     let presets = Preset::ALL.map(|preset| Choice {
         value: preset.processing(),
-        label: preset.label(),
-        description: preset.description(),
+        label: say(preset.label()),
+        description: say(preset.description()),
     });
     let noise = NoiseSuppression::ALL.map(|noise| Choice {
         value: noise,
-        label: noise.label(),
-        description: noise.description(),
+        label: say(noise.label()),
+        description: say(noise.description()),
     });
     let qualities = [
         StreamQuality::P480F30,
@@ -734,7 +767,7 @@ fn sound() -> Value {
     ]
     .map(|quality| {
         let (_, height, fps) = quality.dimensions();
-        json!({ "value": quality, "label": format!("{height}p, {fps} к/с") })
+        json!({ "value": quality, "label": say(&format!("{height}p, {fps} к/с")) })
     });
     json!({ "presets": presets, "noise": noise, "qualities": qualities })
 }

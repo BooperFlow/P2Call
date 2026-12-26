@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="call_channel">Laufendes Gespräch</string>
+    <string name="call_channel_about">Wird während des Gesprächs angezeigt</string>
+    <string name="ring_channel">Eingehende Anrufe</string>
+    <string name="messages_channel">Nachrichten</string>
+    <string name="link_channel">Verbindung im Hintergrund</string>
+    <string name="link_channel_about">Nötig, damit Anrufe und Nachrichten auch bei geschlossener App ankommen</string>
+    <string name="link_title">P2Call ist verbunden</string>
+    <string name="link_text">Anrufe und Nachrichten kommen auch bei geschlossener App an</string>
+    <string name="mute">Mikrofon stummschalten</string>
+    <string name="unmute">Mikrofon einschalten</string>
+    <string name="calling">Anruf läuft…</string>
+    <string name="microphone_off">Mikrofon ist aus</string>
+    <string name="sharing_screen">Bildschirm wird geteilt</string>
+    <string name="phone_speaker">Telefonlautsprecher</string>
+    <string name="phone_earpiece">Hörer (am Ohr)</string>
+    <string name="phone_microphone">Telefonmikrofon</string>
+    <string name="wired_headset">Kabel-Headset</string>
+    <string name="wired_headphones">Kabelkopfhörer</string>
+    <string name="usb_device">USB: %s</string>
+    <string name="hdmi">HDMI</string>
+    <string name="music_quality">%s: klarer Ton, Telefonmikrofon</string>
+    <string name="app_audio">App-Ton</string>
+    <string name="phone_screen">Telefonbildschirm</string>
+    <string name="front_camera">Frontkamera</string>
+    <string name="back_camera">Hauptkamera</string>
+    <string name="other_camera">Kamera %s</string>
+    <string name="ring_about">Ruft dich in P2Call an</string>
+    <string name="ring_accept">Annehmen</string>
+    <string name="ring_decline">Ablehnen</string>
+    <string name="ring_hang_up">Auflegen</string>
+    <string name="ring_talking">Gespräch läuft</string>
+</resources>

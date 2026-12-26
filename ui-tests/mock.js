@@ -127,6 +127,8 @@
       if (login !== "vera") throw "Такого человека нет";
       return "vera";
     },
+    language: () => new URLSearchParams(location.search).get("lang") ?? "ru",
+    set_language: () => {},
     settings: () => structuredClone(settings),
     set_design: ({ design }) => { settings.design = design; },
     add_wall: () => "11111111-2222-4333-8444-555555555555",

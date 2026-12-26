@@ -45,9 +45,9 @@ class LinkService : Service() {
 
     private fun notification(): Notification {
         val channel = NotificationChannel(
-            CHANNEL, getString(R.string.link_channel), NotificationManager.IMPORTANCE_MIN,
+            CHANNEL, words(R.string.link_channel), NotificationManager.IMPORTANCE_MIN,
         )
-        channel.description = getString(R.string.link_channel_about)
+        channel.description = words(R.string.link_channel_about)
         channel.setShowBadge(false)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val open = PendingIntent.getActivity(
@@ -57,8 +57,8 @@ class LinkService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_message)
-            .setContentTitle(getString(R.string.link_title))
-            .setContentText(getString(R.string.link_text))
+            .setContentTitle(words(R.string.link_title))
+            .setContentText(words(R.string.link_text))
             .setContentIntent(open)
             .setColor(getColor(R.color.accent))
             .setOngoing(true)
@@ -81,6 +81,9 @@ class LinkService : Service() {
             memory(context).edit().putBoolean("stay", stay).apply()
             if (stay) resume(context) else context.stopService(Intent(context, LinkService::class.java))
         }
+
+        /** Служба, которая уже работает, покажет уведомление заново, на новом языке. */
+        fun rename(context: Context) = resume(context)
 
         fun resume(context: Context) {
             if (!wanted(context)) return

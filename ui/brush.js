@@ -4,6 +4,7 @@ import { PLAIN, dress, isPalette, shown, worn } from "./design.js";
 import { h, tool } from "./dom.js";
 import { ask, please } from "./link.js";
 import { GROUPS, colorsAt } from "./palette.js";
+import { tr } from "./words.js";
 
 const MAIN = ["ground", "text", "accent"];
 const section = new Map(GROUPS.flatMap(([title, list]) => list.map(([name]) => [name, title])));
@@ -14,7 +15,7 @@ const setColor = (made, name, value) => { (MAIN.includes(name) ? made : made.mor
 function colorRow(made, [name, label], on, done) {
   const title = `${section.get(name)}: ${label}`;
   const input = h("input", { type: "color", "aria-label": title, oninput: () => { on(); setColor(made(), name, input.value); show(); }, onchange: () => done() });
-  const back = tool("back", `${title} — подобрать автоматически`, () => { on(); delete made().more[name]; show(); done(); });
+  const back = tool("back", tr`${title} — подобрать автоматически`, () => { on(); delete made().more[name]; show(); done(); });
   const row = h("div.row.color", h("span.grow", label), back, input);
   let show = () => {};
   return { row, refresh: () => { input.value = shown(name); back.hidden = MAIN.includes(name) || !made().more[name]; }, listen: (work) => (show = work) };
@@ -28,7 +29,7 @@ export function colorList(made, show) {
     const host = h("details", { ontoggle: () => host.open && rows.forEach(({ refresh }) => refresh()) }, h("summary", title), h("div.rows", rows.map(({ row }) => row)));
     return { title, host, rows };
   });
-  const find = h("input", { type: "text", placeholder: "Найти: облачко, кнопка, значок…", "aria-label": "Найти цвет", autocomplete: "off", spellcheck: false, oninput: () => {
+  const find = h("input", { type: "text", placeholder: tr("Найти: облачко, кнопка, значок…"), "aria-label": tr("Найти цвет"), autocomplete: "off", spellcheck: false, oninput: () => {
     const words = find.value.trim().toLowerCase();
     for (const { title, host, rows } of parts) {
       let any = false;
@@ -46,7 +47,7 @@ export function colorList(made, show) {
 /** Тема, которая выглядит точно как сейчас: с неё начинают, когда красят обычную. */
 function same() {
   const more = Object.fromEntries(["panel", "raised", "line", "soft", "on-mint", "warm", "bad", "lit"].map((name) => [name, shown(name)]));
-  return { id: `own-${crypto.randomUUID()}`, name: "Моя раскраска", ground: shown("ground"), text: shown("text"), accent: shown("accent"), more };
+  return { id: `own-${crypto.randomUUID()}`, name: tr("Моя раскраска"), ground: shown("ground"), text: shown("text"), accent: shown("accent"), more };
 }
 
 let stop = null;
@@ -100,20 +101,20 @@ export async function brush() {
   const list = h("div.rows");
   const button = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
   const toggle = button("", () => { picking = !picking; draw(); });
-  const undo = button("Шаг назад", () => { made = past.pop(); show(); save(); });
-  const bar = h("div.brush", { role: "region", "aria-label": "Раскраска" }, hint, list, h("div.actions", toggle, undo, button("Готово", () => stop(), "main")));
+  const undo = button(tr("Шаг назад"), () => { made = past.pop(); show(); save(); });
+  const bar = h("div.brush", { role: "region", "aria-label": tr("Раскраска") }, hint, list, h("div.actions", toggle, undo, button(tr("Готово"), () => stop(), "main")));
   const box = h("div.brush-box", { hidden: true });
 
   function draw() {
     document.documentElement.classList.toggle("brushing", picking);
-    toggle.textContent = picking ? "Открыть другое место" : "Выбирать цвета";
+    toggle.textContent = picking ? tr("Открыть другое место") : tr("Выбирать цвета");
     if (!picking) {
       list.replaceChildren();
       rows = [];
       box.hidden = true;
-      hint.textContent = "Приложение работает как обычно. Откройте нужный чат, окошко или звонок и нажмите «Выбирать цвета».";
+      hint.textContent = tr("Приложение работает как обычно. Откройте нужный чат, окошко или звонок и нажмите «Выбирать цвета».");
     } else if (!rows.length) {
-      hint.textContent = `Нажмите на то, что хотите перекрасить.${first.theme === "system" && !before ? " Раскрашенная тема одна и та же днём и ночью." : ""}`;
+      hint.textContent = tr`Нажмите на то, что хотите перекрасить.${first.theme === "system" && !before ? tr(" Раскрашенная тема одна и та же днём и ночью.") : ""}`;
     }
   }
 
@@ -128,7 +129,7 @@ export async function brush() {
     const found = colorsAt(target);
     rows = found.map((one) => ({ one, ...colorRow(() => made, one, remember, save) }));
     rows.forEach(({ listen }) => listen(show));
-    hint.textContent = "Цвета этого места: сначала самого элемента, ниже — того, что вокруг.";
+    hint.textContent = tr("Цвета этого места: сначала самого элемента, ниже — того, что вокруг.");
     list.replaceChildren(...rows.map(({ row, one }, index) => (index && section.get(one[0]) !== section.get(rows[index - 1].one[0]) ? h("div.rows", h("div.soft.small", section.get(one[0])), row) : row)));
     list.scrollTop = 0;
     show();

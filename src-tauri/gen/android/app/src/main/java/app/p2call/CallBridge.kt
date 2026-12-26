@@ -218,15 +218,15 @@ object CallBridge {
         }
         for (id in ids) {
             val name = when (facing(manager, id)) {
-                CameraCharacteristics.LENS_FACING_FRONT -> app.getString(R.string.front_camera)
-                CameraCharacteristics.LENS_FACING_BACK -> app.getString(R.string.back_camera)
-                else -> app.getString(R.string.other_camera, id)
+                CameraCharacteristics.LENS_FACING_FRONT -> app.words(R.string.front_camera)
+                CameraCharacteristics.LENS_FACING_BACK -> app.words(R.string.back_camera)
+                else -> app.words(R.string.other_camera, id)
             }
             val twins = cameras.objects().count { it.getString("name").startsWith(name) }
             cameras.put(source(id, if (twins == 0) name else "$name ${twins + 1}"))
         }
         return JSONObject()
-            .put("screens", JSONArray().put(source("screen", app.getString(R.string.phone_screen))))
+            .put("screens", JSONArray().put(source("screen", app.words(R.string.phone_screen))))
             .put("cameras", cameras)
             .toString()
     }

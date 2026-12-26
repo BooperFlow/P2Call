@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="call_channel">Trwająca rozmowa</string>
+    <string name="call_channel_about">Widoczne podczas rozmowy</string>
+    <string name="ring_channel">Połączenia przychodzące</string>
+    <string name="messages_channel">Wiadomości</string>
+    <string name="link_channel">Połączenie w tle</string>
+    <string name="link_channel_about">Potrzebne, aby rozmowy i wiadomości docierały, gdy aplikacja jest zamknięta</string>
+    <string name="link_title">P2Call jest połączony</string>
+    <string name="link_text">Rozmowy i wiadomości dotrą, nawet gdy aplikacja jest zamknięta</string>
+    <string name="mute">Wycisz mikrofon</string>
+    <string name="unmute">Włącz mikrofon</string>
+    <string name="calling">Dzwonimy…</string>
+    <string name="microphone_off">Mikrofon wyłączony</string>
+    <string name="sharing_screen">Trwa pokaz ekranu</string>
+    <string name="phone_speaker">Głośnik telefonu</string>
+    <string name="phone_earpiece">Słuchawka telefonu (przy uchu)</string>
+    <string name="phone_microphone">Mikrofon telefonu</string>
+    <string name="wired_headset">Przewodowy zestaw słuchawkowy</string>
+    <string name="wired_headphones">Słuchawki przewodowe</string>
+    <string name="usb_device">USB: %s</string>
+    <string name="hdmi">HDMI</string>
+    <string name="music_quality">%s: czysty dźwięk, mikrofon telefonu</string>
+    <string name="app_audio">Dźwięk aplikacji</string>
+    <string name="phone_screen">Ekran telefonu</string>
+    <string name="front_camera">Przednia kamera</string>
+    <string name="back_camera">Główna kamera</string>
+    <string name="other_camera">Kamera %s</string>
+    <string name="ring_about">Dzwoni do Ciebie w P2Call</string>
+    <string name="ring_accept">Odbierz</string>
+    <string name="ring_decline">Odrzuć</string>
+    <string name="ring_hang_up">Rozłącz</string>
+    <string name="ring_talking">Trwa rozmowa</string>
+</resources>

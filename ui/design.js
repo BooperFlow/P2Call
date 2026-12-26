@@ -2,17 +2,18 @@
 
 import { PATHS } from "./dom.js";
 import { NAMES, ON, css } from "./palette.js";
+import { tr } from "./words.js";
 
-export const THEMES = [["system", "Как в системе"], ["dark", "Тёмная"], ["black", "Чёрная"], ["light", "Светлая"]];
-export const ACCENTS = [["mint", "Мятный", "#5fe0b0"], ["sky", "Голубой", "#7fc4ff"], ["violet", "Сиреневый", "#c4b0ff"], ["rose", "Розовый", "#ff9fbf"], ["amber", "Янтарный", "#f5c156"], ["plain", "Спокойный", "#dfe5e1"]];
-export const PATTERNS = [["", "Без узора"], ["doodle", "Рисунки"], ["dots", "Точки"], ["grid", "Клетка"], ["waves", "Волны"], ["cells", "Соты"], ["stars", "Звёзды"], ["cross", "Крестики"], ["glow", "Сияние"]];
-export const FONTS = [["", "Как в системе"], ["round", "Округлый"], ["serif", "С засечками"], ["mono", "Моноширинный"], ["own", "Другой, по названию"]];
+export const THEMES = [["system", tr("Как в системе")], ["dark", tr("Тёмная")], ["black", tr("Чёрная")], ["light", tr("Светлая")]];
+export const ACCENTS = [["mint", tr("Мятный"), "#5fe0b0"], ["sky", tr("Голубой"), "#7fc4ff"], ["violet", tr("Сиреневый"), "#c4b0ff"], ["rose", tr("Розовый"), "#ff9fbf"], ["amber", tr("Янтарный"), "#f5c156"], ["plain", tr("Спокойный"), "#dfe5e1"]];
+export const PATTERNS = [["", tr("Без узора")], ["doodle", tr("Рисунки")], ["dots", tr("Точки")], ["grid", tr("Клетка")], ["waves", tr("Волны")], ["cells", tr("Соты")], ["stars", tr("Звёзды")], ["cross", tr("Крестики")], ["glow", tr("Сияние")]];
+export const FONTS = [["", tr("Как в системе")], ["round", tr("Округлый")], ["serif", tr("С засечками")], ["mono", tr("Моноширинный")], ["own", tr("Другой, по названию")]];
 /** Готовые фоны: цвета и узор. */
 export const READY = [
-  ["Рассвет", ["#f7b267", "#f4845f", "#b5476b", "#5b3a8c"], "doodle"], ["Море", ["#0f4c5c", "#1b7f8c", "#5fb7b0", "#163a5f"], "waves"],
-  ["Сад", ["#d4e7a1", "#8fc98a", "#5aa88b", "#dbe9b7"], "doodle"], ["Сирень", ["#cdb4f6", "#8f7ae5", "#5a4bb8", "#e6a9dc"], "stars"],
-  ["Ночь", ["#101a35", "#26345f", "#432e63", "#0c1226"], "stars"], ["Хвоя", ["#0d2b24", "#1c4a3c", "#2f6b4f", "#0b1f1c"], "cells"],
-  ["Песок", ["#efe3cd", "#e0c9a0"], "cross"], ["Уголь", ["#1b1d20", "#33373d"], "dots"],
+  [tr("Рассвет"), ["#f7b267", "#f4845f", "#b5476b", "#5b3a8c"], "doodle"], [tr("Море"), ["#0f4c5c", "#1b7f8c", "#5fb7b0", "#163a5f"], "waves"],
+  [tr("Сад"), ["#d4e7a1", "#8fc98a", "#5aa88b", "#dbe9b7"], "doodle"], [tr("Сирень"), ["#cdb4f6", "#8f7ae5", "#5a4bb8", "#e6a9dc"], "stars"],
+  [tr("Ночь"), ["#101a35", "#26345f", "#432e63", "#0c1226"], "stars"], [tr("Хвоя"), ["#0d2b24", "#1c4a3c", "#2f6b4f", "#0b1f1c"], "cells"],
+  [tr("Песок"), ["#efe3cd", "#e0c9a0"], "cross"], [tr("Уголь"), ["#1b1d20", "#33373d"], "dots"],
 ];
 export const SIZES = [85, 140];
 export const PLAIN = { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", paper: null, papers: {}, spread: false, font: "", text: 100, radius: 14, clear: 0, sides: false, faces: true, names: false, square: false, own: [] };
@@ -106,7 +107,7 @@ export function themeCode({ name, ground, text, accent, more }, paper = null) {
   return `p2theme2:${btoa(String.fromCharCode(...new TextEncoder().encode(about))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`;
 }
 
-const nameOf = (name) => (typeof name === "string" && [...name].slice(0, 30).join("").trim()) || "Без имени";
+const nameOf = (name) => (typeof name === "string" && [...name].slice(0, 30).join("").trim()) || tr("Без имени");
 
 export function readTheme(code) {
   const rich = /^p2theme2:([\w-]{1,20000})$/.exec(code.trim());
@@ -165,7 +166,7 @@ const pictures = new Map();
 
 async function loadPicture(id, blur) {
   const data = await window.__TAURI__.core.invoke("wall", { id });
-  if (!data.byteLength) throw new Error("картинки фона нет");
+  if (!data.byteLength) throw new Error(tr("картинки фона нет"));
   const blob = new Blob([data]);
   return URL.createObjectURL(blur ? await soften(blob, blur) : blob);
 }

@@ -3074,8 +3074,6 @@ dependencies = [
 [[package]]
 name = "ntgcalls-sys"
 version = "4.0.0-rc03"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "883106001012acacf6d4583643c5a4be98274c7e399fc50ab18beb5cdffc26a3"
 dependencies = [
  "ureq",
  "zip",

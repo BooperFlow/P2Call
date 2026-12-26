@@ -2,6 +2,7 @@
 
 import { h, icon } from "./dom.js";
 import { ask, notice, please } from "./link.js";
+import { tr } from "./words.js";
 
 /** Громкость человека или его стрима. Меняется сразу, пока ползунок ведут. */
 export function volume(label, person, stream, known) {
@@ -68,7 +69,7 @@ document.addEventListener("keydown", (event) => {
 window.addEventListener("blur", closeMenu);
 window.addEventListener("resize", closeMenu);
 
-export const cannotPin = () => notice("В этом сеансе Linux окно закрепляет только система: нажмите Alt+Пробел в окне стрима и выберите «Всегда сверху»");
+export const cannotPin = () => notice(tr("В этом сеансе Linux окно закрепляет только система: нажмите Alt+Пробел в окне стрима и выберите «Всегда сверху»"));
 
 /** Прячет кнопки и курсор, пока мышь не трогают. Возвращает функцию, которая всё отменяет. */
 export function hideWhenIdle(host) {

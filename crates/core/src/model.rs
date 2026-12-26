@@ -483,6 +483,8 @@ pub struct Alert {
     pub chat: String,
     pub title: String,
     pub text: String,
+    /// `text` — слова собеседника, а не наши.
+    pub quote: bool,
 }
 
 /// Кто где сидит: устройство → что оно сообщило.

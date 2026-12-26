@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="call_channel">Поточна розмова</string>
+    <string name="call_channel_about">Показується, поки ви розмовляєте</string>
+    <string name="ring_channel">Вхідні дзвінки</string>
+    <string name="messages_channel">Повідомлення</string>
+    <string name="link_channel">Зв’язок у фоні</string>
+    <string name="link_channel_about">Потрібен, щоб дзвінки й повідомлення надходили, коли застосунок закрито</string>
+    <string name="link_title">P2Call на зв’язку</string>
+    <string name="link_text">Дзвінки й повідомлення надійдуть, навіть якщо застосунок закрито</string>
+    <string name="mute">Вимкнути мікрофон</string>
+    <string name="unmute">Увімкнути мікрофон</string>
+    <string name="calling">Телефонуємо…</string>
+    <string name="microphone_off">Мікрофон вимкнено</string>
+    <string name="sharing_screen">Триває показ екрана</string>
+    <string name="phone_speaker">Динамік телефону</string>
+    <string name="phone_earpiece">Розмовний динамік (біля вуха)</string>
+    <string name="phone_microphone">Мікрофон телефону</string>
+    <string name="wired_headset">Дротова гарнітура</string>
+    <string name="wired_headphones">Дротові навушники</string>
+    <string name="usb_device">USB: %s</string>
+    <string name="hdmi">HDMI</string>
+    <string name="music_quality">%s: чистий звук, мікрофон телефону</string>
+    <string name="app_audio">Звук застосунків</string>
+    <string name="phone_screen">Екран телефону</string>
+    <string name="front_camera">Передня камера</string>
+    <string name="back_camera">Основна камера</string>
+    <string name="other_camera">Камера %s</string>
+    <string name="ring_about">Телефонує вам у P2Call</string>
+    <string name="ring_accept">Відповісти</string>
+    <string name="ring_decline">Відхилити</string>
+    <string name="ring_hang_up">Покласти слухавку</string>
+    <string name="ring_talking">Триває розмова</string>
+</resources>

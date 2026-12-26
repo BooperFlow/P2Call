@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tauri::image::Image;
-use tauri::menu::MenuBuilder;
+use tauri::menu::{Menu, MenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, UserAttentionType};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::app::App;
 use crate::windows::MAIN;
+use crate::words::say;
 
 /// С этим ключом программу запускает система, а не человек.
 pub const AUTOSTART: &str = "--autostart";
@@ -24,13 +25,23 @@ static UNREAD: AtomicU32 = AtomicU32::new(0);
 /// Номер вызова, о котором сейчас мигаем; ноль — не мигаем.
 static FLASH: AtomicU32 = AtomicU32::new(0);
 
-pub fn start(app: &AppHandle, app_state: &Arc<App>) -> Result<()> {
-    let menu = MenuBuilder::new(app)
-        .text("open", "Открыть P2Call")
-        .text("mute", "Включить или выключить микрофон")
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    MenuBuilder::new(app)
+        .text("open", say("Открыть P2Call"))
+        .text("mute", say("Включить или выключить микрофон"))
         .separator()
-        .text("quit", "Выйти")
-        .build()?;
+        .text("quit", say("Выйти"))
+        .build()
+}
+
+/// Меню на новом языке.
+pub fn rename(app: &AppHandle) -> Result<()> {
+    let tray = app.tray_by_id(ID).context("значка нет")?;
+    Ok(tray.set_menu(Some(menu(app)?))?)
+}
+
+pub fn start(app: &AppHandle, app_state: &Arc<App>) -> Result<()> {
+    let menu = menu(app)?;
     let core = app_state.core.clone();
     TrayIconBuilder::with_id(ID)
         .icon(app.default_window_icon().context("нет значка программы")?.clone())

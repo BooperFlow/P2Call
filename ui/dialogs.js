@@ -1,16 +1,17 @@
 // Окошки: люди, серверы, шифрование, стрим и настройки.
 
-import { h, icon, tool } from "./dom.js";
+import { h, icon, languages, tool } from "./dom.js";
 import { channels, equalizer } from "./equalizer.js";
 import { crestPart, face, lookPart, showFace } from "./faces.js";
 import { appearance, lookButton } from "./look.js";
 import { volume } from "./tiles.js";
 import { app, ask, badge, baseOf, connection, copied, credentials, dm, handle, notice, openChat, please } from "./app.js";
 import { OPEN, forgetFriend, openCard } from "./open.js";
+import { locale, tr } from "./words.js";
 
 export function open(title, parts, { wide = false, onclose } = {}) {
   const dialog = h("dialog", { class: wide ? "wide" : "", "aria-label": title, onclick: (event) => { if (event.target === dialog) dialog.close(); } });
-  dialog.append(h("div.inner", h("div.top", h("h2", title), tool("close", "Закрыть", () => dialog.close())), parts));
+  dialog.append(h("div.inner", h("div.top", h("h2", title), tool("close", tr("Закрыть"), () => dialog.close())), parts));
   dialog.addEventListener("close", () => {
     dialog.remove();
     onclose?.();
@@ -48,7 +49,7 @@ export const button = (label, onclick, extra = "") => h("button.button", { type:
 export function confirmed(title, about, yes, kind = "danger") {
   return new Promise((resolve) => {
     let answer = false;
-    const dialog = open(title, [h("p.soft", about), h("div.actions", button("Отмена", () => dialog.close()), button(yes, () => { answer = true; dialog.close(); }, kind))], { onclose: () => resolve(answer) });
+    const dialog = open(title, [h("p.soft", about), h("div.actions", button(tr("Отмена"), () => dialog.close()), button(yes, () => { answer = true; dialog.close(); }, kind))], { onclose: () => resolve(answer) });
   });
 }
 
@@ -56,7 +57,7 @@ export function confirmed(title, about, yes, kind = "danger") {
 
 export function newPerson({ id: base }) {
   const login = text({ autocapitalize: "off", maxLength: 25 });
-  form("Написать человеку", h("label.field", "Логин", login), "Найти", async () => openChat(dm({ base, id: await ask("add_contact", { base, login: login.value }) })));
+  form(tr("Написать человеку"), h("label.field", tr("Логин"), login), tr("Найти"), async () => openChat(dm({ base, id: await ask("add_contact", { base, login: login.value }) })));
 }
 
 /** `device` — если человек сейчас в разговоре. */
@@ -74,20 +75,20 @@ export async function personCard(person, device) {
     if (base === OPEN || (await please("open_chat", { base, user: person.id }))) openChat(dm(person));
   });
   const forget = act(async () => {
-    if (await confirmed(`Удалить переписку с ${person.name}?`, "Она исчезнет с этого устройства. У собеседника останется.", "Удалить")) please("remove_contact", { base, user: person.id });
+    if (await confirmed(tr`Удалить переписку с ${person.name}?`, tr("Она исчезнет с этого устройства. У собеседника останется."), tr("Удалить"))) please("remove_contact", { base, user: person.id });
   });
   const blocked = Boolean(chat?.blocked);
   const dialog = open(person.name, [
     h("div.row", showFace(person, "large"), h("div.grow", h("div.soft.cut", handle(person)), person.look?.about && h("div.about", person.look.about)), badge(base)),
-    got && [volume("Громкость голоса", person, false, got.value), volume("Громкость стрима", person, true, got.value)],
+    got && [volume(tr("Громкость голоса"), person, false, got.value), volume(tr("Громкость стрима"), person, true, got.value)],
     chat && !chat.asks && h("label.row", h("input", { type: "checkbox", checked: Boolean(chat.hidden), onchange: (event) => please("hide_address", { base, user: person.id, hidden: event.target.checked }) }),
-      h("span.grow", "Прятать мой IP-адрес от этого человека", h("div.soft.small", baseOf(base).detour ? "Соединяться будем только через медиасервер." : "Нужен свой медиасервер: без него соединиться не получится."))),
+      h("span.grow", tr("Прятать мой IP-адрес от этого человека"), h("div.soft.small", baseOf(base).detour ? tr("Соединяться будем только через медиасервер.") : tr("Нужен свой медиасервер: без него соединиться не получится.")))),
     h("div.actions",
-      app.chat !== dm(person) && button("Написать", talk),
-      chat && button("Фон чата", act(() => appearance(dm(person)))),
-      button("Проверить шифрование", act(() => safety(person))),
-      button(blocked ? "Разблокировать" : "Заблокировать", act(() => please("set_blocked", { base, user: person.id, blocked: !blocked }))),
-      chat && (base === OPEN ? button("Удалить друга", act(() => forgetFriend(person)), "danger") : button("Удалить переписку", forget, "danger"))),
+      app.chat !== dm(person) && button(tr("Написать"), talk),
+      chat && button(tr("Фон чата"), act(() => appearance(dm(person)))),
+      button(tr("Проверить шифрование"), act(() => safety(person))),
+      button(blocked ? tr("Разблокировать") : tr("Заблокировать"), act(() => please("set_blocked", { base, user: person.id, blocked: !blocked }))),
+      chat && (base === OPEN ? button(tr("Удалить друга"), act(() => forgetFriend(person)), "danger") : button(tr("Удалить переписку"), forget, "danger"))),
   ]);
 }
 
@@ -103,61 +104,61 @@ export async function safety(person) {
     }
   };
   const state = {
-    verified: "Вы сверили этот код. Если у собеседника появится новое устройство, приложение остановит переписку и предупредит вас.",
-    changed: "После сверки у собеседника появилось новое устройство. Спросите о нём лично: если он ничего не менял, не продолжайте разговор.",
-    unchecked: "Сравните код голосом или при встрече. Если у вас обоих он одинаковый, между вами никто не встал.",
+    verified: tr("Вы сверили этот код. Если у собеседника появится новое устройство, приложение остановит переписку и предупредит вас."),
+    changed: tr("После сверки у собеседника появилось новое устройство. Спросите о нём лично: если он ничего не менял, не продолжайте разговор."),
+    unchecked: tr("Сравните код голосом или при встрече. Если у вас обоих он одинаковый, между вами никто не встал."),
   }[trust];
-  const dialog = open(`Шифрование с ${person.name}`, [
+  const dialog = open(tr`Шифрование с ${person.name}`, [
     h("p", state),
     h("div.code", code),
     h("p.soft.small", base === OPEN
-      ? "Код меняется, только если у кого-то из вас появился новый ключ, а тогда и познакомиться нужно заново."
-      : `Устройств у собеседника: ${devices}. Код меняется, когда у кого-то из вас добавляется или исчезает устройство.`),
-    h("div.actions", button("Скопировать", () => copied(code)),
-      trust === "changed" && button("Доверять без сверки", mark(false, "Новый ключ принят")),
-      trust === "verified" ? button("Снять отметку", mark(false, "Отметка снята")) : button("Коды совпали", mark(true, "Собеседник проверен"), "main")),
+      ? tr("Код меняется, только если у кого-то из вас появился новый ключ, а тогда и познакомиться нужно заново.")
+      : tr`Устройств у собеседника: ${devices}. Код меняется, когда у кого-то из вас добавляется или исчезает устройство.`),
+    h("div.actions", button(tr("Скопировать"), () => copied(code)),
+      trust === "changed" && button(tr("Доверять без сверки"), mark(false, tr("Новый ключ принят"))),
+      trust === "verified" ? button(tr("Снять отметку"), mark(false, tr("Отметка снята"))) : button(tr("Коды совпали"), mark(true, tr("Собеседник проверен")), "main")),
   ]);
 }
 
 // ------------------------------------------------------------------ серверы
 
 export function newServer({ id: base }) {
-  const [invite, title] = [text({ autocapitalize: "off", placeholder: "Код приглашения" }), text({ maxLength: 60, placeholder: "Например, Друзья" })];
-  form("Войти на сервер", h("label.field", "Приглашение", invite), "Войти", () => ask("join_server", { base, invite: invite.value }))
-    .querySelector(".inner").append(h("section", h("h3", "Или создайте свой"), h("form.stack", {
+  const [invite, title] = [text({ autocapitalize: "off", placeholder: tr("Код приглашения") }), text({ maxLength: 60, placeholder: tr("Например, Друзья") })];
+  form(tr("Войти на сервер"), h("label.field", tr("Приглашение"), invite), tr("Войти"), () => ask("join_server", { base, invite: invite.value }))
+    .querySelector(".inner").append(h("section", h("h3", tr("Или создайте свой")), h("form.stack", {
       onsubmit: async (event) => {
         event.preventDefault();
         const dialog = event.target.closest("dialog");
         if (await please("create_server", { base, title: title.value })) dialog.close();
       },
-    }, h("label.field", "Название", title), h("div.actions", h("button.button", { type: "submit" }, "Создать сервер")))));
+    }, h("label.field", tr("Название"), title), h("div.actions", h("button.button", { type: "submit" }, tr("Создать сервер"))))));
 }
 
 export function newChannel(server) {
   const title = text({ maxLength: 60 });
-  const kind = h("select", h("option", { value: "text" }, "Только чат"), h("option", { value: "voice" }, "Голос, стримы и чат"));
-  form(`Новый канал в «${server.name}»`, [h("label.field", "Название", title), h("label.field", "Что в нём", kind)], "Создать канал",
+  const kind = h("select", h("option", { value: "text" }, tr("Только чат")), h("option", { value: "voice" }, tr("Голос, стримы и чат")));
+  form(tr`Новый канал в «${server.name}»`, [h("label.field", tr("Название"), title), h("label.field", tr("Что в нём"), kind)], tr("Создать канал"),
     () => ask("create_channel", { base: server.base, server: server.id, title: title.value, kind: kind.value }));
 }
 
 export function renameChannel(server, channel) {
   const title = text({ maxLength: 60, value: channel.name });
-  form("Переименовать канал", h("label.field", "Название", title), "Сохранить", () => ask("rename_channel", { base: server.base, channel: channel.id, title: title.value }));
+  form(tr("Переименовать канал"), h("label.field", tr("Название"), title), tr("Сохранить"), () => ask("rename_channel", { base: server.base, channel: channel.id, title: title.value }));
   title.select();
 }
 
 /** Код и как его передать. */
 function invitation(server) {
   const code = h("div.code", server.invite);
-  const part = h("div.stack", h("p.soft", "Передайте код. На сервер входят через «+» в полосе слева. Подойдёт он тем, у кого подключена эта же база."), code,
-    h("div.actions", server.mine && button("Сменить код", async () => {
+  const part = h("div.stack", h("p.soft", tr("Передайте код. На сервер входят через «+» в полосе слева. Подойдёт он тем, у кого подключена эта же база.")), code,
+    h("div.actions", server.mine && button(tr("Сменить код"), async () => {
       const got = await please("renew_invite", { base: server.base, server: server.id });
       if (got) code.textContent = got.value;
-    }), button("Скопировать", () => copied(code.textContent), "main")));
+    }), button(tr("Скопировать"), () => copied(code.textContent), "main")));
   return { part, code };
 }
 
-export const inviteCard = (server) => open(`Пригласить в «${server.name}»`, invitation(server).part);
+export const inviteCard = (server) => open(tr`Пригласить в «${server.name}»`, invitation(server).part);
 
 export function serverCard(server) {
   const { base, id } = server;
@@ -166,30 +167,30 @@ export function serverCard(server) {
     if (await confirmed(title, about, yes)) please(name, { base, server: id });
   };
   const kick = async (person) => {
-    if (await confirmed(`Исключить ${person.name}?`, "Приглашение сменится, и по старому коду вернуться не получится.", "Исключить")) please("kick", { base, server: id, user: person.id });
+    if (await confirmed(tr`Исключить ${person.name}?`, tr("Приглашение сменится, и по старому коду вернуться не получится."), tr("Исключить"))) please("kick", { base, server: id, user: person.id });
   };
   const title = text({ maxLength: 60, value: server.name });
   const name = server.mine
-    ? h("form.row", { onsubmit: async (event) => { event.preventDefault(); if (await please("rename_server", { base, server: id, title: title.value })) notice("Сохранено"); } }, title, h("button.button", { type: "submit" }, "Сохранить"))
+    ? h("form.row", { onsubmit: async (event) => { event.preventDefault(); if (await please("rename_server", { base, server: id, title: title.value })) notice(tr("Сохранено")); } }, title, h("button.button", { type: "submit" }, tr("Сохранить")))
     : h("h3.cut", server.name);
-  title.setAttribute("aria-label", "Название");
+  title.setAttribute("aria-label", tr("Название"));
   const picture = crestPart(server, { open, button });
   const invite = invitation(server);
   const amount = h("h3");
   const list = h("div.choices");
-  const find = h("input", { type: "text", placeholder: "Найти участника", "aria-label": "Найти участника", autocomplete: "off", spellcheck: false, oninput: () => draw(server) });
+  const find = h("input", { type: "text", placeholder: tr("Найти участника"), "aria-label": tr("Найти участника"), autocomplete: "off", spellcheck: false, oninput: () => draw(server) });
   const draw = (now) => {
     server = now;
-    const wanted = find.value.trim().toLocaleLowerCase("ru");
+    const wanted = find.value.trim().toLocaleLowerCase(locale);
     const own = baseOf(base).me.id;
     const here = (person) => person.id === own || now.here.includes(person.id);
-    const people = now.members.filter((person) => `${person.name} ${person.username}`.toLocaleLowerCase("ru").includes(wanted))
-      .sort((one, two) => here(two) - here(one) || one.name.localeCompare(two.name, "ru"));
-    amount.textContent = `Участники: ${now.members.length}, в сети ${now.members.filter(here).length}`;
+    const people = now.members.filter((person) => `${person.name} ${person.username}`.toLocaleLowerCase(locale).includes(wanted))
+      .sort((one, two) => here(two) - here(one) || one.name.localeCompare(two.name, locale));
+    amount.textContent = tr`Участники: ${now.members.length}, в сети ${now.members.filter(here).length}`;
     find.hidden = now.members.length < 9;
     list.replaceChildren(...(people.length ? people.map((person) => h("div.row",
-      h("button.item.grow", { type: "button", onclick: () => { dialog.close(); personCard(person); } }, face(person, `small ${here(person) ? "here" : ""}`), h("span.grow.cut", person.name), person.id === now.owner && h("span.soft.small", "владелец")),
-      now.mine && person.id !== now.owner && tool("close", `Исключить ${person.name}`, () => kick(person)))) : [h("p.hint", "Никого не нашлось")]));
+      h("button.item.grow", { type: "button", onclick: () => { dialog.close(); personCard(person); } }, face(person, `small ${here(person) ? "here" : ""}`), h("span.grow.cut", person.name), person.id === now.owner && h("span.soft.small", tr("владелец"))),
+      now.mine && person.id !== now.owner && tool("close", tr`Исключить ${person.name}`, () => kick(person)))) : [h("p.hint", tr("Никого не нашлось"))]));
   };
   const follow = () => {
     const now = baseOf(base)?.servers.find((known) => known.id === id);
@@ -202,17 +203,17 @@ export function serverCard(server) {
   };
   draw(server);
   document.addEventListener("state", follow);
-  const dialog = open(server.mine ? "Настройки сервера" : "О сервере", [
+  const dialog = open(server.mine ? tr("Настройки сервера") : tr("О сервере"), [
     badge(base),
     h("div.portrait", picture.look, h("div.grow.stack", name, picture.acts)),
-    server.mine && h("p.soft.small", "Картинка сжимается до 20 КБ и расходится между участниками напрямую. В базе хранится только её отпечаток."),
-    h("section", h("h3", "Приглашение"), invite.part),
+    server.mine && h("p.soft.small", tr("Картинка сжимается до 20 КБ и расходится между участниками напрямую. В базе хранится только её отпечаток.")),
+    h("section", h("h3", tr("Приглашение")), invite.part),
     h("section", amount, find, list),
     h("section", h("label.row", h("input", { type: "checkbox", checked: server.shown === true, onchange: (event) => please("show_address", { base, server: id, on: event.target.checked }) }),
-      h("span.grow", "Показывать участникам мой IP-адрес", h("div.soft.small", "Нужно для прямого соединения. Тем, с кем у вас есть личная переписка, он виден и так.")))),
+      h("span.grow", tr("Показывать участникам мой IP-адрес"), h("div.soft.small", tr("Нужно для прямого соединения. Тем, с кем у вас есть личная переписка, он виден и так."))))),
     h("section", h("div.actions", server.mine
-      ? button("Удалить сервер", act(`Удалить «${server.name}»?`, "Сервер и его каналы исчезнут у всех участников.", "Удалить сервер", "delete_server"), "danger")
-      : button("Выйти с сервера", act(`Выйти с «${server.name}»?`, "Вернуться можно будет по приглашению.", "Выйти", "leave_server"), "danger"))),
+      ? button(tr("Удалить сервер"), act(tr`Удалить «${server.name}»?`, tr("Сервер и его каналы исчезнут у всех участников."), tr("Удалить сервер"), "delete_server"), "danger")
+      : button(tr("Выйти с сервера"), act(tr`Выйти с «${server.name}»?`, tr("Вернуться можно будет по приглашению."), tr("Выйти"), "leave_server"), "danger"))),
   ], { onclose: () => document.removeEventListener("state", follow) });
 }
 
@@ -220,18 +221,18 @@ export function serverCard(server) {
 
 export function newBase() {
   const { fields, submit } = connection();
-  form("Ещё одна база", [h("p.soft", "Вставьте код, который дал её владелец. У каждой базы свой аккаунт, свои знакомые и серверы, и работают они одновременно."), fields], "Подключиться", async () => {
+  form(tr("Ещё одна база"), [h("p.soft", tr("Вставьте код, который дал её владелец. У каждой базы свой аккаунт, свои знакомые и серверы, и работают они одновременно.")), fields], tr("Подключиться"), async () => {
     const id = await submit();
     const base = baseOf(id);
-    if (base?.signed) notice("Эта база уже подключена");
+    if (base?.signed) notice(tr("Эта база уже подключена"));
     else signIn(base ?? { id, name: id });
   });
 }
 
 export function signIn(base, fresh = false) {
   const { about, fields, submit } = credentials(fresh);
-  const dialog = form(fresh ? "Новый аккаунт" : "Вход", [h("p.soft", `База: ${base.name}`), about && h("p.soft", about), fields], fresh ? "Создать аккаунт" : "Войти", () => submit(base.id));
-  dialog.querySelector(".actions").prepend(button(fresh ? "У меня уже есть аккаунт" : "Создать аккаунт", () => {
+  const dialog = form(fresh ? tr("Новый аккаунт") : tr("Вход"), [h("p.soft", tr`База: ${base.name}`), about && h("p.soft", about), fields], fresh ? tr("Создать аккаунт") : tr("Войти"), () => submit(base.id));
+  dialog.querySelector(".actions").prepend(button(fresh ? tr("У меня уже есть аккаунт") : tr("Создать аккаунт"), () => {
     dialog.close();
     signIn(base, !fresh);
   }));
@@ -239,72 +240,72 @@ export function signIn(base, fresh = false) {
 
 // ------------------------------------------------------------------ медиасервер
 
-const ALWAYS = "Пускать всё только через него";
+const ALWAYS = tr("Пускать всё только через него");
 
 function newMedia(base) {
-  const address = text({ autocapitalize: "off", maxLength: 500, placeholder: "turn:логин:пароль@адрес" });
+  const address = text({ autocapitalize: "off", maxLength: 500, placeholder: tr("turn:логин:пароль@адрес") });
   const login = text({ autocapitalize: "off", maxLength: 200, required: false });
   const password = h("input", { type: "password", autocomplete: "off", maxLength: 200 });
   const always = h("input", { type: "checkbox" });
   // В готовой ссылке логин и пароль уже есть.
-  const more = h("div.stack", { hidden: true }, h("label.field", "Логин", login), h("label.field", "Пароль", password));
+  const more = h("div.stack", { hidden: true }, h("label.field", tr("Логин"), login), h("label.field", tr("Пароль"), password));
   address.addEventListener("input", () => (more.hidden = !address.value.trim() || address.value.includes("@")));
-  form("Медиасервер", [
-    h("p.soft", "Подойдёт любой сервер TURN. Как поднять свой, написано в инструкции P2Call на GitHub."),
-    h("label.field", "Ссылка или адрес", address), more,
-    h("label.check", always, h("span", ALWAYS, h("div.soft.small", "Собеседники не увидят ваш IP-адрес, но без сервера связи не будет"))),
-  ], "Подключить", () => ask("set_media", { base, address: address.value, user: login.value, password: password.value, always: always.checked }));
+  form(tr("Медиасервер"), [
+    h("p.soft", tr("Подойдёт любой сервер TURN. Как поднять свой, написано в инструкции P2Call на GitHub.")),
+    h("label.field", tr("Ссылка или адрес"), address), more,
+    h("label.check", always, h("span", ALWAYS, h("div.soft.small", tr("Собеседники не увидят ваш IP-адрес, но без сервера связи не будет")))),
+  ], tr("Подключить"), () => ask("set_media", { base, address: address.value, user: login.value, password: password.value, always: always.checked }));
 }
 
 /** Часть окна базы: у каждой базы медиасервер свой, поэтому рядом работают и прямые соединения. */
 export function mediaPart(base, close) {
   const media = baseOf(base)?.media;
-  const about = "Он нужен, только когда напрямую соединиться не выходит. Содержимого он не видит: разговоры, сообщения и файлы зашифрованы.";
-  if (!media) return h("section", h("h3", "Медиасервер"), h("p.soft", about), h("div.actions", button("Подключить медиасервер", () => { close(); newMedia(base); })));
+  const about = tr("Он нужен, только когда напрямую соединиться не выходит. Содержимого он не видит: разговоры, сообщения и файлы зашифрованы.");
+  if (!media) return h("section", h("h3", tr("Медиасервер")), h("p.soft", about), h("div.actions", button(tr("Подключить медиасервер"), () => { close(); newMedia(base); })));
   const always = h("input", { type: "checkbox", checked: media.always, onchange: async () => { if (!(await please("always_media", { base, always: always.checked }))) always.checked = !always.checked; } });
-  return h("section", h("h3", "Медиасервер"),
-    h("div.row", h("span.grow.cut", media.host), h("span.small", { class: media.found ? "soft" : "warm" }, media.found ? "Адрес найден" : "Адрес не находится")),
-    h("label.check", always, h("span", ALWAYS, h("div.soft.small", media.always ? "Прямых соединений в этой базе нет" : "Сейчас он помогает, только если напрямую не вышло"))),
-    h("div.actions", button("Отключить медиасервер", async () => { close(); if (await please("drop_media", { base })) notice("Медиасервер отключён"); })));
+  return h("section", h("h3", tr("Медиасервер")),
+    h("div.row", h("span.grow.cut", media.host), h("span.small", { class: media.found ? "soft" : "warm" }, media.found ? tr("Адрес найден") : tr("Адрес не находится"))),
+    h("label.check", always, h("span", ALWAYS, h("div.soft.small", media.always ? tr("Прямых соединений в этой базе нет") : tr("Сейчас он помогает, только если напрямую не вышло")))),
+    h("div.actions", button(tr("Отключить медиасервер"), async () => { close(); if (await please("drop_media", { base })) notice(tr("Медиасервер отключён")); })));
 }
 
 /** Свой аккаунт в базе и сама база. */
 export function baseCard(id) {
   const base = baseOf(id);
   if (!base) return;
-  const saving = (field, name, args) => ({ onsubmit: async (event) => { event.preventDefault(); if (await please(name, args(field.value))) notice("Сохранено"); } });
+  const saving = (field, name, args) => ({ onsubmit: async (event) => { event.preventDefault(); if (await please(name, args(field.value))) notice(tr("Сохранено")); } });
   const name = text({ value: base.me.name, maxLength: 40 });
   const title = text({ value: base.title ?? "", maxLength: 40, required: false, placeholder: base.id });
-  const save = () => h("button.button", { type: "submit" }, "Сохранить");
+  const save = () => h("button.button", { type: "submit" }, tr("Сохранить"));
   const act = (title, about, yes, what) => async () => {
     dialog.close();
     if (await confirmed(title, about, yes)) please(what, { base: id });
   };
   const own_devices = h("div.choices");
-  const when = (at) => new Date(at).toLocaleDateString("ru", { day: "numeric", month: "long" });
-  const drawDevices = (list) => own_devices.replaceChildren(...list.map((one) => h("div.row", h("div.grow", one.current ? "Это устройство" : "Другое устройство", h("div.soft.small", `Добавлено ${when(one.created)}, заходило ${when(one.seen)}`)),
-    !one.current && button("Отвязать", async () => {
+  const when = (at) => new Date(at).toLocaleDateString(locale, { day: "numeric", month: "long" });
+  const drawDevices = (list) => own_devices.replaceChildren(...list.map((one) => h("div.row", h("div.grow", one.current ? tr("Это устройство") : tr("Другое устройство"), h("div.soft.small", tr`Добавлено ${when(one.created)}, заходило ${when(one.seen)}`)),
+    !one.current && button(tr("Отвязать"), async () => {
       if (await please("remove_device", { base: id, device: one.id })) drawDevices(list.filter((other) => other !== one));
     }))));
   // Карточка открывается сразу: при плохой связи ответа ждать долго.
-  own_devices.replaceChildren(h("p.soft.small", "Загружаем…"));
-  if (base.signed) ask("own_devices", { base: id }).then(drawDevices, () => own_devices.replaceChildren(h("p.soft.small", "Список сейчас не загрузился: нет связи с сервером")));
+  own_devices.replaceChildren(h("p.soft.small", tr("Загружаем…")));
+  if (base.signed) ask("own_devices", { base: id }).then(drawDevices, () => own_devices.replaceChildren(h("p.soft.small", tr("Список сейчас не загрузился: нет связи с сервером"))));
 
   const looks = base.signed && lookPart(id, () => baseOf(id)?.me, { open, button, text });
   const dialog = open(base.name, [
     looks?.part,
-    base.signed && h("form.stack", saving(name, "set_name", (value) => ({ base: id, name: value })), h("label.field", "Как вас зовут", h("div.row", name, save()))),
-    h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", "Название базы, его видите только вы", h("div.row", title, save()))),
-    h("section", h("h3", "Код подключения"), h("p.soft", "Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт."),
-      h("div.actions", button("Скопировать код подключения", async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
-    base.signed && h("section", h("h3", "Ваши устройства"), h("p.soft", "Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится."), own_devices),
+    base.signed && h("form.stack", saving(name, "set_name", (value) => ({ base: id, name: value })), h("label.field", tr("Как вас зовут"), h("div.row", name, save()))),
+    h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", tr("Название базы, его видите только вы"), h("div.row", title, save()))),
+    h("section", h("h3", tr("Код подключения")), h("p.soft", tr("Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт.")),
+      h("div.actions", button(tr("Скопировать код подключения"), async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
+    base.signed && h("section", h("h3", tr("Ваши устройства")), h("p.soft", tr("Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится.")), own_devices),
     base.signed && mediaPart(id, () => dialog.close()),
     h("section", h("div.actions",
-      base.signed && button("Удалить аккаунт", act("Удалить аккаунт навсегда?", `Из базы «${base.name}» исчезнут профиль и ваши серверы, а с этого устройства — переписка в ней. Вернуть их будет нельзя.`, "Удалить аккаунт", "delete_account"), "danger"),
-      button("Отключить базу", act(`Отключить «${base.name}»?`, "Она исчезнет из списка на этом устройстве. Аккаунт, переписка и ключи сохранятся на случай, если вы подключите её снова.", "Отключить", "forget_base")),
+      base.signed && button(tr("Удалить аккаунт"), act(tr("Удалить аккаунт навсегда?"), tr`Из базы «${base.name}» исчезнут профиль и ваши серверы, а с этого устройства — переписка в ней. Вернуть их будет нельзя.`, tr("Удалить аккаунт"), "delete_account"), "danger"),
+      button(tr("Отключить базу"), act(tr`Отключить «${base.name}»?`, tr("Она исчезнет из списка на этом устройстве. Аккаунт, переписка и ключи сохранятся на случай, если вы подключите её снова."), tr("Отключить"), "forget_base")),
       base.signed
-        ? button("Выйти", act("Выйти из аккаунта?", "Переписка и ключи останутся на этом устройстве, зашифрованные.", "Выйти", "sign_out"))
-        : button("Войти", () => { dialog.close(); signIn(base); }, "main"))),
+        ? button(tr("Выйти"), act(tr("Выйти из аккаунта?"), tr("Переписка и ключи останутся на этом устройстве, зашифрованные."), tr("Выйти"), "sign_out"))
+        : button(tr("Войти"), () => { dialog.close(); signIn(base); }, "main"))),
   ], { onclose: () => looks?.stop?.() });
 }
 
@@ -319,7 +320,7 @@ export async function startStream() {
   if (!found || !known || !sound) return;
   const options = known.value;
   const { screens } = found.value;
-  if (!screens.length) return notice(app.platform === "linux" ? "Показ экрана работает только в сеансе Wayland: его выбирают на экране входа в систему" : "Показать экран не получится: система не дала ни одного источника", true);
+  if (!screens.length) return notice(app.platform === "linux" ? tr("Показ экрана работает только в сеансе Wayland: его выбирают на экране входа в систему") : tr("Показать экран не получится: система не дала ни одного источника"), true);
   const loopback = found.value.sound;
   let chosen = screens[0].id;
   const choices = h("div.choices", screens.map((screen) => h("button.choice", {
@@ -331,12 +332,12 @@ export async function startStream() {
   }, screen.name)));
   const quality = h("select", sound.value.qualities.map((one) => h("option", { value: one.value, selected: one.value === options.quality }, one.label)));
   const audio = h("input", { type: "checkbox", checked: options.stream_sound });
-  form("Показать экран", [
+  form(tr("Показать экран"), [
     choices,
-    h("label.field", "Качество", quality),
-    loopback && h("label.check", audio, "Передавать звук компьютера"),
-    h("p.soft.small", "Каждый зритель получает видео прямо от вас. Чем их больше, тем сильнее нагрузка на компьютер и интернет."),
-  ], "Начать стрим", async () => {
+    h("label.field", tr("Качество"), quality),
+    loopback && h("label.check", audio, tr("Передавать звук компьютера")),
+    h("p.soft.small", tr("Каждый зритель получает видео прямо от вас. Чем их больше, тем сильнее нагрузка на компьютер и интернет.")),
+  ], tr("Начать стрим"), async () => {
     await ask("set_settings", { settings: { ...options, quality: quality.value, stream_sound: audio.checked } });
     await ask("stream", { request: { device: chosen, quality: quality.value, sound: loopback && audio.checked ? loopback.id : null } });
   });
@@ -368,12 +369,12 @@ export async function settings() {
     asking.then((got) => { host.replaceChildren(...[draw(got?.value)].flat().filter(Boolean)); host.removeAttribute("aria-busy"); });
     return host;
   };
-  const wait = (label) => h("label.field", label, h("select", { disabled: true }, h("option", "Ищем…")));
+  const wait = (label) => h("label.field", label, h("select", { disabled: true }, h("option", tr("Ищем…"))));
   const device = (label, list, name) => {
     const chosen = audio[name] ?? "";
     // Выбранное могли отключить: показываем это, а не чужое имя.
-    const gone = chosen && !list.some((one) => one.id === chosen) ? [[chosen, "Выбранное раньше — сейчас не подключено"]] : [];
-    return pick(label, [["", "Как в системе"], ...list.map((one) => [one.id, one.name]), ...gone], chosen, (id) => { audio[name] = id || null; save(); });
+    const gone = chosen && !list.some((one) => one.id === chosen) ? [[chosen, tr("Выбранное раньше — сейчас не подключено")]] : [];
+    return pick(label, [["", tr("Как в системе")], ...list.map((one) => [one.id, one.name]), ...gone], chosen, (id) => { audio[name] = id || null; save(); });
   };
   const range = (label, host, name, { min, max, step, unit, scale = 1 }) => {
     const shown = h("span");
@@ -388,30 +389,30 @@ export async function settings() {
   function cueSettings() {
     const { cues } = options;
     const shown = h("span");
-    const show = () => (shown.textContent = Number(loud.value) ? `${loud.value}%` : "выключены");
+    const show = () => (shown.textContent = Number(loud.value) ? `${loud.value}%` : tr("выключены"));
     const loud = h("input", { type: "range", min: 0, max: 100, step: 5, oninput: () => show(), onchange: async () => { cues.volume = loud.value / 100; await save(); please("try_cue"); } });
     loud.value = Math.round(cues.volume * 100);
     show();
-    return [h("label.field", h("span.row", h("span.grow", "Громкость звуков"), shown), loud),
-      flag("Новое сообщение", "Когда этот разговор не открыт", cues, "message"),
-      flag("Кто-то вошёл в разговор или вышел", null, cues, "people"),
-      flag("Свой микрофон и звук", "Когда вы их включаете и выключаете", cues, "own"),
-      flag("Стримы", "Когда стрим начался или закончился", cues, "stream"),
-      android && h("p.soft.small", "На телефоне эти звуки слышны во время разговора. О сообщениях звучат уведомления Android.")];
+    return [h("label.field", h("span.row", h("span.grow", tr("Громкость звуков")), shown), loud),
+      flag(tr("Новое сообщение"), tr("Когда этот разговор не открыт"), cues, "message"),
+      flag(tr("Кто-то вошёл в разговор или вышел"), null, cues, "people"),
+      flag(tr("Свой микрофон и звук"), tr("Когда вы их включаете и выключаете"), cues, "own"),
+      flag(tr("Стримы"), tr("Когда стрим начался или закончился"), cues, "stream"),
+      android && h("p.soft.small", tr("На телефоне эти звуки слышны во время разговора. О сообщениях звучат уведомления Android."))];
   }
 
   /** Чем сжимать видео. Обычно решает приложение, а здесь можно решить самому. */
   function encoder(cards, value) {
     const able = cards.filter((card) => card.compresses);
-    const list = [["", "Решает приложение"], ...able.map((card) => [card.id, `Видеокарта ${card.name}`]), ["software", "Процессор"]];
+    const list = [["", tr("Решает приложение")], ...able.map((card) => [card.id, tr`Видеокарта ${card.name}`]), ["software", tr("Процессор")]];
     // Видеокарту могли вынуть, а выбор остался.
     if (!list.some(([id]) => id === value)) value = "";
     const why = able.length
-      ? "Приложение начинает с видеокарты и переходит на процессор, если она не успевает."
+      ? tr("Приложение начинает с видеокарты и переходит на процессор, если она не успевает.")
       : cards.length
-        ? `Видеокарта ${cards[0].name} есть, но её драйвер не умеет сжимать видео, поэтому работает процессор.${app.platform === "linux" && /intel/i.test(cards[0].name) ? " В Debian и Ubuntu это исправляет пакет intel-media-va-driver-non-free." : " Попробуйте обновить драйвер."}`
-        : "Подходящей видеокарты не нашлось, поэтому работает процессор.";
-    return [pick("Чем сжимать видео", list, value, (id) => { options.encoder = id; save(); }), h("p.soft.small", why)];
+        ? tr`Видеокарта ${cards[0].name} есть, но её драйвер не умеет сжимать видео, поэтому работает процессор.${app.platform === "linux" && /intel/i.test(cards[0].name) ? tr(" В Debian и Ubuntu это исправляет пакет intel-media-va-driver-non-free.") : tr(" Попробуйте обновить драйвер.")}`
+        : tr("Подходящей видеокарты не нашлось, поэтому работает процессор.");
+    return [pick(tr("Чем сжимать видео"), list, value, (id) => { options.encoder = id; save(); }), h("p.soft.small", why)];
   }
 
   // Пресет — это просто набор значений, поэтому узнаём его по ним.
@@ -424,95 +425,95 @@ export async function settings() {
     const mark = (label, about, name) => check(label, about, chain[name], (on) => { chain[name] = on; markPreset(); save(); });
     const about = h("div.soft.small", noise.find((one) => one.value === chain.noise)?.description);
     fine.replaceChildren(
-      pick("Шумоподавление", noise.map((one) => [one.value, one.label]), chain.noise, (value) => {
+      pick(tr("Шумоподавление"), noise.map((one) => [one.value, one.label]), chain.noise, (value) => {
         chain.noise = value;
         about.textContent = noise.find((one) => one.value === value).description;
         markPreset();
         save();
       }), about,
-      mark("Подавление эха", "Нужно, если звук идёт из колонок", "echo_cancellation"),
-      mark("Молчать между фразами", "Микрофон открывается, только когда вы говорите", "gate"),
-      mark("Выравнивать громкость", null, "auto_gain"),
-      range("Усиление микрофона", chain, "input_gain_db", { min: -20, max: 20, step: 1, unit: " дБ" }));
+      mark(tr("Подавление эха"), tr("Нужно, если звук идёт из колонок"), "echo_cancellation"),
+      mark(tr("Молчать между фразами"), tr("Микрофон открывается, только когда вы говорите"), "gate"),
+      mark(tr("Выравнивать громкость"), null, "auto_gain"),
+      range(tr("Усиление микрофона"), chain, "input_gain_db", { min: -20, max: 20, step: 1, unit: tr(" дБ") }));
     markPreset();
     voiceTone.fill();
   }
-  const voiceTone = equalizer("Эквалайзер микрофона", () => audio.processing.equalizer, (gains) => { audio.processing.equalizer = gains; markPreset(); save(); });
-  const heardTone = equalizer("Эквалайзер наушников", () => audio.output_equalizer, (gains) => { audio.output_equalizer = gains; save(); });
+  const voiceTone = equalizer(tr("Эквалайзер микрофона"), () => audio.processing.equalizer, (gains) => { audio.processing.equalizer = gains; markPreset(); save(); });
+  const heardTone = equalizer(tr("Эквалайзер наушников"), () => audio.output_equalizer, (gains) => { audio.output_equalizer = gains; save(); });
   const mixing = channels(() => audio.channels ?? {}, (device, mix) => { audio.channels = { ...audio.channels }; if (mix) audio.channels[device] = mix; else delete audio.channels[device]; save(); });
-  const mixer = !android && h("details", { ontoggle: () => (mixer.open ? mixing.start() : mixing.stop()) }, h("summary", "Каналы звуковой карты"), h("div.stack", { class: "deep" }, mixing.host));
+  const mixer = !android && h("details", { ontoggle: () => (mixer.open ? mixing.start() : mixing.stop()) }, h("summary", tr("Каналы звуковой карты")), h("div.stack", { class: "deep" }, mixing.host));
   drawFine();
 
   let testing = false;
   let closed = false;
   const bar = h("i");
   const onLevel = ({ detail }) => (bar.style.transform = `scaleX(${testing ? Math.min(1, detail.output) : 0})`);
-  const test = button("Послушать себя", async () => {
+  const test = button(tr("Послушать себя"), async () => {
     if (!(await please("mic_test", { on: !testing }))) return;
     testing = !testing;
     // Настройки могли закрыть, пока микрофон включался.
     if (closed && testing) return void please("mic_test", { on: false });
-    test.textContent = testing ? "Остановить проверку" : "Послушать себя";
+    test.textContent = testing ? tr("Остановить проверку") : tr("Послушать себя");
   });
   document.addEventListener("level", onLevel);
 
   const update = h("div.stack");
   const drawUpdate = () => {
     const { state, version } = app.update;
-    const words = { none: "Установлена последняя версия или проверки ещё не было", available: `Вышла версия ${version}`, downloading: `Скачиваем версию ${version}…`, ready: `Версия ${version} скачана`, installing: "Устанавливаем…" }[state];
+    const words = { none: tr("Установлена последняя версия или проверки ещё не было"), available: tr`Вышла версия ${version}`, downloading: tr`Скачиваем версию ${version}…`, ready: tr`Версия ${version} скачана`, installing: tr("Устанавливаем…") }[state];
     update.replaceChildren(h("p.soft", `P2Call ${app.version}. ${words}.`), h("div.actions", ["available", "ready"].includes(state)
-      ? button("Обновить и перезапустить", () => please("install_update"), "main")
-      : button("Проверить обновления", async () => {
+      ? button(tr("Обновить и перезапустить"), () => please("install_update"), "main")
+      : button(tr("Проверить обновления"), async () => {
         const got = await please("check_update");
-        if (got?.value.state === "none") notice("У вас последняя версия");
+        if (got?.value.state === "none") notice(tr("У вас последняя версия"));
       })));
   };
   drawUpdate();
   document.addEventListener("update", drawUpdate);
 
-  const guard = { system: android ? "Ключ хранилища защищён системой Android." : "Ключ хранилища лежит в системной связке ключей.", file: "Системная связка ключей недоступна, поэтому ключ хранилища лежит в файле рядом с данными. Прочитать его может любой, у кого есть доступ к вашей учётной записи на этом компьютере." }[app.state.guard];
+  const guard = { system: android ? tr("Ключ хранилища защищён системой Android.") : tr("Ключ хранилища лежит в системной связке ключей."), file: tr("Системная связка ключей недоступна, поэтому ключ хранилища лежит в файле рядом с данными. Прочитать его может любой, у кого есть доступ к вашей учётной записи на этом компьютере.") }[app.state.guard];
   const bases = h("div.choices", app.state.bases.map((base) => h("button.item", { type: "button", onclick: () => { dialog.close(); base.open ? openCard() : baseCard(base.id); } },
     base.signed ? face(base.me) : icon("people"),
-    h("div.grow", h("div.cut", base.signed ? base.me.name : "Вход не выполнен"), badge(base.id) || h("div.soft.small.cut", base.name)), icon("gear"))));
+    h("div.grow", h("div.cut", base.signed ? base.me.name : tr("Вход не выполнен")), badge(base.id) || h("div.soft.small.cut", base.name)), icon("gear"))));
 
   // Записи о вылетах никуда сами не уходят: их можно прочитать и переслать самому.
   const crashes = h("section", { hidden: true });
   please("crashes").then((got) => {
-    const report = got?.value?.trim().split("\n").slice(-10).map((line) => line.replace(/^\d+/, (time) => new Date(time * 1000).toLocaleString("ru"))).join("\n");
+    const report = got?.value?.trim().split("\n").slice(-10).map((line) => line.replace(/^\d+/, (time) => new Date(time * 1000).toLocaleString(locale))).join("\n");
     if (!report) return;
     crashes.hidden = false;
-    crashes.append(h("h3", "Вылеты"), h("p.soft", "Приложение закрывалось само. Перешлите эту запись тому, кто чинит P2Call: в ней только коды ошибок и названия библиотек, личного нет."),
-      h("details", h("summary", "Показать запись"), h("p.code.small", report)),
-      h("div.actions", button("Скопировать", () => copied(report)), button("Забыть", async () => { if (await please("forget_crashes")) crashes.hidden = true; })));
+    crashes.append(h("h3", tr("Вылеты")), h("p.soft", tr("Приложение закрывалось само. Перешлите эту запись тому, кто чинит P2Call: в ней только коды ошибок и названия библиотек, личного нет.")),
+      h("details", h("summary", tr("Показать запись")), h("p.code.small", report)),
+      h("div.actions", button(tr("Скопировать"), () => copied(report)), button(tr("Забыть"), async () => { if (await please("forget_crashes")) crashes.hidden = true; })));
   });
-  const starts = !android && check("Запускать вместе с системой", null, false, (on) => please("autostart", { on }));
+  const starts = !android && check(tr("Запускать вместе с системой"), null, false, (on) => please("autostart", { on }));
   if (starts) {
     const box = starts.querySelector("input");
     box.disabled = true;
     please("autostart", { on: null }).then((got) => { box.checked = Boolean(got?.value); box.disabled = false; });
   }
-  const dialog = open("Настройки", [
-    h("div.stack", h("h3", "Аккаунты и базы"), bases, h("div.actions", button("Подключить ещё одну базу", () => { dialog.close(); newBase(); }))),
-    h("section", h("h3", "Оформление"), lookButton(() => dialog.close())),
-    h("section", h("h3", "Микрофон"), !android && later(please("devices"), [wait("Микрофон"), wait("Наушники или колонки")], (devices) => [device("Микрофон", devices?.inputs ?? [], "input"), device("Наушники или колонки", devices?.outputs ?? [], "output")]),
-      range("Общая громкость", audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 }),
-      presetList, h("details", h("summary", "Настроить самому"), h("div.stack", { class: "deep" }, fine)),
-      h("details", h("summary", "Эквалайзер микрофона"), h("div.stack", { class: "deep" }, voiceTone.part)),
-      h("details", h("summary", "Эквалайзер наушников"), h("div.stack", { class: "deep" }, heardTone.part)),
+  const dialog = open(tr("Настройки"), [
+    h("div.stack", h("h3", tr("Аккаунты и базы")), bases, h("div.actions", button(tr("Подключить ещё одну базу"), () => { dialog.close(); newBase(); }))),
+    h("section", h("h3", tr("Оформление")), lookButton(() => dialog.close()), languages()),
+    h("section", h("h3", tr("Микрофон")), !android && later(please("devices"), [wait(tr("Микрофон")), wait(tr("Наушники или колонки"))], (devices) => [device(tr("Микрофон"), devices?.inputs ?? [], "input"), device(tr("Наушники или колонки"), devices?.outputs ?? [], "output")]),
+      range(tr("Общая громкость"), audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 }),
+      presetList, h("details", h("summary", tr("Настроить самому")), h("div.stack", { class: "deep" }, fine)),
+      h("details", h("summary", tr("Эквалайзер микрофона")), h("div.stack", { class: "deep" }, voiceTone.part)),
+      h("details", h("summary", tr("Эквалайзер наушников")), h("div.stack", { class: "deep" }, heardTone.part)),
       mixer,
       h("div.meter", { "aria-hidden": "true" }, bar), h("div.actions", test)),
-    !android && h("section", h("h3", "Стримы"), later(please("video_cards"), wait("Чем сжимать видео"), (cards) => encoder(cards ?? [], options.encoder ?? ""))),
-    h("section", h("h3", "Звуки"), cueSettings()),
-    h("section", h("h3", "Уведомления"), flag("Сообщать о новых сообщениях", null, options, "notify"), flag("Показывать текст сообщения", "Его увидит каждый, кто смотрит на ваш экран", options, "notify_text"),
+    !android && h("section", h("h3", tr("Стримы")), later(please("video_cards"), wait(tr("Чем сжимать видео")), (cards) => encoder(cards ?? [], options.encoder ?? ""))),
+    h("section", h("h3", tr("Звуки")), cueSettings()),
+    h("section", h("h3", tr("Уведомления")), flag(tr("Сообщать о новых сообщениях"), null, options, "notify"), flag(tr("Показывать текст сообщения"), tr("Его увидит каждый, кто смотрит на ваш экран"), options, "notify_text"),
       android
-        ? later(please("ring_screen", { ask: false }), null, (rings) => rings === false && [h("p.soft", "Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление."), h("div.actions", button("Разрешить звонок на весь экран", () => please("ring_screen", { ask: true })))])
-        : [check("Звенеть, когда вам звонят", null, options.ring_sound, (on) => { options.ring_sound = app.ringSound = on; save(); }), flag("Подсвечивать приложение, когда вам звонят", "Кнопка в панели задач и значок у часов мигают, пока вы не ответите", options, "ring_flash")]),
-    h("section", h("h3", android ? "Работа в фоне" : "Запуск"), android
-      ? [flag("Оставаться на связи", "Без этого звонки приходят, только пока приложение открыто", options, "background"), later(please("background", { ask: false }), null, (allowed) => allowed === false && button("Разрешить работу в фоне", () => please("background", { ask: true })))]
-      : [starts, flag("Сразу прятаться в трей", null, options, "start_hidden"), flag("При закрытии окна оставаться на связи", null, options, "tray")]),
-    h("section", h("h3", "Обновления"), update, flag("Скачивать обновления самому", null, options, "auto_update")),
+        ? later(please("ring_screen", { ask: false }), null, (rings) => rings === false && [h("p.soft", tr("Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление.")), h("div.actions", button(tr("Разрешить звонок на весь экран"), () => please("ring_screen", { ask: true })))])
+        : [check(tr("Звенеть, когда вам звонят"), null, options.ring_sound, (on) => { options.ring_sound = app.ringSound = on; save(); }), flag(tr("Подсвечивать приложение, когда вам звонят"), tr("Кнопка в панели задач и значок у часов мигают, пока вы не ответите"), options, "ring_flash")]),
+    h("section", h("h3", android ? tr("Работа в фоне") : tr("Запуск")), android
+      ? [flag(tr("Оставаться на связи"), tr("Без этого звонки приходят, только пока приложение открыто"), options, "background"), later(please("background", { ask: false }), null, (allowed) => allowed === false && button(tr("Разрешить работу в фоне"), () => please("background", { ask: true })))]
+      : [starts, flag(tr("Сразу прятаться в трей"), null, options, "start_hidden"), flag(tr("При закрытии окна оставаться на связи"), null, options, "tray")]),
+    h("section", h("h3", tr("Обновления")), update, flag(tr("Скачивать обновления самому"), null, options, "auto_update")),
     crashes,
-    h("section", h("h3", "Безопасность"), h("p.soft", guard), h("p.soft", "Во время звонка собеседники видят IP-адреса друг друга: соединение прямое.")),
+    h("section", h("h3", tr("Безопасность")), h("p.soft", guard), h("p.soft", tr("Во время звонка собеседники видят IP-адреса друг друга: соединение прямое."))),
   ], {
     wide: true,
     onclose: () => {

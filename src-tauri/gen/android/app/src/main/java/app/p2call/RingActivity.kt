@@ -51,10 +51,11 @@ class RingActivity : Activity() {
         val name = intent.getStringExtra(EXTRA_NAME).orEmpty()
         text(R.id.ring_name).text = name
         text(R.id.ring_face).text = name.take(1).uppercase()
-        text(R.id.ring_about).setText(R.string.ring_about)
+        text(R.id.ring_about).setText(words(R.string.ring_about))
+        text(R.id.ring_accept).setText(words(R.string.ring_accept))
         findViewById<View>(R.id.ring_accept).visibility = View.VISIBLE
         findViewById<View>(R.id.ring_accept).setOnClickListener { accept(key) }
-        text(R.id.ring_decline).setText(R.string.ring_decline)
+        text(R.id.ring_decline).setText(words(R.string.ring_decline))
         findViewById<View>(R.id.ring_decline).setOnClickListener {
             if (answered) CallBridge.control(CallBridge.CONTROL_LEAVE) else Notifier.decline(key) {}
             finish()
@@ -72,8 +73,8 @@ class RingActivity : Activity() {
             // Говорить можно и не разблокируя телефон.
             answered = true
             Notifier.accept(key)
-            text(R.id.ring_about).setText(R.string.ring_talking)
-            text(R.id.ring_decline).setText(R.string.ring_hang_up)
+            text(R.id.ring_about).setText(words(R.string.ring_talking))
+            text(R.id.ring_decline).setText(words(R.string.ring_hang_up))
             findViewById<View>(R.id.ring_accept).visibility = View.GONE
         } else {
             // Разрешения и переписка — дело главного окна; система сама попросит разблокировать.

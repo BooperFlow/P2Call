@@ -5,6 +5,7 @@ import { h, icon, tool } from "./dom.js";
 import { ask, please } from "./link.js";
 import { cannotPin, hideWhenIdle, openMenu, volume } from "./tiles.js";
 import { playVideo } from "./video.js";
+import { tr } from "./words.js";
 
 const tauri = window.__TAURI__;
 const root = document.getElementById("app");
@@ -15,7 +16,7 @@ let key = null;
 let canvas = null;
 let stop = () => {};
 
-const note = h("div.note", "Подключаем стрим…");
+const note = h("div.note", tr("Подключаем стрим…"));
 const bar = h("div.corner.row");
 const tag = h("div.tag", icon("screen"), h("span.cut"));
 root.append(h("section.solo-stage", { ondblclick: () => full(!look?.full), oncontextmenu: (event) => menu(event) }, note, tag, bar));
@@ -26,10 +27,10 @@ async function refresh() {
   look = await ask("window").catch(() => look);
   if (!look) return;
   bar.replaceChildren(
-    tool("voice", "Громкость стрима", (event) => menu(event)),
-    tool("pin", look.pinned ? "Не держать поверх окон" : "Поверх всех окон", pin, look.pinned ? "on" : ""),
-    tool("full", look.full ? "Выйти из полного экрана" : "На весь экран", () => full(!look.full), look.full ? "on" : ""),
-    tool("close", "Закрыть окно", () => please("close_window")),
+    tool("voice", tr("Громкость стрима"), (event) => menu(event)),
+    tool("pin", look.pinned ? tr("Не держать поверх окон") : tr("Поверх всех окон"), pin, look.pinned ? "on" : ""),
+    tool("full", look.full ? tr("Выйти из полного экрана") : tr("На весь экран"), () => full(!look.full), look.full ? "on" : ""),
+    tool("close", tr("Закрыть окно"), () => please("close_window")),
   );
 }
 
@@ -44,11 +45,11 @@ async function full(on) {
 
 function menu(event) {
   if (!person) return event.preventDefault();
-  openMenu(event, `Стрим: ${person.name}`, [
-    volume("Громкость стрима", person, true),
-    ["pin", look.pinned ? "Не держать поверх окон" : "Поверх всех окон", pin],
-    ["full", look.full ? "Выйти из полного экрана" : "На весь экран", () => full(!look.full)],
-    ["close", "Вернуть в главное окно", () => please("close_window")],
+  openMenu(event, tr`Стрим: ${person.name}`, [
+    volume(tr("Громкость стрима"), person, true),
+    ["pin", look.pinned ? tr("Не держать поверх окон") : tr("Поверх всех окон"), pin],
+    ["full", look.full ? tr("Выйти из полного экрана") : tr("На весь экран"), () => full(!look.full)],
+    ["close", tr("Вернуть в главное окно"), () => please("close_window")],
   ]);
 }
 

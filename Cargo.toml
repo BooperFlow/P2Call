@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "src-tauri"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.9.4"
@@ -25,6 +26,10 @@ serde_json = "1"
 tauri = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
+
+[patch.crates-io]
+# Причина — в vendor/ntgcalls-sys/README.md.
+ntgcalls-sys = { path = "vendor/ntgcalls-sys" }
 
 [profile.dev]
 debug = "line-tables-only"

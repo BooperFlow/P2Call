@@ -7,6 +7,7 @@ import { h, icon, tool } from "./dom.js";
 import { face, inBase64 } from "./faces.js";
 import { ask, notice, please } from "./link.js";
 import { app, copied, place } from "./app.js";
+import { tr } from "./words.js";
 
 // ------------------------------------------------------------------ мелочи
 
@@ -55,7 +56,7 @@ async function shrink(file) {
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
       if (blob && blob.size < 4_000_000) return blob;
     }
-    throw new Error("Эта картинка слишком тяжёлая, выберите другую");
+    throw new Error(tr("Эта картинка слишком тяжёлая, выберите другую"));
   } finally {
     URL.revokeObjectURL(src);
   }
@@ -64,13 +65,13 @@ async function shrink(file) {
 // ------------------------------------------------------------------ пример переписки
 
 function sample() {
-  const [other, me] = [{ id: "sample-other", name: "Лиза" }, { id: "sample-me", name: "Вы" }];
+  const [other, me] = [{ id: "sample-other", name: tr("Лиза") }, { id: "sample-me", name: tr("Вы") }];
   const line = (person, words, time, first, mine) => h("article.message", { class: `${first ? "first" : ""} ${mine ? "mine" : ""}` }, first && face(person),
     h("div.cloud", first && h("header", h(`strong.cut.t${mine ? 2 : 3}`, person.name), h("time", time)), h("div.text", words, h("time.stamp", time))));
-  return h("div.sample", { "aria-label": "Пример переписки", role: "img" }, h("div.messages",
-    h("div.day", "сегодня"),
-    line(other, "Привет! Созвонимся вечером?", "18:20", true, false),
-    line(me, "Давай в девять, я буду дома", "18:24", true, true)));
+  return h("div.sample", { "aria-label": tr("Пример переписки"), role: "img" }, h("div.messages",
+    h("div.day", tr("сегодня")),
+    line(other, tr("Привет! Созвонимся вечером?"), "18:20", true, false),
+    line(me, tr("Давай в девять, я буду дома"), "18:24", true, true)));
 }
 
 // ------------------------------------------------------------------ редактор темы
@@ -80,22 +81,22 @@ function sample() {
 function themeEditor(from, look, done, undo) {
   const seen = getComputedStyle(document.documentElement);
   const color = (name) => seen.getPropertyValue(`--${name}`).trim();
-  const made = { id: from?.id ?? `own-${crypto.randomUUID()}`, name: from?.name ?? "Моя тема", ground: from?.ground ?? color("ground"), text: from?.text ?? color("text"), accent: from?.accent ?? color("mint"), more: { ...from?.more } };
+  const made = { id: from?.id ?? `own-${crypto.randomUUID()}`, name: from?.name ?? tr("Моя тема"), ground: from?.ground ?? color("ground"), text: from?.text ?? color("text"), accent: from?.accent ?? color("mint"), more: { ...from?.more } };
   let paper;
-  const name = text({ value: made.name, maxLength: 30, oninput: () => (made.name = name.value.trim() || "Моя тема") });
+  const name = text({ value: made.name, maxLength: 30, oninput: () => (made.name = name.value.trim() || tr("Моя тема")) });
   const warning = h("p.warm.small", { role: "status" });
   const example = sample();
   const show = () => {
     dress({ ...look, theme: made.id, own: [made], ...(paper && { paper }) });
     const drawn = colors(made);
-    const poor = [contrast(made.text, made.ground) < 4.5 && "Буквы плохо видно на таком фоне", contrast(made.accent, made.ground) < 3 && "Кнопки и отметки сливаются с фоном",
-      contrast(drawn["mine-text"], drawn.mine) < 4.5 && "Буквы плохо видно в своих сообщениях", contrast(drawn["cloud-text"], drawn.cloud) < 4.5 && "Буквы плохо видно в чужих сообщениях"].filter(Boolean);
+    const poor = [contrast(made.text, made.ground) < 4.5 && tr("Буквы плохо видно на таком фоне"), contrast(made.accent, made.ground) < 3 && tr("Кнопки и отметки сливаются с фоном"),
+      contrast(drawn["mine-text"], drawn.mine) < 4.5 && tr("Буквы плохо видно в своих сообщениях"), contrast(drawn["cloud-text"], drawn.cloud) < 4.5 && tr("Буквы плохо видно в чужих сообщениях")].filter(Boolean);
     warning.textContent = poor.length ? `${poor.join(". ")}.` : "";
     warning.hidden = !poor.length;
     for (const { key, input } of main) input.value = made[key];
     all.refresh();
   };
-  const main = [["ground", "Фон"], ["text", "Буквы"], ["accent", "Кнопки и отметки"]].map(([key, label]) => {
+  const main = [["ground", tr("Фон")], ["text", tr("Буквы")], ["accent", tr("Кнопки и отметки")]].map(([key, label]) => {
     const input = hue(label, made[key], (value) => { made[key] = value; show(); });
     return { key, input, row: h("label.row.color", h("span.grow", label), input) };
   });
@@ -111,13 +112,13 @@ function themeEditor(from, look, done, undo) {
   let kept = false;
   const finish = (result) => { kept = true; dialog.close(); done(result, paper); };
   const repaint = () => paint(example, paper ?? paperOf(null));
-  const dialog = open(from ? "Изменить тему" : "Новая тема", [
+  const dialog = open(from ? tr("Изменить тему") : tr("Новая тема"), [
     example,
-    h("p.soft", "Достаточно трёх цветов, остальные приложение подберёт само. Ниже можно поменять цвет каждого элемента отдельно."),
-    h("label.field", "Название", name), main.map(({ row }) => row), warning,
-    h("details", h("summary", "Цвет каждого элемента"), h("div.deep", all.host)),
-    h("label.field", "Или вставьте тему друга", code),
-    h("div.actions", from && button("Удалить", () => finish(null), "danger"), button("Отмена", () => dialog.close()), button("Сохранить", () => finish(made), "main")),
+    h("p.soft", tr("Достаточно трёх цветов, остальные приложение подберёт само. Ниже можно поменять цвет каждого элемента отдельно.")),
+    h("label.field", tr("Название"), name), main.map(({ row }) => row), warning,
+    h("details", h("summary", tr("Цвет каждого элемента")), h("div.deep", all.host)),
+    h("label.field", tr("Или вставьте тему друга"), code),
+    h("div.actions", from && button(tr("Удалить"), () => finish(null), "danger"), button(tr("Отмена"), () => dialog.close()), button(tr("Сохранить"), () => finish(made), "main")),
   ], { wide: true, onclose: () => { document.removeEventListener("dressed", repaint); if (!kept) undo(); } });
   document.addEventListener("dressed", repaint);
   show();
@@ -138,7 +139,7 @@ function paperPicker(get, set, keep) {
     try {
       blob = await shrink(file);
     } catch (error) {
-      return void notice(error.name === "EncodingError" ? "Эта картинка не открывается" : error.message, true);
+      return void notice(error.name === "EncodingError" ? tr("Эта картинка не открывается") : error.message, true);
     }
     const got = await please("add_wall", { data: await inBase64(blob) });
     if (!got) return;
@@ -154,23 +155,23 @@ function paperPicker(get, set, keep) {
     const paper = get();
     const at = (index, value) => paper.colors.map((color, place) => (place === index ? value : color));
     const extra = paper.kind === "color" ? [
-      h("div.field", h("div.soft.small", "Свои цвета, до четырёх"), h("div.tints", paper.colors.map((color, index) => h("span.tint", hue(`Цвет ${index + 1}`, color, (value) => { paper.colors = at(index, value); live({ colors: paper.colors }); }, keep),
-        paper.colors.length > 1 && tool("close", `Убрать цвет ${index + 1}`, () => { change({ colors: paper.colors.filter((_, place) => place !== index) }); draw(); }))),
-      paper.colors.length < 4 && tool("plus", "Добавить цвет", () => { change({ colors: [...paper.colors, paper.colors.at(-1)] }); draw(); }))),
+      h("div.field", h("div.soft.small", tr("Свои цвета, до четырёх")), h("div.tints", paper.colors.map((color, index) => h("span.tint", hue(tr`Цвет ${index + 1}`, color, (value) => { paper.colors = at(index, value); live({ colors: paper.colors }); }, keep),
+        paper.colors.length > 1 && tool("close", tr`Убрать цвет ${index + 1}`, () => { change({ colors: paper.colors.filter((_, place) => place !== index) }); draw(); }))),
+      paper.colors.length < 4 && tool("plus", tr("Добавить цвет"), () => { change({ colors: [...paper.colors, paper.colors.at(-1)] }); draw(); }))),
     ] : paper.kind === "picture" ? [
-      !paper.tile && h("p.soft.small", "Сдвиньте картинку прямо на примере сверху, чтобы главное осталось на виду."),
-      slide("Размытие", paper.blur, { max: 20, unit: "" }, null, (blur) => change({ blur })),
-      check("Повторять плиткой", "Для маленьких картинок и своих узоров", paper.tile, (tile) => { change({ tile }); draw(); }),
+      !paper.tile && h("p.soft.small", tr("Сдвиньте картинку прямо на примере сверху, чтобы главное осталось на виду.")),
+      slide(tr("Размытие"), paper.blur, { max: 20, unit: "" }, null, (blur) => change({ blur })),
+      check(tr("Повторять плиткой"), tr("Для маленьких картинок и своих узоров"), paper.tile, (tile) => { change({ tile }); draw(); }),
     ] : [];
     host.replaceChildren(...[
-      h("div.actions.start", button(paper.kind === "picture" ? "Сменить картинку" : "Своя картинка", () => picker.click(), "main"),
-        paper.kind !== "color" && button("Свои цвета", () => { change({ kind: "color", colors: paper.colors.length ? paper.colors : ["#3a6ea5", "#7b4fa3"] }); draw(); }),
-        (paper.kind || paper.pattern) && button("Убрать фон", () => { change({ ...NO_PAPER }); draw(); })), picker,
-      h("div.readies", { role: "group", "aria-label": "Готовые фоны" }, READY.map(swatch)),
+      h("div.actions.start", button(paper.kind === "picture" ? tr("Сменить картинку") : tr("Своя картинка"), () => picker.click(), "main"),
+        paper.kind !== "color" && button(tr("Свои цвета"), () => { change({ kind: "color", colors: paper.colors.length ? paper.colors : ["#3a6ea5", "#7b4fa3"] }); draw(); }),
+        (paper.kind || paper.pattern) && button(tr("Убрать фон"), () => { change({ ...NO_PAPER }); draw(); })), picker,
+      h("div.readies", { role: "group", "aria-label": tr("Готовые фоны") }, READY.map(swatch)),
       ...extra,
-      paper.kind && slide("Затемнение", paper.dim, { max: 80, step: 5 }, (dim) => live({ dim }), (dim) => change({ dim })),
-      h("label.field", "Узор", h("select", { onchange: (event) => { change({ pattern: event.target.value }); draw(); } }, PATTERNS.map(([id, title]) => h("option", { value: id, selected: id === paper.pattern }, title)))),
-      paper.pattern && slide("Заметность узора", paper.strength, { min: 5, step: 5 }, (strength) => live({ strength }), (strength) => change({ strength })),
+      paper.kind && slide(tr("Затемнение"), paper.dim, { max: 80, step: 5 }, (dim) => live({ dim }), (dim) => change({ dim })),
+      h("label.field", tr("Узор"), h("select", { onchange: (event) => { change({ pattern: event.target.value }); draw(); } }, PATTERNS.map(([id, title]) => h("option", { value: id, selected: id === paper.pattern }, title)))),
+      paper.pattern && slide(tr("Заметность узора"), paper.strength, { min: 5, step: 5 }, (strength) => live({ strength }), (strength) => change({ strength })),
     ].filter(Boolean));
   }
   draw();
@@ -224,21 +225,21 @@ export async function appearance(chat = null) {
 
   if (chat) {
     const own = h("div.actions");
-    const drawOwn = () => own.replaceChildren(...(look.papers[chat] ? [button("Как во всех чатах", () => {
+    const drawOwn = () => own.replaceChildren(...(look.papers[chat] ? [button(tr("Как во всех чатах"), () => {
       const { [chat]: _, ...papers } = look.papers;
       change({ papers });
       picker.draw();
       drawOwn();
-    })] : []), button("Для всех чатов", async () => {
+    })] : []), button(tr("Для всех чатов"), async () => {
       const paper = get();
-      if (Object.keys(look.papers).length > 1 && !(await confirmed("Поставить этот фон всем чатам?", "Свои фоны остальных чатов исчезнут.", "Поставить"))) return;
+      if (Object.keys(look.papers).length > 1 && !(await confirmed(tr("Поставить этот фон всем чатам?"), tr("Свои фоны остальных чатов исчезнут."), tr("Поставить")))) return;
       change({ paper, papers: {} });
       drawOwn();
-      notice("Теперь этот фон во всех чатах");
+      notice(tr("Теперь этот фон во всех чатах"));
     }));
     const picker = paperPicker(get, (paper) => { set(paper); drawOwn(); }, save);
     drawOwn();
-    open(`Фон: ${place(chat)?.title ?? "чат"}`, [example, h("p.soft", "Этот фон видите только вы, и только в этом чате."), picker.host, own], { wide: true, onclose });
+    open(tr`Фон: ${place(chat)?.title ?? tr("чат")}`, [example, h("p.soft", tr("Этот фон видите только вы, и только в этом чате.")), picker.host, own], { wide: true, onclose });
     return;
   }
 
@@ -253,7 +254,7 @@ export async function appearance(chat = null) {
   const drawThemes = () => {
     const own = (look.own ?? []).filter(isPalette);
     const chosen = own.find((one) => one.id === look.theme);
-    const list = group("Тема", "div.themes", [...THEMES, ...own.map((one) => [one.id, one.name, one])], look.theme, ([id, title, palette]) => {
+    const list = group(tr("Тема"), "div.themes", [...THEMES, ...own.map((one) => [one.id, one.name, one])], look.theme, ([id, title, palette]) => {
       const one = tile([id, title]);
       if (palette) Object.assign(one.style, { background: palette.ground, color: palette.text, borderColor: palette.accent });
       return one;
@@ -265,69 +266,69 @@ export async function appearance(chat = null) {
     }, () => dress(look));
     const recolor = (color) => ({ own: own.map((one) => (one === chosen ? recolored(chosen, color) : one)) });
     const accent = chosen?.accent ?? look.accent;
-    const swatches = group("Главный цвет", "div.swatches", ACCENTS.map(([id, title, color]) => [chosen ? color : id, title, color]), accent, ([, title, color]) => {
+    const swatches = group(tr("Главный цвет"), "div.swatches", ACCENTS.map(([id, title, color]) => [chosen ? color : id, title, color]), accent, ([, title, color]) => {
       const one = h("button.swatch", { type: "button", role: "radio", "aria-label": title, title });
       one.style.setProperty("--dot", color);
       return one;
     }, (accent) => { change(chosen ? recolor(accent) : { accent }); drawThemes(); });
     // Последний кружок — любой цвет: он виден сразу, а сохраняется, когда выбрали.
-    const free = hue("Свой цвет", chosen ? accent : colorOf(look), (color) => { show(chosen ? recolor(color) : { accent: color }); any.classList.add("chosen"); any.style.setProperty("--dot", color); }, () => { save(); drawThemes(); });
-    const any = h("label.swatch.own-color", { title: "Свой цвет" }, free);
+    const free = hue(tr("Свой цвет"), chosen ? accent : colorOf(look), (color) => { show(chosen ? recolor(color) : { accent: color }); any.classList.add("chosen"); any.style.setProperty("--dot", color); }, () => { save(); drawThemes(); });
+    const any = h("label.swatch.own-color", { title: tr("Свой цвет") }, free);
     if (isColor(accent) && !ACCENTS.some(([, , color]) => color === accent)) {
       any.classList.add("chosen");
       any.style.setProperty("--dot", accent);
       any.setAttribute("aria-checked", "true");
     }
     themes.replaceChildren(list,
-      h("div.field", h("div.soft.small", "Главный цвет: за ним меняется оттенок всей темы"), h("div.swatches", swatches, any)),
-      h("div.card", h("p", "Можно поменять цвет любого элемента: нажмите на него прямо в приложении."), h("div.actions.start", button("Раскрасить нажатием", () => { all.close(); brush(); }, "main"))),
-      h("div.actions", chosen && button("Скопировать тему", () => copied(themeCode(chosen, look.paper))), chosen && button("Изменить тему", () => edit(chosen)), button("Создать тему", () => edit(null))));
+      h("div.field", h("div.soft.small", tr("Главный цвет: за ним меняется оттенок всей темы")), h("div.swatches", swatches, any)),
+      h("div.card", h("p", tr("Можно поменять цвет любого элемента: нажмите на него прямо в приложении.")), h("div.actions.start", button(tr("Раскрасить нажатием"), () => { all.close(); brush(); }, "main"))),
+      h("div.actions", chosen && button(tr("Скопировать тему"), () => copied(themeCode(chosen, look.paper))), chosen && button(tr("Изменить тему"), () => edit(chosen)), button(tr("Создать тему"), () => edit(null))));
   };
 
   const messages = h("div.stack");
   function drawMessages() {
     messages.replaceChildren(...[
-      check("Сообщения облачками", null, look.bubbles, (bubbles) => { change({ bubbles }); drawMessages(); }),
+      check(tr("Сообщения облачками"), null, look.bubbles, (bubbles) => { change({ bubbles }); drawMessages(); }),
       ...(look.bubbles ? [
-        check("Свои сообщения справа", null, look.sides, (sides) => change({ sides })),
-        slide("Скругление", look.radius, { max: 24, unit: "" }, (radius) => show({ radius }), (radius) => change({ radius })),
-        slide("Прозрачность облачков", look.clear, { max: 70, step: 5 }, (clear) => show({ clear }), (clear) => change({ clear })),
+        check(tr("Свои сообщения справа"), null, look.sides, (sides) => change({ sides })),
+        slide(tr("Скругление"), look.radius, { max: 24, unit: "" }, (radius) => show({ radius }), (radius) => change({ radius })),
+        slide(tr("Прозрачность облачков"), look.clear, { max: 70, step: 5 }, (clear) => show({ clear }), (clear) => change({ clear })),
       ] : []),
-      check("Аватарки в переписке", null, look.faces, (faces) => change({ faces })),
-      check("Имена разного цвета", null, look.names, (names) => change({ names })),
-      check("Плотнее", "На экран помещается больше сообщений и людей", look.dense, (dense) => change({ dense })),
+      check(tr("Аватарки в переписке"), null, look.faces, (faces) => change({ faces })),
+      check(tr("Имена разного цвета"), null, look.names, (names) => change({ names })),
+      check(tr("Плотнее"), tr("На экран помещается больше сообщений и людей"), look.dense, (dense) => change({ dense })),
     ]);
   }
 
   const letters = h("div.stack");
   function drawLetters() {
     const own = look.font.startsWith("own:");
-    const name = text({ required: false, maxLength: 60, value: own ? look.font.slice(4) : "", placeholder: "Например, Comic Sans MS", onchange: () => change({ font: `own:${name.value.trim()}` }) });
+    const name = text({ required: false, maxLength: 60, value: own ? look.font.slice(4) : "", placeholder: tr("Например, Comic Sans MS"), onchange: () => change({ font: `own:${name.value.trim()}` }) });
     letters.replaceChildren(...[
-      h("label.field", "Шрифт", h("select", { onchange: (event) => { change({ font: event.target.value === "own" ? "own:" : event.target.value }); drawLetters(); } }, FONTS.map(([id, title]) => h("option", { value: id, selected: id === (own ? "own" : look.font) }, title)))),
-      own && h("label.field", "Название шрифта", name),
-      own && h("p.soft.small", "Подойдёт любой шрифт, который установлен на этом устройстве. Если такого нет, буквы останутся обычными."),
+      h("label.field", tr("Шрифт"), h("select", { onchange: (event) => { change({ font: event.target.value === "own" ? "own:" : event.target.value }); drawLetters(); } }, FONTS.map(([id, title]) => h("option", { value: id, selected: id === (own ? "own" : look.font) }, title)))),
+      own && h("label.field", tr("Название шрифта"), name),
+      own && h("p.soft.small", tr("Подойдёт любой шрифт, который установлен на этом устройстве. Если такого нет, буквы останутся обычными.")),
       // Буквы под пальцем не прыгают: размер меняется, когда ползунок отпустили.
-      slide("Размер букв", look.size, { min: SIZES[0], max: SIZES[1], step: 5 }, null, (size) => change({ size })),
-      slide("Размер букв в сообщениях", look.text, { min: 80, max: 180, step: 5 }, (size) => show({ text: size }), (size) => change({ text: size })),
+      slide(tr("Размер букв"), look.size, { min: SIZES[0], max: SIZES[1], step: 5 }, null, (size) => change({ size })),
+      slide(tr("Размер букв в сообщениях"), look.text, { min: 80, max: 180, step: 5 }, (size) => show({ text: size }), (size) => change({ text: size })),
     ].filter(Boolean));
   }
 
   const other = h("div.stack");
   const drawOther = () => other.replaceChildren(
-    check("Фон во всём приложении", "Он просвечивает и под списком слева", look.spread, (spread) => change({ spread })),
-    check("Квадратные аватарки", null, look.square, (square) => change({ square })));
+    check(tr("Фон во всём приложении"), tr("Он просвечивает и под списком слева"), look.spread, (spread) => change({ spread })),
+    check(tr("Квадратные аватарки"), null, look.square, (square) => change({ square })));
 
   const draw = () => { drawThemes(); picker.draw(); drawMessages(); drawLetters(); drawOther(); };
   draw();
-  const all = open("Оформление", [example,
-    h("div.stack", h("h3", "Тема"), themes),
-    h("section", h("h3", "Фон"), picker.host, h("p.soft.small", "У отдельного чата может быть свой фон: нажмите на него в списке правой кнопкой или подержите палец.")),
-    h("section", h("h3", "Сообщения"), messages),
-    h("section", h("h3", "Буквы"), letters),
-    h("section", h("h3", "Остальное"), other,
-      h("div.actions", button("Вернуть обычный вид", async () => {
-        if (!(await confirmed("Вернуть обычный вид?", "Фоны и настройки оформления сбросятся. Свои темы останутся.", "Вернуть"))) return;
+  const all = open(tr("Оформление"), [example,
+    h("div.stack", h("h3", tr("Тема")), themes),
+    h("section", h("h3", tr("Фон")), picker.host, h("p.soft.small", tr("У отдельного чата может быть свой фон: нажмите на него в списке правой кнопкой или подержите палец."))),
+    h("section", h("h3", tr("Сообщения")), messages),
+    h("section", h("h3", tr("Буквы")), letters),
+    h("section", h("h3", tr("Остальное")), other,
+      h("div.actions", button(tr("Вернуть обычный вид"), async () => {
+        if (!(await confirmed(tr("Вернуть обычный вид?"), tr("Фоны и настройки оформления сбросятся. Свои темы останутся."), tr("Вернуть")))) return;
         change({ ...PLAIN, papers: {}, own: look.own });
         draw();
       }))),
@@ -335,4 +336,4 @@ export async function appearance(chat = null) {
 }
 
 /** Кнопка в настройках, за которой всё оформление. */
-export const lookButton = (close) => h("button.item", { type: "button", onclick: () => { close(); appearance(); } }, icon("brush"), h("span.grow", "Тема, фон, сообщения и буквы"));
+export const lookButton = (close) => h("button.item", { type: "button", onclick: () => { close(); appearance(); } }, icon("brush"), h("span.grow", tr("Тема, фон, сообщения и буквы")));

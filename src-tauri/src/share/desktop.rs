@@ -9,6 +9,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use super::{Dropped, Picked};
 use crate::app::App;
+use crate::words::say;
 
 const MAX_DROPPED: usize = 50;
 
@@ -28,11 +29,11 @@ pub async fn pick(app: &App) -> Result<Vec<Picked>> {
         let parent = window.and_then(|window| window.gtk_window().ok());
         // Обычное окно выбора той среды, в которой работает человек.
         let dialog = gtk::FileChooserNative::new(
-            Some("Отправить файлы"),
+            Some(&say("Отправить файлы")),
             parent.as_ref(),
             gtk::FileChooserAction::Open,
-            Some("Отправить"),
-            Some("Отмена"),
+            Some(&say("Отправить")),
+            Some(&say("Отмена")),
         );
         dialog.set_select_multiple(true);
         let sender = std::cell::Cell::new(Some(sender));
@@ -50,7 +51,7 @@ pub async fn pick(app: &App) -> Result<Vec<Picked>> {
     })?;
     #[cfg(windows)]
     {
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Отправить файлы");
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(say("Отправить файлы"));
         if let Some(window) = &window {
             dialog = dialog.set_parent(window);
         }

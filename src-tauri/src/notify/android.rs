@@ -35,6 +35,10 @@ pub async fn hide(key: &str) -> Result<()> {
     .await
 }
 
+pub async fn rename() -> Result<()> {
+    JAVA.call(|env, class| env.call_static_method(class, "rename", "()V", &[])?.v()).await
+}
+
 pub async fn stay_connected(stay: bool) -> Result<()> {
     JAVA.call(move |env, class| {
         env.call_static_method(class, "stayConnected", "(Z)V", &[stay.into()])?.v()

@@ -13,6 +13,7 @@ use windows::core::{HSTRING, IInspectable, Interface, Ref};
 
 use super::Note;
 use crate::app::{App, Choice};
+use crate::words::say;
 
 /// Под этим именем установщик записывает ярлык; по нему Windows узнаёт приложение.
 const APP: &str = "app.p2call";
@@ -38,12 +39,16 @@ fn describe(note: &Note) -> String {
     let (head, tail) = match note.ring {
         true => (
             r#"<toast scenario="incomingCall">"#,
-            concat!(
-                r#"<actions><action content="Ответить" arguments="accept"/>"#,
-                r#"<action content="Отклонить" arguments="decline"/></actions>"#,
+            format!(
+                concat!(
+                    r#"<actions><action content="{}" arguments="accept"/>"#,
+                    r#"<action content="{}" arguments="decline"/></actions>"#,
+                ),
+                escape(&say("Ответить")),
+                escape(&say("Отклонить")),
             ),
         ),
-        false => ("<toast>", ""),
+        false => ("<toast>", String::new()),
     };
     format!(
         concat!(

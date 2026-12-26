@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::notify::{self, Note};
 use crate::update::{self, Updates};
+use crate::words::say;
 
 /// Ключ уведомления о звонке: он бывает один.
 const RING: &str = "ring";
@@ -42,6 +43,11 @@ pub enum Choice {
     Decline,
 }
 
+/// Состояние для страницы, на языке человека.
+pub fn told(state: State) -> State {
+    State { problem: state.problem.as_deref().map(say), ..state }
+}
+
 impl App {
     pub fn get() -> Option<&'static Arc<Self>> {
         APP.get()
@@ -56,6 +62,7 @@ impl App {
             return Ok(app.clone());
         }
         crate::start_logging();
+        crate::words::start(&dir);
         let core = tauri::async_runtime::block_on(async {
             let emit = Box::new(|event| {
                 if let Some(app) = App::get() {
@@ -99,8 +106,29 @@ impl App {
     }
 
     pub fn emit(&self, event: &Event) {
-        if let Ok(handle) = self.handle() {
-            let _ = handle.emit("event", event);
+        let Ok(handle) = self.handle() else { return };
+        let _ = match event {
+            Event::Notice { error, text } => {
+                handle.emit("event", &Event::Notice { error: *error, text: say(text) })
+            }
+            Event::State(state) if state.problem.is_some() => {
+                handle.emit("event", &Event::State(Box::new(told((**state).clone()))))
+            }
+            _ => handle.emit("event", event),
+        };
+    }
+
+    /// Язык сменили: страницы откроются заново, а меню и службы переименуются.
+    pub fn new_language(&self, quiet: bool) {
+        let Ok(handle) = self.handle() else { return };
+        #[cfg(not(target_os = "android"))]
+        if let Err(error) = crate::tray::rename(&handle) {
+            tracing::warn!("меню значка: {error:#}");
+        }
+        #[cfg(target_os = "android")]
+        spawn("новый язык", notify::rename());
+        if !quiet {
+            let _ = handle.emit("language", ());
         }
     }
 
@@ -112,13 +140,19 @@ impl App {
                 self.core.play(p2c_core::Cue::Message);
                 if self.core.settings().notify {
                     let key = format!("{}/{}", alert.base, alert.chat);
-                    let title = self.with_base(alert.title, &alert.base);
-                    let note = Note { key, title, text: alert.text, ring: false };
+                    let title = match alert.chat.is_empty() {
+                        true => say(&alert.title),
+                        false => alert.title,
+                    };
+                    let title = self.with_base(title, &alert.base);
+                    // Слова собеседника не трогаем, даже если они похожи на наши.
+                    let text = if alert.quote { alert.text } else { say(&alert.text) };
+                    let note = Note { key, title, text, ring: false };
                     spawn("уведомление", async move { notify::show(note).await });
                 }
             }
             Event::Ringing(Some(caller)) => {
-                let text = "Входящий звонок".to_owned();
+                let text = say("Входящий звонок");
                 let title = self.with_base(caller.person.name, &caller.base);
                 let note = Note { key: RING.into(), title, text, ring: true };
                 spawn("звонок", async move { notify::show(note).await });
@@ -142,7 +176,7 @@ impl App {
         match bases.iter().find(|known| known.id == base) {
             Some(known) if bases.len() > 1 => {
                 let name = known.title.clone().unwrap_or_else(|| match known.open {
-                    Some(_) => "без аккаунта".to_owned(),
+                    Some(_) => say("без аккаунта"),
                     None => known.id.clone(),
                 });
                 format!("{title} ({name})")

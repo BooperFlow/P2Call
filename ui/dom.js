@@ -1,5 +1,7 @@
 // Мелочи для построения страницы. Чужой текст попадает в неё только как текст, не как разметка.
 
+import { LANGUAGES, locale, setLanguage, tr } from "./words.js";
+
 /** h("button.main", { onclick }, "Войти") */
 export function h(what, ...parts) {
   const [tag, ...classes] = what.split(".");
@@ -111,3 +113,7 @@ export async function copy(text) {
     area.remove();
   }
 }
+
+/** Выбор языка. Слово Language поймёт и тот, кому достался незнакомый язык. */
+export const languages = () => h("label.field", locale === "en" ? "Language" : `${tr("Язык")} · Language`, h("select", { onchange: (event) => setLanguage(event.target.value) },
+  LANGUAGES.map(([value, name]) => h("option", { value, lang: value, selected: value === locale }, name))));

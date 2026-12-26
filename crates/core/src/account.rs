@@ -80,12 +80,11 @@ impl Core {
         let probe = Client::new(connection.clone(), None, Box::new(|_| {}))?;
         let version = probe.version().await?;
         if version != SCHEMA {
-            let newer = if version > SCHEMA {
-                "приложение"
+            bail!(if version > SCHEMA {
+                "Версии не совпадают: обновите приложение"
             } else {
-                "базу на сервере"
-            };
-            bail!("Версии не совпадают: обновите {newer}");
+                "Версии не совпадают: обновите базу на сервере"
+            });
         }
         let (id, code) = (connection.host().to_owned(), connection.code());
         let replaced = self.vault()?.store.change(|saved| match saved.base_mut(&id) {

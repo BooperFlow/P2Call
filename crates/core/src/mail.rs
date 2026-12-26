@@ -1253,6 +1253,7 @@ impl Core {
             chat: dm(user),
             title: person.name,
             text: "Хочет написать вам".to_owned(),
+            quote: false,
         }));
         Ok(())
     }

@@ -52,8 +52,17 @@ object Notifier {
 
     internal fun start(context: Context) {
         app = context.applicationContext
+        nameChannels()
+        nativeInit()
+        // Эту же папку Tauri выдаёт как app_data_dir.
+        worker.execute { nativeBoot(app.dataDir.path) }
+        watchNetwork()
+    }
+
+    /** Заводит разделы уведомлений, а у готовых меняет только название. */
+    private fun nameChannels() {
         val rings = NotificationChannel(
-            RINGS, app.getString(R.string.ring_channel), NotificationManager.IMPORTANCE_HIGH,
+            RINGS, app.words(R.string.ring_channel), NotificationManager.IMPORTANCE_HIGH,
         )
         rings.setSound(
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
@@ -62,13 +71,9 @@ object Notifier {
         rings.enableVibration(true)
         rings.vibrationPattern = longArrayOf(0, 700, 700, 700, 700)
         val messages = NotificationChannel(
-            MESSAGES, app.getString(R.string.messages_channel), NotificationManager.IMPORTANCE_HIGH,
+            MESSAGES, app.words(R.string.messages_channel), NotificationManager.IMPORTANCE_HIGH,
         )
         manager().createNotificationChannels(listOf(rings, messages))
-        nativeInit()
-        // Эту же папку Tauri выдаёт как app_data_dir.
-        worker.execute { nativeBoot(app.dataDir.path) }
-        watchNetwork()
     }
 
     /** Сменилась сеть — старые соединения мертвы, и ждать, пока они сами это заметят, долго. */
@@ -140,6 +145,13 @@ object Notifier {
     @JvmStatic
     fun barsOn(light: Boolean) {
         mainThread.post { MainActivity.current?.get()?.barsOn(light) }
+    }
+
+    /** Выбрали другой язык. */
+    @JvmStatic
+    fun rename() {
+        nameChannels()
+        LinkService.rename(app)
     }
 
     @JvmStatic

@@ -37,9 +37,9 @@ class CallService : Service() {
         super.onCreate()
         instance = this
         val channel = NotificationChannel(
-            CHANNEL, getString(R.string.call_channel), NotificationManager.IMPORTANCE_LOW,
+            CHANNEL, words(R.string.call_channel), NotificationManager.IMPORTANCE_LOW,
         )
-        channel.description = getString(R.string.call_channel_about)
+        channel.description = words(R.string.call_channel_about)
         channel.setShowBadge(false)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
@@ -112,12 +112,12 @@ class CallService : Service() {
 
     private fun notification(): Notification {
         val call = state
-        val title = call?.optString("title").orEmpty().ifEmpty { getString(R.string.app_name) }
+        val title = call?.optString("title").orEmpty().ifEmpty { words(R.string.app_name) }
         val muted = call?.optBoolean("muted") == true
         val text = listOfNotNull(
-            getString(R.string.calling).takeIf { call?.optBoolean("waiting") == true },
-            getString(R.string.sharing_screen).takeIf { projecting },
-            getString(R.string.microphone_off).takeIf { muted },
+            words(R.string.calling).takeIf { call?.optBoolean("waiting") == true },
+            words(R.string.sharing_screen).takeIf { projecting },
+            words(R.string.microphone_off).takeIf { muted },
         ).joinToString(" · ")
         val open = PendingIntent.getActivity(
             this, 0,
@@ -131,7 +131,7 @@ class CallService : Service() {
             .build()
         val mute = NotificationCompat.Action.Builder(
             if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic,
-            getString(if (muted) R.string.unmute else R.string.mute),
+            words(if (muted) R.string.unmute else R.string.mute),
             action(ACTION_MUTE),
         ).build()
         return NotificationCompat.Builder(this, CHANNEL)

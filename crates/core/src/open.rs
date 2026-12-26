@@ -950,6 +950,7 @@ impl Core {
                         chat: String::new(),
                         title: name,
                         text: "Хочет добавиться в друзья".to_owned(),
+                        quote: false,
                     })),
                     None => {}
                 }

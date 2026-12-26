@@ -106,6 +106,7 @@ impl Core {
                     title: "В ваш аккаунт вошли с нового устройства".to_owned(),
                     text: "Если это не вы, отвяжите его: «Ваши устройства» в карточке базы"
                         .to_owned(),
+                    quote: false,
                 }));
             }
             for user in changed {
@@ -908,7 +909,8 @@ impl Core {
             Body::File { .. } => "Файл".to_owned(),
             _ => "Новое сообщение".to_owned(),
         };
-        Alert { base: online.base.clone(), chat: chat.to_owned(), title, text }
+        let quote = matches!(body, Body::Text { .. }) && self.settings().notify_text;
+        Alert { base: online.base.clone(), chat: chat.to_owned(), title, text, quote }
     }
 
     // ---------------------------------------------------------------- сигналы
