@@ -116,7 +116,7 @@ Windows может предупредить о неизвестном издат
    ```sh
    PASS=$(openssl rand -hex 16)
    docker run -d --name p2call-media --restart unless-stopped --network host coturn/coturn:4.19 \
-     -n --log-file=stdout --no-tls --no-dtls --no-tcp-relay --no-multicast-peers \
+     -n --log-file=stdout --no-tcp --no-tls --no-tcp-relay --no-multicast-peers \
      --lt-cred-mech --realm=p2call --user="p2call:$PASS" \
      --min-port=49160 --max-port=49400 --total-quota=240 \
      --denied-peer-ip=10.0.0.0-10.255.255.255 \
