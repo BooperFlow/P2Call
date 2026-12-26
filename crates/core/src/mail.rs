@@ -34,6 +34,10 @@ const STALE: i64 = 15 * 60 * 1000;
 const ANSWER: Duration = Duration::from_secs(8);
 /// Приглашение, на которое так долго молчат, могло просто не застать собеседника.
 const MISSED: Duration = Duration::from_secs(3);
+/// Собеседник вернулся только что: если приглашение его застало, ответ придёт за это время.
+const JUST_BACK: Duration = Duration::from_secs(1);
+/// Сколько опаздывают приглашения. Дольше помнить нельзя: часы собеседника могли перевести.
+const OVERTAKEN: Duration = Duration::from_secs(30);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 const PATIENT_PAUSE: Duration = Duration::from_secs(600);
@@ -148,6 +152,8 @@ pub(crate) struct Post {
     /// Метки недавних сигналов: один мог прийти и напрямую, и через сервер. Отдельно от
     /// приглашений, чтобы поток сигналов не вытеснил их и старое не приняли снова.
     marks: VecDeque<String>,
+    /// Когда мы в последний раз договорились с устройством о соединении.
+    agreed: HashMap<(String, Lane), (i64, Instant)>,
     /// Кого уже звали посмотреть на новую аватарку: пока устройство молчит, второй раз не зовём.
     offered: BTreeSet<String>,
     next: u64,
@@ -163,6 +169,11 @@ struct Peer {
     /// Реже этого не пробуем.
     last_pause: Duration,
     since: Instant,
+    /// Сколько ждать ответа на нынешнее приглашение.
+    patience: Duration,
+    /// Прежние приглашения: ответ на них ещё может прийти. Их помнит только устройство с меньшим
+    /// номером, поэтому, когда зовут друг друга разом, оба останавливаются на его приглашении.
+    former: Vec<Former>,
     /// Сколько раз подряд устройство отвечало, но дорога к нему не нашлась.
     lost: u32,
     /// Соединение не только начато, но и отвечает.
@@ -174,6 +185,27 @@ struct Peer {
     /// Понимает ли собеседник сигналы внутри соединения: это умеют с 0.6.
     modern: bool,
     fitting: Fitting,
+}
+
+struct Former {
+    since: Instant,
+    name: String,
+    offer: Box<Offer>,
+    doors: Box<Doors>,
+}
+
+impl Online {
+    /// Отложенные приглашения держат открытыми сокеты: дольше, чем ждём ответа, они не нужны.
+    fn forget_former(self: &Arc<Self>, device: &str, lane: Lane) {
+        let (session, place) = (Arc::downgrade(self), (device.to_owned(), lane));
+        tokio::spawn(async move {
+            tokio::time::sleep(ANSWER + JUST_BACK).await;
+            let Some(online) = session.upgrade() else { return };
+            if let Some(peer) = online.mail.lock().peers.get_mut(&place) {
+                peer.former.retain(|former| former.since.elapsed() < ANSWER);
+            }
+        });
+    }
 }
 
 enum Stage {
@@ -198,6 +230,8 @@ impl Peer {
             retry: now,
             pause: FIRST_PAUSE,
             last_pause,
+            patience: ANSWER,
+            former: Vec::new(),
             since: now,
             lost: 0,
             up: false,
@@ -220,6 +254,23 @@ impl Peer {
     fn hurry(&mut self) {
         self.retry = Instant::now();
         self.pause = FIRST_PAUSE;
+    }
+
+    /// Откладывает нынешнее приглашение: ответ на него, возможно, уже в пути.
+    fn set_aside(&mut self) {
+        self.former.retain(|former| former.since.elapsed() < ANSWER);
+        if let Stage::Asked { name, offer, doors } = std::mem::replace(&mut self.stage, Stage::Idle)
+        {
+            self.former.push(Former { since: Instant::now(), name, offer, doors });
+        }
+    }
+
+    /// Одна из сторон только что вернулась на связь, и отправленное приглашение могло пропасть.
+    fn again(&mut self) {
+        self.hurry();
+        if matches!(self.stage, Stage::Asked { .. }) {
+            self.patience = self.patience.min(self.since.elapsed() + JUST_BACK);
+        }
     }
 }
 
@@ -336,11 +387,7 @@ impl Post {
     /// Связь с сервером вернулась: приглашения, которые в неё не попали, пора послать снова.
     pub fn retry(&mut self) {
         for peer in self.peers.values_mut() {
-            peer.hurry();
-            let asking = matches!(peer.stage, Stage::Opening | Stage::Asked { .. });
-            if asking && peer.since.elapsed() > Duration::from_secs(1) {
-                peer.stage = Stage::Idle;
-            }
+            peer.again();
         }
     }
 
@@ -354,6 +401,19 @@ impl Post {
     fn turn(&mut self) -> u64 {
         self.next += 1;
         self.next
+    }
+
+    /// Последнее, о чём договорились с устройством; время — по его часам.
+    fn agreed(&mut self, device: &str, lane: Lane, at: i64) {
+        self.agreed.retain(|_, (_, when)| when.elapsed() < OVERTAKEN);
+        self.agreed.insert((device.to_owned(), lane), (at, Instant::now()));
+    }
+
+    /// Приглашение отправлено раньше, чем мы договорились: оно опоздало, и собеседник сам о нём
+    /// уже забыл.
+    fn is_overtaken(&self, device: &str, lane: Lane, at: i64) -> bool {
+        let agreed = self.agreed.get(&(device.to_owned(), lane));
+        agreed.is_some_and(|(last, when)| at < *last && when.elapsed() < OVERTAKEN)
     }
 
     fn first_time(&mut self, name: &str) -> bool {
@@ -588,8 +648,19 @@ impl Core {
                 mail.next = tag;
                 Ok(QUIET)
             }
-            Stage::Opening | Stage::Asked { .. } if peer.since.elapsed() < ANSWER => {
-                Ok(ANSWER - peer.since.elapsed())
+            Stage::Opening | Stage::Asked { .. } if peer.since.elapsed() < peer.patience => {
+                Ok(peer.patience.saturating_sub(peer.since.elapsed()))
+            }
+            Stage::Asked { .. } if peer.patience < ANSWER => {
+                // Приглашение его не застало: зовём заново без паузы.
+                if own < device {
+                    peer.set_aside();
+                    online.forget_former(device, lane);
+                }
+                peer.rest();
+                peer.hurry();
+                peer.patience = ANSWER;
+                Ok(Duration::from_millis(10))
             }
             Stage::Opening | Stage::Asked { .. } => {
                 peer.rest();
@@ -598,6 +669,7 @@ impl Core {
             Stage::Idle if peer.retry > Instant::now() => Ok(peer.retry - Instant::now()),
             Stage::Idle => {
                 (peer.stage, peer.turn, peer.since) = (Stage::Opening, turn, Instant::now());
+                peer.patience = ANSWER;
                 let (core, online) = (self.clone(), online.clone());
                 let (device, key) = (device.to_owned(), key.clone());
                 let user = user.to_owned();
@@ -652,12 +724,7 @@ impl Core {
             mail.offered.remove(&device);
             for (_, peer) in mail.peers.iter_mut().filter(|((known, _), _)| *known == device) {
                 peer.lost = 0;
-                peer.hurry();
-                // Наше приглашение его уже не застало: зовём заново.
-                let asking = matches!(peer.stage, Stage::Opening | Stage::Asked { .. });
-                if asking && peer.since.elapsed() > Duration::from_secs(1) {
-                    peer.stage = Stage::Idle;
-                }
+                peer.again();
             }
             online.mailbox.notify_one();
             online.lorry.notify_one();
@@ -698,7 +765,7 @@ impl Core {
         }
         let turn = {
             let mut mail = online.mail.lock();
-            if !mail.first_time(name) {
+            if !mail.first_time(name) || mail.is_overtaken(&device, lane, note.at) {
                 return Ok(());
             }
             let turn = mail.turn();
@@ -708,10 +775,16 @@ impl Core {
             if asking && own < device && peer.since.elapsed() < MISSED {
                 return Ok(());
             }
+            if own < device {
+                peer.set_aside();
+                online.forget_former(&device, lane);
+            }
             (peer.stage, peer.turn, peer.since) = (Stage::Opening, turn, Instant::now());
+            peer.patience = ANSWER;
             peer.up = false;
             peer.flying.clear();
             peer.told.clear();
+            mail.agreed(&device, lane, note.at);
             turn
         };
         let way = note.way;
@@ -720,7 +793,11 @@ impl Core {
         let mut tunnel = Tunnel::new(&secret, false);
         // Версии до 0.6 ждут просто список адресов.
         let ours = match way.hard {
-            Some(_) => serde_json::to_vec(&doors.way())?,
+            Some(_) => {
+                let mut ours = serde_json::to_value(doors.way())?;
+                ours["at"] = json!(now());
+                serde_json::to_vec(&ours)?
+            }
             None => serde_json::to_vec(&doors.addresses)?,
         };
         let addresses = encode(&tunnel.seal(&ours)?);
@@ -739,23 +816,58 @@ impl Core {
         answer: &str,
         sealed: &str,
     ) -> Result<()> {
-        let (turn, offer, doors) = {
+        let place = (device.to_owned(), lane);
+        let (former, turn, offer, doors) = {
             let mut mail = online.mail.lock();
-            let place = (device.to_owned(), lane);
             let Some(peer) = mail.peers.get_mut(&place) else { return Ok(()) };
-            match std::mem::replace(&mut peer.stage, Stage::Opening) {
-                Stage::Asked { name, offer, doors } if name == link => (peer.turn, offer, doors),
-                other => {
-                    peer.stage = other;
-                    return Ok(());
+            if let Some(index) = peer.former.iter().position(|former| former.name == link) {
+                let former = peer.former.remove(index);
+                (true, 0, former.offer, former.doors)
+            } else {
+                let turn = peer.turn;
+                match std::mem::replace(&mut peer.stage, Stage::Opening) {
+                    Stage::Asked { name, offer, doors } if name == link => {
+                        (false, turn, offer, doors)
+                    }
+                    other => {
+                        peer.stage = other;
+                        return Ok(());
+                    }
                 }
             }
         };
         let mut tunnel = Tunnel::new(&offer.finish(answer)?, true);
         let theirs: Value = serde_json::from_slice(&tunnel.open(&decode(sealed)?)?)?;
+        let at = theirs["at"].as_i64();
         let way = match theirs.is_array() {
             true => serde_json::from_value::<Vec<SocketAddr>>(theirs)?.into(),
             false => serde_json::from_value(theirs)?,
+        };
+        let turn = {
+            let mut mail = online.mail.lock();
+            // После этого ответа собеседник позвал нас сам, и мы уже согласились.
+            if former && at.is_some_and(|at| mail.is_overtaken(device, lane, at)) {
+                return Ok(());
+            }
+            if let Some(at) = at {
+                mail.agreed(device, lane, at);
+            }
+            if former {
+                let fresh = mail.turn();
+                let Some(peer) = mail.peers.get_mut(&place) else { return Ok(()) };
+                // Ответ может прийти и на нынешнее: он будет новее и возьмёт верх.
+                peer.set_aside();
+                (peer.stage, peer.turn) = (Stage::Opening, fresh);
+                (peer.since, peer.up) = (Instant::now(), false);
+                peer.flying.clear();
+                peer.told.clear();
+                fresh
+            } else {
+                if let Some(peer) = mail.peers.get_mut(&place) {
+                    peer.former.clear();
+                }
+                turn
+            }
         };
         self.open_link(online, device, lane, turn, (*doors, tunnel, way));
         Ok(())
