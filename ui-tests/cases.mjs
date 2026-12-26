@@ -902,6 +902,7 @@ export default {
     await page.open("?password&stage=main");
     await page.click("button[aria-label=Настройки]");
     await page.until("[...document.querySelectorAll('dialog button')].some((one) => one.textContent === 'Закрыть сейчас')");
+    await page.run("void [...document.querySelectorAll('dialog h3')].find((one) => one.textContent === 'Безопасность').scrollIntoView()");
     await page.shot("settings-lock");
     await page.click("dialog button", "Закрыть сейчас");
     await page.until("document.querySelector('h1')?.textContent === 'Приложение закрыто паролем'");
@@ -918,12 +919,32 @@ export default {
     await page.until("window.mock.calls.some(([n]) => n === 'awake')");
   },
 
+  "код друга: свой показан, чужой принимается, а адрес прячется от всех сразу": async (page, assert) => {
+    await page.open();
+    await page.click("button[aria-label='Написать человеку']");
+    await page.until("document.querySelector('dialog .code')?.textContent === mock.state.bases[0].friend_code");
+    await page.type("dialog input", "anna#7K3QMZA-9XW2TB-4HNC5R-1DEFGH0");
+    await page.shot("friend-code");
+    await page.click("dialog button", "Найти");
+    await page.until("window.mock.calls.some(([n, args]) => n === 'add_contact' && args.login.startsWith('anna#'))");
+    await page.open();
+    await page.click("button[aria-label=Настройки]");
+    await page.until("[...document.querySelectorAll('dialog label')].some((one) => one.textContent.includes('Никому не показывать'))");
+    await page.run("void [...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('Никому не показывать')).querySelector('input').click()");
+    await page.until("window.mock.calls.some(([n, args]) => n === 'set_settings' && args.settings.hide_address === true)");
+    await page.run("void mock.changeBase({ hides: true })");
+    await page.click("dialog button[aria-label='Закрыть']");
+    await friend(page, "Анна");
+    await page.until("document.querySelector('.caution')?.textContent.includes('Вы прячете свой IP-адрес от всех')");
+    await page.shot("hidden-from-all");
+  },
+
   "файлы со скрытыми данными: отправить как есть решает человек": async (page, assert) => {
     await page.open("?chat=dm:anna");
     await page.run("void (window.mock.odd = ['запись.mp4'])");
     await page.click(".side .item", "Анна");
     for (const [button, yes] of [["Отмена", false], ["Отправить как есть", true]]) {
-      await page.click("button[aria-label='Отправить фото или файл']");
+      await page.click("button[aria-label='Отправить фото или файлы']");
       await page.until("/запись.mp4/.test(document.querySelector('dialog')?.textContent)");
       if (yes) await page.shot("odd-file");
       await page.click("dialog button", button);

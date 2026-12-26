@@ -88,6 +88,14 @@ mod tests {
         ] {
             assert!(Invite::read(bad).is_err(), "{bad}");
         }
+        crate::spoil::spoil(&text.as_bytes()["p2call:".len()..], 5000, |bad| {
+            let bad = format!("{SCHEME}{}", String::from_utf8_lossy(bad));
+            // Проходит только то же самое, например, с лишним текстом перед ссылкой.
+            assert!(
+                Invite::read(&bad).is_ok_and(|read| read.secret == secret)
+                    || Invite::read(&bad).is_err()
+            );
+        });
         let rows = picture(&text).unwrap();
         assert!(rows.len() > 20 && rows.iter().all(|row| row.len() == rows.len()));
     }

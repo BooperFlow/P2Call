@@ -176,7 +176,7 @@ impl Core {
                 Err(error) if p2c_net::is_missing(&error) => return Ok(false),
                 page => page?,
             };
-            let mut rewrite = false;
+            let rewrite;
             // Старее того, что мы уже видели, список бывает, только если его подменила база.
             if page.version == 0 && book.version == 0 {
                 let known: Vec<Contact> = client.call("my_contacts", json!({})).await?;
@@ -210,6 +210,8 @@ impl Core {
                     Err(_) => rewrite = true,
                 }
             } else {
+                // Пароль сменили, а список в базе ещё закрыт прежним.
+                rewrite = book.old.is_some();
                 self.change_account(online, |account| {
                     let notes = book.notes.clone();
                     account.adopt_notes(&notes, &page.blocked);

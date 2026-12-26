@@ -208,4 +208,18 @@ mod tests {
         assert!(!Reader::new(&text).unwrap().signed(&key), "адрес подменили");
         assert!(!Reader::new(&Writer::new(PERMIT, &[5; 12]).done()).unwrap().signed(&key));
     }
+
+    #[test]
+    fn spoiled_packets_neither_crash_nor_pass() {
+        let key = key("user", "realm", "password");
+        let to: SocketAddr = "[2001:db8::1]:4000".parse().unwrap();
+        let text = Writer::new(PERMIT, &[5; 12]).address(PEER, to).add(ERROR, &[0, 0, 4, 1]);
+        let text = text.signed(&key);
+        crate::spoil::spoil(&text, 20_000, |bad| {
+            let Some(read) = Reader::new(bad) else { return };
+            let _ = (read.error(), read.number(PEER), read.place(PEER), read.address(MAPPED));
+            // Дописать что-то после подписи можно, а изменить подписанное нельзя.
+            assert!(!read.signed(&key) || read.address(PEER) == Some(to));
+        });
+    }
 }

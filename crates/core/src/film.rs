@@ -4,6 +4,7 @@
 //! Файл не переписываем и не копируем: он бывает на десятки гигабайт. Вместо этого запоминаем, какие
 //! байты заменить, пока его отдают. Длина и места остальных данных прежние, поэтому видео не портится.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::ops::Range;
 
@@ -432,7 +433,7 @@ fn items(part: &Part, meta: &Atom, patches: &mut Patches, size: u64) -> Option<(
         at += size;
         Some(number)
     };
-    let mut left = hidden.len();
+    let mut left: BTreeSet<_> = hidden.iter().copied().collect();
     for _ in 0..take(id_size)? {
         let id = take(id_size)?;
         let way = if version > 0 { take(2)? & 15 } else { 0 };
@@ -461,9 +462,12 @@ fn items(part: &Part, meta: &Atom, patches: &mut Patches, size: u64) -> Option<(
                 patches.zeros(first..last);
             }
         }
-        left -= usize::from(ours);
+        if ours && !left.remove(&id) {
+            // Один и тот же номер дважды: какое из мест настоящее, не понять.
+            return None;
+        }
     }
-    (left == 0).then_some(())
+    left.is_empty().then_some(())
 }
 
 #[cfg(test)]
@@ -637,6 +641,9 @@ mod tests {
                 }
                 clean(&whole[..at]);
             }
+            crate::spoil::spoil(&whole, 20_000, |bad| {
+                clean(bad);
+            });
         }
     }
 }

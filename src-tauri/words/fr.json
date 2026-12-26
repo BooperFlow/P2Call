@@ -285,8 +285,17 @@
  "У собеседника осталось только новое устройство. Сверьте код безопасности или подтвердите его": "Cette personne n’a plus qu’un nouvel appareil. Comparez le code de sécurité ou confirmez-le",
  "Пока вы сверяли, список устройств изменился. Сверьте код ещё раз": "La liste des appareils a changé pendant la comparaison. Comparez le code à nouveau",
  "Пока вы его не подтвердите, оно ничего не получит. Если это не вы, отвяжите его и смените пароль": "Tant que vous ne l’avez pas confirmé, il ne reçoit rien. Si ce n’est pas vous, dissociez-le et changez le mot de passe",
- "Из этого фото не убрать место съёмки и другие скрытые данные: файл повреждён или необычный. Если это не страшно, отправьте его в архиве": "Impossible de retirer de cette photo le lieu et les autres données cachées : le fichier est endommagé ou inhabituel. Si cela ne vous gêne pas, envoyez-la dans une archive",
  "Сервер не принял такой пароль: выберите другой": "Le serveur n’a pas accepté ce mot de passe : choisissez-en un autre",
  "Новый пароль совпадает со старым": "Le nouveau mot de passe est identique à l’ancien",
- "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "Votre connexion est trop ancienne. Déconnectez-vous, reconnectez-vous et changez le mot de passe"
+ "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "Votre connexion est trop ancienne. Déconnectez-vous, reconnectez-vous et changez le mot de passe",
+ "В этом приглашении нет ключа сервера. Попросите новое, скопированное целиком": "Cette invitation n’a pas la clé du serveur. Demandez-en une nouvelle, copiée en entier",
+ "Из этой картинки не убрать скрытые данные. Сохраните её и отправьте файлом": "Impossible de retirer les données cachées de cette image. Enregistrez-la et envoyez-la comme fichier",
+ "Ключ из приглашения не подходит к серверу: базе здесь верить нельзя": "La clé de l’invitation ne correspond pas au serveur : on ne peut pas se fier à la base ici",
+ "Код друга набран не целиком": "Le code d’ami est incomplet",
+ "Ключ этого человека в базе не такой, как в коде. Проверьте код или попросите новый: базу могли подменить": "La clé de cette personne dans la base n’est pas celle du code. Vérifiez le code ou demandez-en un nouveau : la base a pu être falsifiée",
+ "На этом устройстве нет ключа сервера": "Cet appareil n’a pas la clé du serveur",
+ "Сначала закончите разговор": "Terminez d’abord l’appel",
+ "Сначала поставьте пароль на запуск": "Définissez d’abord un mot de passe au démarrage",
+ "Приложение закрыто паролем": "L’application est verrouillée par un mot de passe",
+ "Приглашение повреждено: скопируйте его целиком": "L’invitation est endommagée : copiez-la en entier"
 }

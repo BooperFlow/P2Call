@@ -31,6 +31,12 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
           mkdir /tmp/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /tmp/gitleaks
           /tmp/gitleaks/gitleaks git --redact --no-banner .
+      - name: Известные уязвимости в зависимостях
+        run: |
+          curl -fsSL -o /tmp/audit.tgz https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz
+          echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  /tmp/audit.tgz" | sha256sum -c -
+          mkdir /tmp/audit && tar -xzf /tmp/audit.tgz -C /tmp/audit --strip-components=1
+          /tmp/audit/cargo-audit audit
 
   server:
     name: Сервер и разговоры

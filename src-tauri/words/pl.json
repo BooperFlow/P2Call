@@ -285,8 +285,17 @@
  "У собеседника осталось только новое устройство. Сверьте код безопасности или подтвердите его": "Rozmówcy zostało tylko nowe urządzenie. Porównaj kod bezpieczeństwa albo je potwierdź",
  "Пока вы сверяли, список устройств изменился. Сверьте код ещё раз": "Lista urządzeń zmieniła się podczas porównywania. Porównaj kod jeszcze raz",
  "Пока вы его не подтвердите, оно ничего не получит. Если это не вы, отвяжите его и смените пароль": "Dopóki go nie potwierdzisz, nic nie otrzyma. Jeśli to nie Ty, odłącz je i zmień hasło",
- "Из этого фото не убрать место съёмки и другие скрытые данные: файл повреждён или необычный. Если это не страшно, отправьте его в архиве": "Z tego zdjęcia nie da się usunąć miejsca i innych ukrytych danych: plik jest uszkodzony lub nietypowy. Jeśli to nie problem, wyślij je w archiwum",
  "Сервер не принял такой пароль: выберите другой": "Serwer nie przyjął tego hasła: wybierz inne",
  "Новый пароль совпадает со старым": "Nowe hasło jest takie samo jak stare",
- "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "Od logowania minęło zbyt dużo czasu. Wyloguj się, zaloguj ponownie i zmień hasło"
+ "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "Od logowania minęło zbyt dużo czasu. Wyloguj się, zaloguj ponownie i zmień hasło",
+ "В этом приглашении нет ключа сервера. Попросите новое, скопированное целиком": "To zaproszenie nie zawiera klucza serwera. Poproś o nowe, skopiowane w całości",
+ "Из этой картинки не убрать скрытые данные. Сохраните её и отправьте файлом": "Z tego obrazka nie da się usunąć ukrytych danych. Zapisz go i wyślij jako plik",
+ "Ключ из приглашения не подходит к серверу: базе здесь верить нельзя": "Klucz z zaproszenia nie pasuje do serwera: bazie nie można tu ufać",
+ "Код друга набран не целиком": "Kod znajomego jest niepełny",
+ "Ключ этого человека в базе не такой, как в коде. Проверьте код или попросите новый: базу могли подменить": "Klucz tej osoby w bazie jest inny niż w kodzie. Sprawdź kod lub poproś o nowy: ktoś mógł podmienić dane w bazie",
+ "На этом устройстве нет ключа сервера": "Na tym urządzeniu nie ma klucza serwera",
+ "Сначала закончите разговор": "Najpierw zakończ rozmowę",
+ "Сначала поставьте пароль на запуск": "Najpierw ustaw hasło przy uruchomieniu",
+ "Приложение закрыто паролем": "Aplikacja jest zamknięta hasłem",
+ "Приглашение повреждено: скопируйте его целиком": "Zaproszenie jest uszkodzone: skopiuj je w całości"
 }

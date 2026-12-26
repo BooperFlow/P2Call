@@ -24,6 +24,9 @@ mod road;
 mod seals;
 mod servers;
 mod shelf;
+#[cfg(test)]
+#[path = "../../spoil.rs"]
+mod spoil;
 mod store;
 mod video;
 mod voice;

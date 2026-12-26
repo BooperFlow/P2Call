@@ -15,6 +15,10 @@ mod stun;
 mod swarm;
 mod wire;
 
+#[cfg(test)]
+#[path = "../../spoil.rs"]
+mod spoil;
+
 pub use bridge::Bridge;
 pub use bulk::{FileId, Gone, PIECE, Portion, Wish};
 pub use doors::{Doors, Plan, Way, home};

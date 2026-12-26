@@ -150,6 +150,52 @@ async fn photos_and_files_arrive_whole() {
     [anna, boris].into_iter().for_each(App::close);
 }
 
+/// Кусок MP4: длина, имя и содержимое.
+fn part(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_film_arrives_without_the_place_and_an_odd_one_only_by_consent() {
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (_, boris_id) = befriend(&anna, &boris).await;
+    let film = |kind| {
+        let place = part(b"udta", &part(b"\xa9xyz", b"+55.75+037.61/"));
+        let inside = [part(kind, &[0; 20]), place].concat();
+        [part(b"ftyp", b"isom\0\0\0\0"), part(b"moov", &inside), part(b"mdat", b"picture")].concat()
+    };
+    let (good, odd) = (anna.dir.join("good.mp4"), anna.dir.join("odd.mp4"));
+    std::fs::write(&good, film(b"mvhd")).unwrap();
+    std::fs::write(&odd, film(b"cmov")).unwrap();
+    let got = async |boris: &mut App, wait: &str| {
+        let (id, file) = boris.gets().await;
+        assert_eq!(file.name, wait);
+        let to = boris.dir.join(wait);
+        boris.core.save_file(OPEN, id, to.to_string_lossy().into_owned()).await.unwrap();
+        boris.phase(id, |view| view.phase == FilePhase::Here).await;
+        std::fs::read(to).unwrap()
+    };
+    let has = |data: &[u8]| data.windows(6).any(|part| part == b"+55.75");
+    anna.send_file(&boris_id, &good).await;
+    let clean = got(&mut boris, "good.mp4").await;
+    assert!(!has(&clean) && clean.ends_with(b"picture") && clean.len() == film(b"mvhd").len());
+    assert!(has(&std::fs::read(&good).unwrap()), "свой файл менять нельзя");
+
+    let chat = format!("dm:{boris_id}");
+    let pick = || vec![(odd.to_string_lossy().into_owned(), "odd.mp4".to_owned())];
+    let send = async || anna.core.send_files(OPEN, &chat, pick()).await.unwrap();
+    assert_eq!(send().await, ["odd.mp4"]);
+    anna.core.send_raw(OPEN, &chat, false).await.unwrap();
+    anna.core.send_raw(OPEN, &chat, true).await.unwrap();
+    assert_eq!(anna.page(&boris_id).messages.len(), 1, "от отправки отказались");
+    send().await;
+    anna.core.send_raw(OPEN, &chat, true).await.unwrap();
+    assert!(got(&mut boris, "odd.mp4").await == film(b"cmov"));
+    [anna, boris].into_iter().for_each(App::close);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn messages_disappear_on_both_sides() {
     let relay = Relay::start().await;

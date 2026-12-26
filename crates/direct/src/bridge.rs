@@ -132,7 +132,8 @@ impl Inner {
             let to = {
                 let places = self.places.lock();
                 let Some(port) = places.by_client.get(&from) else { return };
-                let channels = &places.by_port[port].channels;
+                let Some(place) = places.by_port.get(port) else { return };
+                let channels = &place.channels;
                 channels.iter().find(|known| known.0 == number).map(|known| (*port, known.1))
             };
             if let (Some((port, to)), Some(body)) = (to, body.get(..length)) {
@@ -260,8 +261,14 @@ impl Places {
         if self.by_port.len() >= PLACES {
             return None;
         }
-        let port = FIRST_PORT + self.next;
-        self.next = (self.next + 1) % 10_000;
+        // Мест гораздо меньше, чем портов, поэтому свободный найдётся.
+        let port = loop {
+            let port = FIRST_PORT + self.next;
+            self.next = (self.next + 1) % 10_000;
+            if !self.by_port.contains_key(&port) {
+                break port;
+            }
+        };
         self.by_port.insert(port, Place { client, channels: Vec::new() });
         self.by_client.insert(client, port);
         Some(port)
@@ -315,5 +322,13 @@ mod tests {
         let read = Reader::new(&answer).unwrap();
         assert_eq!(read.kind, stun::ALLOCATE | stun::DONE);
         assert_eq!(read.address(stun::RELAYED).unwrap().ip(), IpAddr::V4(SIDES[0]));
+
+        let from = socket.local_addr().unwrap();
+        for good in [note, take(&bridge.inner.key, &nonce), vec![0x40, 0, 0, 1, 7]] {
+            crate::spoil::spoil(&good, 3000, |bad| {
+                bridge.inner.hear(bad, from);
+                bridge.deliver(bad);
+            });
+        }
     }
 }

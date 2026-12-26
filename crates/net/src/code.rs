@@ -121,6 +121,10 @@ fn is_secret(key: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../../spoil.rs"]
+mod spoil;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -133,6 +137,12 @@ mod tests {
         assert_eq!(made.host(), "abc.supabase.co");
         assert!(Connection::parse("p2call1.abc").is_err());
         assert!(Connection::parse("hello").is_err());
+        spoil::spoil(made.code().as_bytes(), 5000, |bad| {
+            // Испорченный код либо не подходит, либо ведёт по безопасному адресу.
+            if let Ok(read) = Connection::parse(&String::from_utf8_lossy(bad)) {
+                assert!(read.url.starts_with("https://"), "{}", read.url);
+            }
+        });
     }
 
     #[test]

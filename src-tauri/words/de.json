@@ -285,8 +285,17 @@
  "У собеседника осталось только новое устройство. Сверьте код безопасности или подтвердите его": "Dein Kontakt hat nur noch ein neues Gerät. Vergleiche den Sicherheitscode oder bestätige es",
  "Пока вы сверяли, список устройств изменился. Сверьте код ещё раз": "Während du verglichen hast, hat sich die Geräteliste geändert. Vergleiche den Code noch einmal",
  "Пока вы его не подтвердите, оно ничего не получит. Если это не вы, отвяжите его и смените пароль": "Bis du es bestätigst, erhält es nichts. Wenn du das nicht warst, entkopple es und ändere das Passwort",
- "Из этого фото не убрать место съёмки и другие скрытые данные: файл повреждён или необычный. Если это не страшно, отправьте его в архиве": "Aus diesem Foto lassen sich Aufnahmeort und andere versteckte Daten nicht entfernen: Die Datei ist beschädigt oder ungewöhnlich. Wenn dich das nicht stört, sende es in einem Archiv",
  "Сервер не принял такой пароль: выберите другой": "Der Server hat dieses Passwort nicht akzeptiert: Wähle ein anderes",
  "Новый пароль совпадает со старым": "Das neue Passwort ist dasselbe wie das alte",
- "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "Deine Anmeldung ist zu lange her. Melde dich ab, wieder an und ändere dann das Passwort"
+ "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "Deine Anmeldung ist zu lange her. Melde dich ab, wieder an und ändere dann das Passwort",
+ "В этом приглашении нет ключа сервера. Попросите новое, скопированное целиком": "In dieser Einladung fehlt der Schlüssel des Servers. Bitte um eine neue, vollständig kopierte",
+ "Из этой картинки не убрать скрытые данные. Сохраните её и отправьте файлом": "Aus diesem Bild lassen sich versteckte Daten nicht entfernen. Speichere es und sende es als Datei",
+ "Ключ из приглашения не подходит к серверу: базе здесь верить нельзя": "Der Schlüssel aus der Einladung passt nicht zum Server: Der Datenbank ist hier nicht zu trauen",
+ "Код друга набран не целиком": "Der Freundescode ist unvollständig",
+ "Ключ этого человека в базе не такой, как в коде. Проверьте код или попросите новый: базу могли подменить": "Der Schlüssel dieser Person in der Datenbank ist ein anderer als im Code. Prüfe den Code oder bitte um einen neuen: Die Datenbank könnte manipuliert sein",
+ "На этом устройстве нет ключа сервера": "Auf diesem Gerät fehlt der Schlüssel des Servers",
+ "Сначала закончите разговор": "Beende zuerst das Gespräch",
+ "Сначала поставьте пароль на запуск": "Leg zuerst ein Startpasswort fest",
+ "Приложение закрыто паролем": "Die App ist mit einem Passwort gesperrt",
+ "Приглашение повреждено: скопируйте его целиком": "Die Einladung ist beschädigt: Kopiere sie vollständig"
 }

@@ -338,6 +338,9 @@ mod tests {
                 other[end] ^= 0xff;
                 let _ = clean(&other);
             }
+            crate::spoil::spoil(&file, 5000, |bad| {
+                let _ = clean(bad);
+            });
         }
         assert!(clean(b"BM......").is_none());
     }

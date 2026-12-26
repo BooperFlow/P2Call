@@ -364,5 +364,9 @@ mod tests {
         let later = now + UNFINISHED;
         assert!(heap.add(from, &packet(5000, 0, 2, PART), later).is_none());
         assert_eq!(heap.unfinished.len(), 1);
+        crate::spoil::spoil(&packet(7, 0, 2, PART), 20_000, |bad| {
+            heap.add(other, bad, later);
+            assert!(heap.unfinished.len() <= MAX_UNFINISHED);
+        });
     }
 }

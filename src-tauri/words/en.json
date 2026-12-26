@@ -285,8 +285,17 @@
  "У собеседника осталось только новое устройство. Сверьте код безопасности или подтвердите его": "This person only has a new device left. Compare the security code or confirm it",
  "Пока вы сверяли, список устройств изменился. Сверьте код ещё раз": "The device list changed while you were comparing. Compare the code again",
  "Пока вы его не подтвердите, оно ничего не получит. Если это не вы, отвяжите его и смените пароль": "Until you confirm it, it receives nothing. If it was not you, unlink it and change the password",
- "Из этого фото не убрать место съёмки и другие скрытые данные: файл повреждён или необычный. Если это не страшно, отправьте его в архиве": "The location and other hidden data cannot be removed from this photo: the file is damaged or unusual. If that is fine with you, send it in an archive",
  "Сервер не принял такой пароль: выберите другой": "The server did not accept this password: choose another one",
  "Новый пароль совпадает со старым": "The new password is the same as the old one",
- "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "You signed in too long ago. Sign out, sign in again and change the password"
+ "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль": "You signed in too long ago. Sign out, sign in again and change the password",
+ "В этом приглашении нет ключа сервера. Попросите новое, скопированное целиком": "This invite has no server key. Ask for a new one, copied in full",
+ "Из этой картинки не убрать скрытые данные. Сохраните её и отправьте файлом": "Hidden data cannot be removed from this picture. Save it and send it as a file",
+ "Ключ из приглашения не подходит к серверу: базе здесь верить нельзя": "The key from the invite does not fit the server: the database cannot be trusted here",
+ "Код друга набран не целиком": "The friend code is incomplete",
+ "Ключ этого человека в базе не такой, как в коде. Проверьте код или попросите новый: базу могли подменить": "This person’s key in the database differs from the one in the code. Check the code or ask for a new one: the database may have been tampered with",
+ "На этом устройстве нет ключа сервера": "This device does not have the server key",
+ "Сначала закончите разговор": "End the call first",
+ "Сначала поставьте пароль на запуск": "Set a startup password first",
+ "Приложение закрыто паролем": "The app is locked with a password",
+ "Приглашение повреждено: скопируйте его целиком": "The invite is damaged: copy it in full"
 }
