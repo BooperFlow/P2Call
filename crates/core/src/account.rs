@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use p2c_crypto::login_key;
+use p2c_crypto::{PasswordKeys, password_keys};
 use p2c_net::{Client, Connection, Session};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::core::Core;
+use crate::core::{Core, account_name};
 use crate::model::{OwnDevice, Profile};
+use crate::notebook::Book;
 use crate::store::{Base, Saved};
 
 const MIN_PASSWORD: usize = 10;
@@ -147,10 +148,10 @@ impl Core {
     }
 
     /// То, что вместо пароля узнаёт сервер. Считается долго нарочно: чтобы перебирать было дорого.
-    async fn login_key(base: &str, login: &str, password: &str) -> Result<Zeroizing<String>> {
+    async fn keys(base: &str, login: &str, password: &str) -> Result<PasswordKeys> {
         let (base, login) = (base.to_owned(), login.to_owned());
         let password = Zeroizing::new(password.to_owned());
-        tokio::task::spawn_blocking(move || login_key(&password, &base, &login)).await?
+        tokio::task::spawn_blocking(move || password_keys(&password, &base, &login)).await?
     }
 
     /// `plain` — отправить пароль как есть: так входили до 0.10.1, и старый аккаунт иначе не
@@ -175,29 +176,41 @@ impl Core {
         let client = self.client(base, None)?;
         if plain {
             client.sign_in(&login, password).await?;
-        } else {
-            client.sign_in(&login, &Self::login_key(base, &login, password).await?).await?;
+            return self.enter(base, client, None).await;
         }
-        self.enter(base, client, !plain).await
+        let keys = Self::keys(base, &login, password).await?;
+        client.sign_in(&login, &keys.login).await?;
+        self.enter(base, client, Some(keys)).await
     }
 
     pub async fn sign_up(self: &Arc<Self>, base: &str, login: &str, password: &str) -> Result<()> {
         let login = check_login(login)?;
         check_password(&login, password)?;
         let client = self.client(base, None)?;
-        client.sign_up(&login, &Self::login_key(base, &login, password).await?).await?;
-        self.enter(base, client, true).await
+        let keys = Self::keys(base, &login, password).await?;
+        client.sign_up(&login, &keys.login).await?;
+        self.enter(base, client, Some(keys)).await
     }
 
-    async fn enter(self: &Arc<Self>, base: &str, client: Arc<Client>, hidden: bool) -> Result<()> {
+    /// `keys` — чем вошли; пусто, если сервер видел сам пароль.
+    async fn enter(
+        self: &Arc<Self>,
+        base: &str,
+        client: Arc<Client>,
+        keys: Option<PasswordKeys>,
+    ) -> Result<()> {
         let user = client.user().context("сервер не назвал пользователя")?;
         let me: Profile = client.call("me", json!({})).await?;
-        self.go_online(base, client, user)?;
-        let online = self.online(base)?;
-        self.change_account(&online, |account| {
+        // До соединения: список знакомых сверится сразу после него, и нужен уже с ключом.
+        self.vault()?.store.change(|saved| {
+            let account = saved.accounts.entry(account_name(base, &user)).or_default();
             account.me = Some(me);
-            account.hidden_password = hidden;
-        })
+            account.hidden_password = keys.is_some();
+            account.book = keys.map(|keys| Book::with_key(account.book.take(), &keys.book));
+        });
+        self.go_online(base, client, user)?;
+        self.touch();
+        Ok(())
     }
 
     /// Меняет пароль; новый сервер уже не увидит. Прежний нужен, если его можно проверить, не
@@ -211,10 +224,16 @@ impl Core {
         let login = login.context("Вы не вошли в аккаунт")?;
         check_password(&login, new)?;
         if hidden {
-            client.sign_in(&login, &Self::login_key(base, &login, old).await?).await?;
+            client.sign_in(&login, &Self::keys(base, &login, old).await?.login).await?;
         }
-        client.set_password(&Self::login_key(base, &login, new).await?).await?;
-        self.change_account(&online, |account| account.hidden_password = true)
+        let keys = Self::keys(base, &login, new).await?;
+        client.set_password(&keys.login).await?;
+        self.change_account(&online, |account| {
+            account.hidden_password = true;
+            account.book = Some(Book::with_key(account.book.take(), &keys.book));
+        })?;
+        online.contacts.notify_one();
+        Ok(())
     }
 
     pub async fn sign_out(&self, base: &str) -> Result<()> {

@@ -121,6 +121,20 @@ await as(a, 'select set_blocked($1,false)', [b]);
 await as(a, 'select set_contact($1,false)', [b]);
 check('знакомый убран', (await contacts(a)).length === 0);
 await as(a, 'select set_contact($1,true)', [b]);
+// закрытый список знакомых
+const book = (who, known) => one(who, 'select my_notebook($1)', [known]);
+const write = (who, from, version, text) => one(who, 'select set_notebook($1,$2,$3)', [from, version, text]);
+check('списка ещё нет', JSON.stringify(await book(a, 0)) === JSON.stringify({ age: 0, sealed: null, blocked: [], version: 0 }), JSON.stringify(await book(a, 0)));
+check('список записан', (await write(a, 0, 1, 'YWJj')) === true && (await write(a, 0, 1, 'eHl6')) === false);
+check('открытый список пуст', (await db.query('select count(*)::int n from p2call.contacts where user_id=$1', [a])).rows[0].n === 0);
+check('список читается', (await book(a, 0)).sealed === 'YWJj' && (await book(a, 1)).sealed === null && (await book(b, 0)).version === 0);
+check('версии по порядку', (await write(a, 5, 6, 'YWJj')) === false && (await write(a, 1, 1, 'YWJj')) === false && (await write(a, 1, 2, 'eHl6')) === true);
+await as(a, 'select set_blocked($1,true)', [b]);
+check('заблокированные рядом со списком', (await book(a, 2)).blocked.join() === b);
+await as(a, 'select set_blocked($1,false)', [b]);
+await fails('старое приложение не увидит пустоту', () => contacts(a), 'notebook');
+await fails('и не запишет открыто', () => as(a, 'select set_contact($1,true)', [b]), 'notebook');
+await fails('список не текст', () => write(a, 2, 3, 'друзья'), 'check');
 // серверы
 const s = await one(a, `select create_server(' Дом ')`);
 let my = await one(a, 'select my_servers()');
@@ -273,6 +287,7 @@ for (const t of [
   'grants',
   'blocks',
   'contacts',
+  'notebook',
   'spending',
   'settings',
 ])
@@ -288,7 +303,7 @@ await fails(
   'permission denied',
 );
 await fails('внутренняя функция spend', () => as(a, `select p2call.spend('x',0,1,1)`), 'permission denied');
-for (const q of ['select me()', 'select my_servers()', 'select my_contacts()', `select find_user('bob')`, 'select ice_servers()'])
+for (const q of ['select me()', 'select my_servers()', 'select my_contacts()', 'select my_notebook(0)', `select set_notebook(0,1,'YQ')`, `select find_user('bob')`, 'select ice_servers()'])
   await fails('anon ' + q, () => as(null, q, [], 'anon'), 'permission denied');
 check('version anon', (await as(null, 'select p2call_version() v', [], 'anon'))[0].v === 1);
 const open = (

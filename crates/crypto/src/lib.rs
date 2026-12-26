@@ -9,6 +9,7 @@
 //! - знакомство без сервера — `Noise_XX`, подробнее в `meeting`.
 
 mod backup;
+mod friend;
 mod hall;
 mod meeting;
 mod tunnel;
@@ -21,9 +22,10 @@ use sha2::{Digest, Sha512};
 use snow::{Builder, HandshakeState};
 use zeroize::Zeroizing;
 
-pub use backup::{login_key, open_backup, seal_backup};
+pub use backup::{PasswordKeys, open_backup, password_keys, seal_backup};
+pub use friend::{FriendMark, friend_code, read_friend_code};
 pub use hall::{Hall, is_sealed_name};
-pub use meeting::{Channel, MAX_SIGNAL, Meeting, Secret};
+pub use meeting::{Channel, MAX_SIGNAL, Meeting, Secret, seal_hello};
 pub use tunnel::Tunnel;
 pub use vault::Sealer;
 
@@ -62,6 +64,14 @@ impl PublicKey {
     pub fn parse(text: &str) -> Result<Self> {
         let bytes = decode(text)?;
         Ok(Self(bytes.try_into().map_err(|_| anyhow!("ключ не той длины"))?))
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Ok(Self(bytes.try_into().context("ключ не той длины")?))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 
     pub fn to_text(&self) -> String {

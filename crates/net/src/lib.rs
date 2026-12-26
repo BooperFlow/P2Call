@@ -7,7 +7,7 @@ mod realtime;
 
 use std::sync::{Arc, LazyLock};
 
-pub use client::{ApiError, Client, Session, explain};
+pub use client::{ApiError, Client, Session, explain, is_missing};
 pub use code::Connection;
 pub use node::{NODES, NodeNews, Nodes, node_address};
 pub use realtime::{News, Presence, Realtime};

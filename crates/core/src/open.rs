@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use p2c_crypto::{Binding, Identity, PublicKey, Secret, decode, encode, random, safety_code};
+use p2c_crypto::{
+    Binding, Identity, PublicKey, Secret, decode, encode, random, safety_code, seal_hello,
+};
 use p2c_direct::Near;
 use p2c_net::{NodeNews, Nodes, node_address};
 use parking_lot::Mutex;
@@ -64,8 +66,10 @@ const MAX_NODES: usize = 8;
 mod near {
     /// Место встречи и сигнал, как на узлах.
     pub const PLACE: u8 = b'P';
-    /// «Я рядом»: только с открытого экрана.
+    /// «Я рядом»: только с открытого экрана. Имени тут нет, есть лишь одноразовый ключ.
     pub const BEACON: u8 = b'B';
+    /// Имя, запечатанное для этого ключа.
+    pub const HELLO: u8 = b'H';
     /// Знакомство с соседом.
     pub const MEET: u8 = b'M';
 }
@@ -140,9 +144,37 @@ struct Known {
 
 struct Neighbourhood {
     alias: Alias,
+    /// Ключ на один показ экрана: для него соседи запечатывают свои имена.
+    once: Identity,
     until: Instant,
     beacon: Instant,
-    around: BTreeMap<Alias, (String, SocketAddr, Instant)>,
+    around: BTreeMap<Alias, Around>,
+}
+
+struct Around {
+    /// Пока пусто, человека на экране нет.
+    name: Option<String>,
+    at: SocketAddr,
+    seen: Instant,
+}
+
+impl Neighbourhood {
+    /// Соседа видно. Возвращает, изменилось ли что-то на экране, и есть ли ему место.
+    fn meet(&mut self, alias: Alias, at: SocketAddr, name: Option<String>) -> (bool, bool) {
+        if alias == self.alias
+            || self.around.len() >= MAX_NEIGHBOURS && !self.around.contains_key(&alias)
+        {
+            return (false, false);
+        }
+        let seen = Instant::now();
+        let one = self.around.entry(alias).or_insert(Around { name: None, at, seen });
+        (one.at, one.seen) = (at, seen);
+        let news = name.is_some() && one.name != name;
+        if news {
+            one.name = name;
+        }
+        (news, true)
+    }
 }
 
 #[derive(Default)]
@@ -257,7 +289,9 @@ impl Rendezvous {
             near: inside.looking.as_ref().map(|looking| {
                 let around = looking.around.iter();
                 around
-                    .map(|(id, (name, ..))| Neighbour { id: hex(id), name: name.clone() })
+                    .filter_map(|(id, one)| {
+                        Some(Neighbour { id: hex(id), name: one.name.clone()? })
+                    })
                     .collect()
             }),
             nodes: self
@@ -527,19 +561,18 @@ impl Core {
             }
             if let Some(looking) = &mut inside.looking {
                 let before = looking.around.len();
-                looking.around.retain(|_, (_, _, at)| at.elapsed() < GONE);
+                looking.around.retain(|_, one| one.seen.elapsed() < GONE);
                 moved |= looking.around.len() != before;
                 if looking.beacon <= now {
                     looking.beacon = now + BEACON;
-                    beacon = Some(looking.alias);
+                    beacon = Some((looking.alias, looking.once.public.clone()));
                 }
                 wake = wake.min(looking.beacon);
             }
         }
-        if let Some(alias) = beacon {
-            let _ = open
-                .near
-                .send(&[&[near::BEACON], &alias[..], open.name().as_bytes()].concat(), None);
+        if let Some((alias, once)) = beacon {
+            let word = [&[near::BEACON], &alias[..], once.as_bytes()].concat();
+            let _ = open.near.send(&word, None);
         }
 
         open.settle(&online.user);
@@ -845,9 +878,9 @@ impl Core {
                 }
                 (looking, true) => {
                     let alias = random()?;
-                    let around = BTreeMap::new();
-                    *looking =
-                        Some(Neighbourhood { alias, until: now + LOOKING, beacon: now, around });
+                    let (once, around) = (Identity::generate()?, BTreeMap::new());
+                    let until = now + LOOKING;
+                    *looking = Some(Neighbourhood { alias, once, until, beacon: now, around });
                 }
                 (looking, false) => *looking = None,
             }
@@ -866,10 +899,10 @@ impl Core {
             let inside = open.inside.lock();
             let looking = inside.looking.as_ref().context("Экран «Рядом» закрыт")?;
             let mut around = looking.around.iter();
-            let (theirs, (_, at, _)) = around
-                .find(|(known, _)| hex(&known[..]) == id)
+            let (theirs, one) = around
+                .find(|(known, one)| hex(&known[..]) == id && one.name.is_some())
                 .context("Этого человека рядом уже нет")?;
-            (looking.alias, *theirs, *at)
+            (looking.alias, *theirs, one.at)
         };
         let known =
             |known: &Known| matches!(&known.route, Route::Near { theirs: t, .. } if *t == theirs);
@@ -1026,19 +1059,40 @@ impl Core {
                 }
             }
             Some((&near::BEACON, rest)) => {
-                let Some((alias, name)) = rest.split_first_chunk::<8>() else { return };
-                let name = clean_name(&String::from_utf8_lossy(&name[..name.len().min(200)]));
-                let mut inside = open.inside.lock();
-                let Some(looking) = &mut inside.looking else { return };
-                if *alias == looking.alias
-                    || looking.around.len() >= MAX_NEIGHBOURS && !looking.around.contains_key(alias)
-                {
-                    return;
+                let Some((alias, once)) = rest.split_first_chunk::<8>() else { return };
+                let Ok(once) = PublicKey::from_bytes(once) else { return };
+                let ours = {
+                    let mut inside = open.inside.lock();
+                    let Some(looking) = &mut inside.looking else { return };
+                    if !looking.meet(*alias, from, None).1 {
+                        return;
+                    }
+                    looking.alias
+                };
+                // Своё имя говорим только тому, кто сам открыл этот экран.
+                let ends = [&alias[..], &ours].concat();
+                match seal_hello(&once, &ends, &open.name()) {
+                    Ok(sealed) => {
+                        let word = [&[near::HELLO], &ends[..], &sealed].concat();
+                        let _ = open.near.send(&word, Some(from));
+                    }
+                    Err(error) => tracing::info!("рядом: {error:#}"),
                 }
-                let fresh = (name.clone(), from, Instant::now());
-                let before = looking.around.insert(*alias, fresh);
-                if before.is_none_or(|(known, ..)| known != name) {
-                    drop(inside);
+            }
+            Some((&near::HELLO, rest)) => {
+                let Some((ends, sealed)) = rest.split_first_chunk::<16>() else { return };
+                let (to, theirs) = ends.split_at(8);
+                let news = {
+                    let mut inside = open.inside.lock();
+                    let Some(looking) = &mut inside.looking else { return };
+                    if looking.alias != to {
+                        return;
+                    }
+                    let Ok(name) = looking.once.open_hello(ends, sealed) else { return };
+                    let theirs = theirs.try_into().expect("половина от шестнадцати");
+                    looking.meet(theirs, from, Some(clean_name(&name))).0
+                };
+                if news {
                     self.touch();
                 }
             }

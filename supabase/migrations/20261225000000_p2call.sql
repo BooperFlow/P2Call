@@ -113,6 +113,15 @@ create table if not exists p2call.contacts (
   check (user_id <> contact_id)
 );
 
+-- То же, но закрыто паролем человека: базе видны только размер и время перемен. Кто завёл такой
+-- список, у того открытый пуст.
+create table if not exists p2call.notebook (
+  user_id uuid primary key references p2call.profiles on delete cascade,
+  version bigint not null check (version > 0),
+  sealed text not null check (length(sealed) <= 600000 and sealed ~ '^[A-Za-z0-9+/_=-]+$'),
+  changed_at timestamptz not null default now()
+);
+
 create table if not exists p2call.spending (
   user_id uuid not null references p2call.profiles on delete cascade,
   bucket text not null,
@@ -137,6 +146,7 @@ alter table p2call.passes enable row level security;
 alter table p2call.grants enable row level security;
 alter table p2call.blocks enable row level security;
 alter table p2call.contacts enable row level security;
+alter table p2call.notebook enable row level security;
 alter table p2call.spending enable row level security;
 alter table p2call.settings enable row level security;
 revoke all on all tables in schema p2call from public, anon, authenticated;
@@ -384,9 +394,22 @@ begin
   end if;
 end $$;
 
-create or replace function public.my_contacts() returns jsonb
-language sql stable security definer set search_path = '' as $$
-  select coalesce(jsonb_agg(jsonb_build_object(
+-- Приложение, которое не умеет открыть закрытый список, получит отказ, а не пустой ответ: иначе оно
+-- решило бы, что знакомых убрали.
+create or replace function p2call.no_notebook() returns void
+language plpgsql stable set search_path = '' as $$
+begin
+  if exists (select 1 from p2call.notebook n where n.user_id = p2call.me()) then
+    raise exception 'notebook' using errcode = '55000';
+  end if;
+end $$;
+
+drop function if exists public.my_contacts();
+create function public.my_contacts() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform p2call.no_notebook();
+  return (select coalesce(jsonb_agg(jsonb_build_object(
     'id', p.id, 'username', p.username, 'name', p.name,
     'blocked', exists (
       select 1 from p2call.blocks b where b.user_id = c.user_id and b.blocked_id = p.id
@@ -394,8 +417,52 @@ language sql stable security definer set search_path = '' as $$
     'at', (extract(epoch from c.added_at) * 1000)::bigint
   ) order by c.added_at), '[]'::jsonb)
   from p2call.contacts c join p2call.profiles p on p.id = c.contact_id
-  where c.user_id = p2call.me()
-$$;
+  where c.user_id = p2call.me());
+end $$;
+
+-- Закрытый список знакомых. `p_known` — какую версию приложение уже знает: её не повторяем.
+create or replace function public.my_notebook(p_known bigint) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform p2call.spend('contacts', 1, 1200, 60);
+  return (
+    select jsonb_build_object(
+      'version', coalesce(n.version, 0),
+      'sealed', case when n.version = p_known then null else n.sealed end,
+      'age', coalesce(extract(epoch from now() - n.changed_at)::bigint, 0),
+      'blocked', (
+        select coalesce(jsonb_agg(b.blocked_id), '[]'::jsonb)
+        from p2call.blocks b where b.user_id = p2call.me()
+      )
+    ) from (select 1) one left join p2call.notebook n on n.user_id = p2call.me()
+  );
+end $$;
+
+-- Записывает список, если его с версии `p_from` никто не менял. Открытый после этого не нужен.
+create or replace function public.set_notebook(p_from bigint, p_version bigint, p_sealed text)
+returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare
+  who uuid := p2call.me();
+begin
+  perform p2call.spend('notebook', 1, 120, 60);
+  if length(p_sealed) > 600000 then
+    raise exception 'too_many' using errcode = '54000';
+  end if;
+  if p_from = 0 then
+    insert into p2call.notebook (user_id, version, sealed) values (who, p_version, p_sealed)
+    on conflict do nothing;
+  else
+    update p2call.notebook n set version = p_version, sealed = p_sealed, changed_at = now()
+    where n.user_id = who and n.version = p_from and p_version > p_from;
+  end if;
+  if not found then
+    return false;
+  end if;
+  delete from p2call.contacts c where c.user_id = who;
+  perform p2call.tell_user(who, 'contacts', '{}'::jsonb);
+  return true;
+end $$;
 
 -- Остальные свои устройства узнают о перемене сразу.
 create or replace function public.set_contact(p_user uuid, p_on boolean) returns void
@@ -403,6 +470,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   who uuid := p2call.me();
 begin
+  perform p2call.no_notebook();
   perform p2call.spend('contacts', 1, 1200, 60);
   if p_on then
     if (select count(*) from p2call.contacts c where c.user_id = who) >= 1000 then
@@ -779,7 +847,7 @@ begin
   end loop;
   foreach name in array array[
     'me', 'set_name', 'register_device', 'remove_device', 'my_devices', 'find_user', 'people',
-    'set_blocked', 'my_contacts', 'set_contact', 'delete_account', 'signal',
+    'set_blocked', 'my_contacts', 'set_contact', 'my_notebook', 'set_notebook', 'delete_account', 'signal',
     'ice_servers', 'my_servers', 'create_server', 'join_server', 'leave_server', 'delete_server',
     'rename_server', 'set_server_face', 'renew_invite', 'kick_member', 'create_channel', 'rename_channel',
     'delete_channel', 'rekey_server', 'grant_server', 'my_grants', 'show_pass'

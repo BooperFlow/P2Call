@@ -266,6 +266,11 @@ async fn answer<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
 }
 
 /// Понятное объяснение ошибки.
+/// База старше приложения: такой функции в ней ещё нет.
+pub fn is_missing(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<ApiError>().is_some_and(|error| error.code == "PGRST202")
+}
+
 pub fn explain(error: &anyhow::Error) -> String {
     if let Some(error) = error.downcast_ref::<ApiError>() {
         let known = |text: &str| error.code == text || error.message.contains(text);

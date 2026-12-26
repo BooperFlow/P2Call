@@ -193,7 +193,15 @@ function look(base, id, file, src) {
 
 // ------------------------------------------------------------------ отправка
 
-export const attach = ({ base, chat }) => please("send_files", { base, chat });
+export const attach = async ({ base, chat }) => askAboutOdd(await please("send_files", { base, chat }), base, chat);
+
+/** В этих файлах остались скрытые данные: отправить их всё равно решает человек. */
+async function askAboutOdd(sent, base, chat) {
+  const odd = sent?.value ?? [];
+  if (!odd.length) return;
+  const yes = await confirmed(tr("Отправить как есть?"), tr`Из этих файлов не вышло убрать место и время съёмки и другие скрытые данные: ${odd.join(", ")}. Получатель сможет их увидеть.`, tr("Отправить как есть"));
+  please("send_raw", { base, chat, yes: Boolean(yes) });
+}
 
 /** На окно бросили файлы: спрашиваем, прежде чем отправить. */
 export async function onDropped(list, place) {
@@ -204,7 +212,7 @@ export async function onDropped(list, place) {
   const { base, chat, title } = place;
   const names = list.slice(0, 5).map((one) => `${one.name} (${size(one.size)})`).join(", ");
   const text = list.length > 5 ? tr`${names} и ещё ${list.length - 5}` : names;
-  if (await confirmed(tr`Отправить в «${title}»?`, text, tr("Отправить"), "main")) please("send_dropped", { base, chat });
+  if (await confirmed(tr`Отправить в «${title}»?`, text, tr("Отправить"), "main")) askAboutOdd(await please("send_dropped", { base, chat }), base, chat);
   else please("drop_dropped");
 }
 

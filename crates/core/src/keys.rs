@@ -112,17 +112,79 @@ pub fn unlock(dir: &Path, wanted: Guard, password: Option<&str>) -> Result<Opene
     Ok(Opened { sealer: Sealer::new(&key), guard: card.guard, locked: false })
 }
 
-/// Ставит, меняет или снимает пароль. Системный сейф при этом остаётся: чтобы открыть хранилище,
-/// понадобится и он, и пароль.
-pub fn relock(dir: &Path, old: Option<&str>, new: Option<&str>) -> Result<()> {
+/// Снимает пароль. Ключ остаётся прежним и дальше лежит только в системном сейфе.
+pub fn bare(dir: &Path, password: &str) -> Result<()> {
+    let card = read(dir)?.context("файла ключа нет")?;
+    let token = open(&card, Some(password))?.to_string();
+    files::write(&dir.join(FILE), &serde_json::to_vec(&Card { token, locked: false, ..card })?)
+}
+
+/// Тот ли это пароль.
+pub fn check(dir: &Path, password: &str) -> Result<()> {
+    open(&read(dir)?.context("файла ключа нет")?, Some(password)).map(drop)
+}
+
+/// Прежний ключ: нужен, пока им запечатан хотя бы один файл.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OldKey {
+    key: String,
+    guard: Guard,
+    token: String,
+}
+
+impl OldKey {
+    pub fn key(&self) -> Result<Key> {
+        key(decode(&self.key)?)
+    }
+
+    /// Убирает ключ и из системного сейфа.
+    pub fn destroy(&self) {
+        if self.guard == Guard::System
+            && let Err(error) = system::forget(&self.token)
+        {
+            tracing::warn!("прежний ключ остался в сейфе: {error:#}");
+        }
+    }
+}
+
+/// Новый ключ, закрытый паролем, и прежний. Действовать он начнёт после `commit`.
+pub struct Change {
+    pub key: Key,
+    pub old: OldKey,
+    card: Card,
+}
+
+/// Готовит новый ключ под паролем. Одного пароля мало: прежний ключ без него уже лежал в сейфе и
+/// мог оттуда утечь. Сейф при этом остаётся: понадобится и он, и пароль.
+pub fn change(dir: &Path, old: Option<&str>, new: &str) -> Result<Change> {
     let card = read(dir)?.context("файла ключа нет")?;
     let token = open(&card, old)?;
-    let locked = new.is_some();
-    let token = match new {
-        Some(new) => encode(&seal_backup(new, token.as_bytes())?),
-        None => token.to_string(),
+    let guard = card.guard;
+    let before = match guard {
+        Guard::System => system::restore(&token).context("Ключ хранилища недоступен")?,
+        Guard::File => key(decode(&token)?)?,
     };
-    files::write(&dir.join(FILE), &serde_json::to_vec(&Card { token, locked, ..card })?)
+    let fresh: Key = Zeroizing::new(random()?);
+    let held = Zeroizing::new(match guard {
+        Guard::System => system::protect(&fresh)?,
+        Guard::File => encode(fresh.as_slice()),
+    });
+    if guard == Guard::System && *system::restore(&held)? != *fresh {
+        bail!("сейф вернул другой ключ");
+    }
+    let sealed = encode(&seal_backup(new, held.as_bytes())?);
+    Ok(Change {
+        key: fresh,
+        old: OldKey { key: encode(before.as_slice()), guard, token: token.to_string() },
+        card: Card { guard, token: sealed, locked: true },
+    })
+}
+
+impl Change {
+    /// С этого мига хранилище открывается новым ключом.
+    pub fn commit(&self, dir: &Path) -> Result<()> {
+        files::write(&dir.join(FILE), &serde_json::to_vec(&self.card)?)
+    }
 }
 
 fn key(bytes: Vec<u8>) -> Result<Key> {
@@ -151,21 +213,29 @@ mod tests {
     #[test]
     fn password_closes_the_vault_until_it_is_removed() {
         let dir = files::tests::folder();
-        let sealed = unlock(&dir, Guard::File, None).unwrap().sealer.seal("x", b"data").unwrap();
+        unlock(&dir, Guard::File, None).unwrap();
         let token = read(&dir).unwrap().unwrap().token;
-        relock(&dir, None, Some("первый пароль")).unwrap();
+        let change = change(&dir, None, "первый пароль").unwrap();
+        assert!(unlock(&dir, Guard::File, None).is_ok(), "новый ключ ещё не вступил в силу");
+        change.commit(&dir).unwrap();
+        assert_eq!(encode(change.old.key().unwrap().as_slice()), token);
+        assert_ne!(*change.key, *change.old.key().unwrap(), "прежний ключ мог утечь без пароля");
+        let sealed = Sealer::new(&change.key).seal("x", b"data").unwrap();
         let file = std::fs::read_to_string(dir.join(FILE)).unwrap();
-        assert!(!file.contains(&token), "ключ остался в файле открытым");
+        for key in [token, encode(change.key.as_slice())] {
+            assert!(!file.contains(&key), "ключ остался в файле открытым");
+        }
 
         let failed = |password| unlock(&dir, Guard::File, password).err().unwrap();
         assert!(failed(None).is::<Locked>());
         assert!(!failed(Some("другой пароль")).is::<Locked>());
-        assert!(relock(&dir, Some("другой пароль"), None).is_err(), "сняли, не зная пароля");
+        assert!(bare(&dir, "другой пароль").is_err(), "сняли, не зная пароля");
+        assert!(check(&dir, "первый пароль").is_ok() && check(&dir, "другой пароль").is_err());
         let opened = unlock(&dir, Guard::File, Some("первый пароль")).unwrap();
         assert!(opened.locked);
         assert_eq!(opened.sealer.open("x", &sealed).unwrap(), b"data");
 
-        relock(&dir, Some("первый пароль"), None).unwrap();
+        bare(&dir, "первый пароль").unwrap();
         let opened = unlock(&dir, Guard::File, None).unwrap();
         assert_eq!(opened.sealer.open("x", &sealed).unwrap(), b"data");
         std::fs::remove_dir_all(dir).unwrap();

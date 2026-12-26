@@ -13,3 +13,8 @@ pub fn protect(key: &Key) -> Result<String> {
 pub fn restore(token: &str) -> Result<Key> {
     key(decode(&platform::unseal(token.to_owned())?)?)
 }
+
+/// Запечатанный ключ лежал только в нашем файле: в системе от него ничего не осталось.
+pub fn forget(_token: &str) -> Result<()> {
+    Ok(())
+}

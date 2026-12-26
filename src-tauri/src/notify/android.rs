@@ -72,6 +72,14 @@ pub async fn bars_on(light: bool) -> Result<()> {
     .await
 }
 
+/// Запрещает снимать экран приложения и показывать его в списке недавних.
+pub async fn hide_screen(on: bool) -> Result<()> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "hideScreen", "(Z)V", &[on.into()])?.v()
+    })
+    .await
+}
+
 /// Прячет системные полосы; `wide` — ещё и поворачивает экран набок.
 pub async fn full_screen(on: bool, wide: bool) -> Result<()> {
     JAVA.call(move |env, class| {

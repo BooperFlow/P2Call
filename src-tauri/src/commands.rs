@@ -2,6 +2,8 @@
 //!
 //! Команда одна, а просьбы перечислены здесь: чего нет в списке, того страница сделать не может.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
 use p2c_core::shared::{NoiseSuppression, Preset, StreamQuality};
 use p2c_core::{ChannelKind, Cue, Design, MediaServer, Nav, Settings, StreamRequest};
@@ -243,6 +245,12 @@ pub enum Ask {
         chat: String,
     },
     DropDropped,
+    /// Файлы, из которых не вышло убрать скрытые данные: отправить как есть или забыть.
+    SendRaw {
+        base: String,
+        chat: String,
+        yes: bool,
+    },
     /// Картинка из буфера обмена, в base64.
     SendPicture {
         base: String,
@@ -416,6 +424,10 @@ pub enum Ask {
         on: bool,
     },
     MicChannels,
+    /// Человек что-то делает: закрываться паролем рано.
+    Awake,
+    /// Закрыть окно паролем сейчас.
+    Cover,
     /// Android: светлая ли тема под системными значками.
     Bars {
         light: bool,
@@ -454,6 +466,29 @@ struct Choice<T> {
     description: String,
 }
 
+impl Ask {
+    /// Можно ли ответить, пока окно закрыто паролем: личного в этих ответах нет.
+    fn is_harmless(&self) -> bool {
+        matches!(
+            self,
+            Self::Start
+                | Self::State
+                | Self::Settings
+                | Self::Language
+                | Self::SetLanguage { .. }
+                | Self::UnlockWith { .. }
+                | Self::Bars { .. }
+        )
+    }
+}
+
+/// Пока окно закрыто паролем, картинок и кадров страница не получает.
+fn uncovered() -> Result<Arc<App>> {
+    let app = App::get().context("приложение ещё запускается")?;
+    anyhow::ensure!(!app.core.is_covered(), "приложение закрыто паролем");
+    Ok(app.clone())
+}
+
 #[tauri::command]
 pub async fn ask(window: tauri::WebviewWindow, ask: Ask) -> Result<Value, String> {
     let app = App::get().ok_or("приложение ещё запускается")?;
@@ -471,7 +506,7 @@ pub async fn frame(
     width: u32,
     letter: u32,
 ) -> tauri::ipc::Response {
-    let frame = match App::get() {
+    let frame = match uncovered().ok() {
         Some(app) => app.core.voice().frame(&key, &viewer, width).await,
         None => Vec::new(),
     };
@@ -483,9 +518,7 @@ pub async fn frame(
 /// Аватарка человека; пустой ответ — её нет.
 #[tauri::command]
 pub async fn face(base: String, user: String) -> tauri::ipc::Response {
-    let read = tokio::task::spawn_blocking(move || {
-        App::get().context("приложение ещё запускается")?.core.face(&base, &user)
-    });
+    let read = tokio::task::spawn_blocking(move || uncovered()?.core.face(&base, &user));
     let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
     tauri::ipc::Response::new(data.unwrap_or_default())
 }
@@ -493,9 +526,7 @@ pub async fn face(base: String, user: String) -> tauri::ipc::Response {
 /// Картинка сервера; пустой ответ — её нет.
 #[tauri::command]
 pub async fn crest(base: String, server: String) -> tauri::ipc::Response {
-    let read = tokio::task::spawn_blocking(move || {
-        App::get().context("приложение ещё запускается")?.core.crest(&base, &server)
-    });
+    let read = tokio::task::spawn_blocking(move || uncovered()?.core.crest(&base, &server));
     let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
     tauri::ipc::Response::new(data.unwrap_or_default())
 }
@@ -503,9 +534,7 @@ pub async fn crest(base: String, server: String) -> tauri::ipc::Response {
 /// Картинка фона; пустой ответ — её нет.
 #[tauri::command]
 pub async fn wall(id: Uuid) -> tauri::ipc::Response {
-    let read = tokio::task::spawn_blocking(move || {
-        App::get().context("приложение ещё запускается")?.core.wall(id)
-    });
+    let read = tokio::task::spawn_blocking(move || uncovered()?.core.wall(id));
     let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
     tauri::ipc::Response::new(data.unwrap_or_default())
 }
@@ -513,9 +542,7 @@ pub async fn wall(id: Uuid) -> tauri::ipc::Response {
 /// Фото из переписки, байт в байт; пустой ответ — его здесь нет.
 #[tauri::command]
 pub async fn photo(base: String, id: Uuid) -> tauri::ipc::Response {
-    let read = tokio::task::spawn_blocking(move || {
-        App::get().context("приложение ещё запускается")?.core.photo(&base, id)
-    });
+    let read = tokio::task::spawn_blocking(move || uncovered()?.core.photo(&base, id));
     let data = read.await.map_err(anyhow::Error::from).and_then(|data| data);
     tauri::ipc::Response::new(data.unwrap_or_else(|error| {
         tracing::info!("фото: {error:#}");
@@ -534,13 +561,18 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
     let core = &app.core;
     let voice = core.voice();
     let done = Value::Null;
+    if core.is_covered() && !ask.is_harmless() {
+        anyhow::bail!("Приложение закрыто паролем");
+    }
     Ok(match ask {
+        Ask::Awake => json!(core.awake()),
+        Ask::Cover => json!(core.cover().await?),
         Ask::Start => json!({
             "state": crate::app::told(core.state()),
             "platform": std::env::consts::OS,
             "version": env!("CARGO_PKG_VERSION"),
             "visible": app.is_visible(),
-            "chat": app.take_requested(),
+            "chat": if core.is_covered() { None } else { app.take_requested() },
             "update": update::state(app),
             "popped": popped(app),
             "can_pin": can_pin(),
@@ -653,6 +685,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::SendDropped { base, chat } => {
             json!(core.send_files(&base, &chat, app.take_dropped()).await?)
         }
+        Ask::SendRaw { base, chat, yes } => json!(core.send_raw(&base, &chat, yes).await?),
         Ask::DropDropped => json!(app.take_dropped().is_empty()),
         Ask::SendPicture { base, chat, name, data } => {
             json!(core.send_picture(&base, &chat, &name, share::read_paste(&data)?).await?)
@@ -718,8 +751,19 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         }
         Ask::PopOut { device, pinned } => pop_out(app, &device, pinned)?,
         Ask::PopIn { device } => pop_in(app, &device)?,
+        // Что закреплено и кому какая громкость, на закрытом экране знать незачем.
+        Ask::Settings if core.is_covered() => json!(Settings {
+            nav: Default::default(),
+            volumes: Default::default(),
+            stream_volumes: Default::default(),
+            ..core.settings()
+        }),
         Ask::Settings => json!(core.settings()),
-        Ask::SetSettings { settings } => json!(core.set_settings(*settings)?),
+        Ask::SetSettings { settings } => {
+            core.set_settings(*settings)?;
+            app.guard_screen();
+            done
+        }
         Ask::SetNav { nav } => json!(core.set_nav(nav)?),
         Ask::SetDesign { design } => json!(core.set_design(design)?),
         Ask::AddWall { data } => json!(core.add_wall(&share::read_paste(&data)?)?),

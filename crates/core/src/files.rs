@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -38,6 +38,17 @@ pub fn folder(path: &Path) -> Result<()> {
     #[cfg(unix)]
     fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     Ok(())
+}
+
+/// Файлы папки с таким окончанием: имя без него и путь. Папки может ещё не быть.
+pub fn list(dir: &Path, ending: &str) -> Result<Vec<(String, PathBuf)>> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.with_context(|| format!("не прочитать папку {}", name(dir)))?,
+    };
+    let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    let ours = paths.filter(|path| path.extension().is_some_and(|known| known == ending));
+    Ok(ours.filter_map(|p| Some((p.file_stem()?.to_str()?.to_owned(), p))).collect())
 }
 
 fn name(path: &Path) -> String {

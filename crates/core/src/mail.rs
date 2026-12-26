@@ -1175,7 +1175,7 @@ impl Core {
                         Ok(())
                     };
                 }
-                if body["t"] == "own" {
+                if body["t"] == "vouch" {
                     let known = lane == Lane::Letters;
                     return if known { self.on_vouch(online, user, &body) } else { Ok(()) };
                 }

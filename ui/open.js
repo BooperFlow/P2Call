@@ -186,7 +186,7 @@ function nearby() {
   const list = h("div.choices");
   const look = () => ask("look_near", { on: !document.hidden }).catch((error) => { notice(String(error), true); dialog.close(); });
   const dialog = open(tr("Рядом"), [
-    h("p.soft", tr("Пока открыт этот экран, люди в вашей сети видят ваше имя. Пусть друг тоже откроет «Рядом».")),
+    h("p.soft", tr("Ваше имя увидят только те в этой сети, у кого тоже открыт экран «Рядом». Пусть друг его откроет.")),
     list,
   ], { onclose: () => { clearInterval(timer); please("look_near", { on: false }); } });
   dialog.classList.add("friend");

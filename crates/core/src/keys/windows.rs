@@ -48,6 +48,11 @@ pub fn restore(token: &str) -> Result<Key> {
     key(take(out))
 }
 
+/// Запечатанный ключ лежал только в нашем файле: в системе от него ничего не осталось.
+pub fn forget(_token: &str) -> Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -322,6 +322,11 @@ impl History {
         Ok((gone, next))
     }
 
+    /// Перепечатывает разговор нынешним ключом.
+    pub fn reseal(&mut self, file: &str) -> Result<()> {
+        self.rewrite(file, |_, _| Fate::Keep)
+    }
+
     /// Решает судьбу каждой записи.
     ///
     /// Место записи — часть её печати, поэтому оставшиеся запечатываются заново в новый файл, и
@@ -339,6 +344,8 @@ impl History {
             let sealed = &data[place + HEADER..][..length];
             let text = self.sealer.open(&Self::label(file, old, id), sealed).ok();
             let known = text.as_ref().and_then(|t| serde_json::from_slice::<Message>(t).ok());
+            // Прежний ключ здесь не остаётся ни у одной записи, которую удалось открыть.
+            changed |= text.is_some() && !self.sealer.is_fresh(&Self::label(file, old, id), sealed);
             (place, old) = (place + HEADER + length, old + 1);
             let text = match fate(id, known.as_ref()) {
                 Fate::Keep => text,

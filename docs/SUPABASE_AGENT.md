@@ -81,7 +81,7 @@ select 'функции на месте' as check,
     and to_regprocedure('p2call.topic(uuid)') is not null
     and to_regprocedure('public.my_grants(uuid)') is not null as ok
 union all
-select 'все таблицы закрыты RLS', count(*) = 11 and bool_and(c.relrowsecurity)
+select 'все таблицы закрыты RLS', count(*) = 12 and bool_and(c.relrowsecurity)
 from pg_class c where c.relnamespace = 'p2call'::regnamespace and c.relkind = 'r'
 union all
 select 'таблицы недоступны приложениям', not bool_or(

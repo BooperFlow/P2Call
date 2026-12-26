@@ -55,9 +55,17 @@ export function confirmed(title, about, yes, kind = "danger") {
 
 // ------------------------------------------------------------------ люди
 
+/** Свой код: его передают там, где базе ничего не подменить. */
+function friendCode(id) {
+  const { friend_code: code } = baseOf(id);
+  return code && h("div.stack", h("p.soft.small", tr("Ваш код. Отправьте его другу в другом приложении или покажите при встрече:")), h("div.code.small", code),
+    h("div.actions", button(tr("Скопировать мой код"), () => copied(code))));
+}
+
 export function newPerson({ id: base }) {
-  const login = text({ autocapitalize: "off", maxLength: 25 });
-  form(tr("Написать человеку"), h("label.field", tr("Логин"), login), tr("Найти"), async () => openChat(dm({ base, id: await ask("add_contact", { base, login: login.value }) })));
+  const login = text({ autocapitalize: "off", maxLength: 80 });
+  form(tr("Написать человеку"), [h("label.field", tr("Логин или код друга"), login),
+    h("p.soft.small", tr("С кодом надёжнее: в нём отпечаток ключа, и владелец базы не сможет подставить вместо друга себя.")), friendCode(base)], tr("Найти"), async () => openChat(dm({ base, id: await ask("add_contact", { base, login: login.value }) })));
 }
 
 /** `device` — если человек сейчас в разговоре. */
@@ -334,8 +342,12 @@ function lockPart(android, close) {
       ? tr("Можно закрыть приложение паролем: он понадобится после перезагрузки или остановки приложения. Пока его не ввели, звонки и сообщения не приходят.")
       : tr("Можно закрыть приложение паролем: он понадобится при каждом запуске. Пока его не ввели, звонки и сообщения не приходят.")),
     h("div.actions", button(locked ? tr("Сменить пароль на запуск") : tr("Поставить пароль на запуск"), change(false)),
-      locked && button(tr("Снять пароль"), change(true))));
+      locked && button(tr("Снять пароль"), change(true)),
+      locked && button(tr("Закрыть сейчас"), async () => { if (await please("cover")) close(); })));
 }
+
+/** Через сколько минут без дела закрыться. */
+const PAUSES = [0, 1, 5, 15, 30, 60];
 
 /** Свой аккаунт в базе и сама база. */
 export function baseCard(id) {
@@ -371,6 +383,7 @@ export function baseCard(id) {
     h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", tr("Название базы, его видите только вы"), h("div.row", title, save()))),
     h("section", h("h3", tr("Код подключения")), h("p.soft", tr("Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт.")),
       h("div.actions", button(tr("Скопировать код подключения"), async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
+    base.signed && base.friend_code && h("section", h("h3", tr("Код друга")), friendCode(id)),
     base.signed && h("section", h("h3", tr("Ваши устройства")), h("p.soft", tr("Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится.")), own_devices, own_code),
     base.signed && h("section", h("h3", tr("Пароль")), h("p.soft", base.old_password
       ? tr("Этот пароль база получала как есть, и её владелец мог его увидеть. Смените его: новый не покинет устройство.")
@@ -590,7 +603,12 @@ export async function settings() {
       : [starts, flag(tr("Сразу прятаться в трей"), null, options, "start_hidden"), flag(tr("При закрытии окна оставаться на связи"), null, options, "tray")]),
     h("section", h("h3", tr("Обновления")), update, flag(tr("Скачивать обновления самому"), null, options, "auto_update")),
     crashes,
-    h("section", h("h3", tr("Безопасность")), h("p.soft", guard), lockPart(android, () => dialog.close()), h("p.soft", tr("Во время звонка собеседники видят IP-адреса друг друга: соединение прямое."))),
+    h("section", h("h3", tr("Безопасность")), h("p.soft", guard), lockPart(android, () => dialog.close()),
+      app.state.locked && [pick(tr("Закрывать паролем, когда меня нет"), PAUSES.map((minutes) => [String(minutes), minutes ? tr`Через ${minutes} мин.` : tr("Никогда")]), String(options.lock_after), (value) => { options.lock_after = Number(value); save(); }),
+        h("p.soft.small", tr("Звонки и сообщения всё равно придут, но без имён и текста."))],
+      app.platform !== "linux" && flag(tr("Запретить снимки экрана"), android ? tr("В списке недавних приложений тоже будет пусто") : tr("На снимке и в чужой записи экрана вместо окна будет пустота"), options, "hide_screen"),
+      flag(tr("Никому не показывать мой IP-адрес"), tr("Соединяться будем только через медиасервер. В базах, где его нет, и с друзьями без аккаунта связи не будет. Идущий разговор не изменится."), options, "hide_address"),
+      h("p.soft", tr("При прямом соединении собеседники видят IP-адреса друг друга. Прямо соединяемся только со знакомыми и с участниками серверов, где вы это разрешили."))),
   ], {
     wide: true,
     onclose: () => {

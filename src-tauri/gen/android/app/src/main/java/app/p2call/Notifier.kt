@@ -147,6 +147,15 @@ object Notifier {
         mainThread.post { MainActivity.current?.get()?.barsOn(light) }
     }
 
+    /** Окна может ещё не быть: тогда запрет подхватит оно само, когда откроется. */
+    @JvmStatic
+    fun hideScreen(on: Boolean) {
+        mainThread.post {
+            MainActivity.secret = on
+            MainActivity.current?.get()?.hideScreen()
+        }
+    }
+
     /** Выбрали другой язык. */
     @JvmStatic
     fun rename() {

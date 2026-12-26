@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::clean::clean;
 use crate::core::{Core, Online};
 use crate::files;
+use crate::film::{self, Look, Patches};
 use crate::history::{Body, Message};
 use crate::mail::Lane;
 use crate::model::*;
@@ -152,8 +153,7 @@ pub fn file_name(name: &str) -> String {
     }
 }
 
-const DIRTY: &str = "Из этого фото не убрать место съёмки и другие скрытые данные: файл повреждён или необычный. \
-     Если это не страшно, отправьте его в архиве";
+const DIRTY: &str = "Из этой картинки не убрать скрытые данные. Сохраните её и отправьте файлом";
 
 /// Размеры картинки, если её можно показать в переписке.
 pub(crate) fn picture(data: &[u8]) -> Option<[u32; 2]> {
@@ -183,6 +183,11 @@ fn read_at(file: &File, buffer: &mut [u8], place: u64) -> std::io::Result<()> {
     }
 }
 
+/// Файл глазами того, кто ищет в нём скрытые данные.
+fn reader(file: &File) -> impl Fn(u64, &mut [u8]) -> std::io::Result<()> {
+    |place, into| read_at(file, into, place)
+}
+
 /// Что сейчас движется: приходит сюда или уходит отсюда.
 #[derive(Default)]
 pub(crate) struct Shelf {
@@ -192,6 +197,8 @@ pub(crate) struct Shelf {
     /// Устройства, у которых файла не оказалось.
     refused: HashMap<Uuid, BTreeSet<String>>,
     gifts: HashMap<Uuid, Gift>,
+    /// Разговор и файлы, о которых ждём решения человека.
+    withheld: Option<(String, Vec<(String, String)>)>,
 }
 
 struct Load {
@@ -279,12 +286,38 @@ impl Core {
     // ---------------------------------------------------------------- отправка
 
     /// Отправляет файлы, которые выбрал человек. Картинки уходят как фото, без сжатия.
+    ///
+    /// Возвращает имена тех, из которых не вышло убрать скрытые данные: они ждут, что скажет
+    /// человек, и уйдут после [`Self::send_raw`].
     pub async fn send_files(
         self: &Arc<Self>,
         base: &str,
         chat: &str,
         picked: Vec<(String, String)>,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
+        let odd = self.send_picked(base, chat, picked, false).await?;
+        let names = odd.iter().map(|(_, name)| file_name(name)).collect();
+        self.online(base)?.shelf.lock().withheld = Some((chat.to_owned(), odd));
+        Ok(names)
+    }
+
+    /// Отправляет отложенное как есть или забывает о нём.
+    pub async fn send_raw(self: &Arc<Self>, base: &str, chat: &str, yes: bool) -> Result<()> {
+        let withheld = self.online(base)?.shelf.lock().withheld.take();
+        if let Some((_, odd)) = withheld.filter(|(place, _)| yes && place == chat) {
+            self.send_picked(base, chat, odd, true).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_picked(
+        self: &Arc<Self>,
+        base: &str,
+        chat: &str,
+        picked: Vec<(String, String)>,
+        raw: bool,
+    ) -> Result<Vec<(String, String)>> {
+        let mut odd = Vec::new();
         for (place, name) in picked {
             let core = self.clone();
             let from = place.clone();
@@ -299,7 +332,10 @@ impl Core {
                         let mut whole = vec![0; size as usize];
                         read_at(&file, &mut whole, 0)?;
                         if let Some(size) = picture(&whole) {
-                            photo = Some((clean(&whole).context(DIRTY)?, size));
+                            let Some(clean) = clean(&whole).or(raw.then_some(whole)) else {
+                                return Ok(None);
+                            };
+                            photo = Some((clean, size));
                         }
                     }
                 }
@@ -308,14 +344,21 @@ impl Core {
                     read_at(&file, &mut [0], size - 1)
                         .context("Сначала скачайте этот файл на устройство")?;
                 }
-                Ok((size, changed, photo))
+                let scrub = photo.is_none() && !raw;
+                if scrub && matches!(film::scrub(&reader(&file), size)?, Look::Odd) {
+                    return Ok(None);
+                }
+                Ok(Some((size, changed, photo, scrub)))
             });
             let look = look.await?.with_context(|| format!("Файл «{name}» не открылся"));
-            let (size, changed, photo) = look?;
-            let held = Held { size, changed, place, whole: true, ..Held::default() };
+            let Some((size, changed, photo, scrub)) = look? else {
+                odd.push((place, name));
+                continue;
+            };
+            let held = Held { size, changed, place, scrub, whole: true, ..Held::default() };
             self.share(base, chat, &name, held, photo).await?;
         }
-        Ok(())
+        Ok(odd)
     }
 
     /// Отправляет картинку, которой нет на диске: например, снимок экрана из буфера обмена.
@@ -820,7 +863,17 @@ impl Core {
             if changed != held.changed || file.metadata()?.len() != held.size {
                 bail!("файл с тех пор изменили");
             }
-            Source::File(file)
+            // Замены те же, что и при отправке: файл с тех пор не менялся.
+            let patches = match before {
+                Some(Served { source: Source::File(_, patches), .. }) => patches,
+                _ if held.scrub => match film::scrub(&reader(&file), held.size)? {
+                    Look::Known(patches) => patches,
+                    Look::Other => Patches::default(),
+                    Look::Odd => bail!("скрытые данные не убрать"),
+                },
+                _ => Patches::default(),
+            };
+            Source::File(file, patches)
         };
         let mut shelf = online.shelf.lock();
         let gift = shelf.gifts.entry(id).or_insert_with(|| Gift {
@@ -862,7 +915,7 @@ fn drain(
 }
 
 enum Source {
-    File(File),
+    File(File, Patches),
     Memory(Vec<u8>),
 }
 
@@ -882,7 +935,10 @@ impl Served {
             let Some(start) = start else { continue };
             let length = (self.size - start).min(PIECE as u64) as usize;
             match &self.source {
-                Source::File(file) => read_at(file, &mut data[..length], start)?,
+                Source::File(file, patches) => {
+                    read_at(file, &mut data[..length], start)?;
+                    patches.apply(start, &mut data[..length]);
+                }
                 Source::Memory(all) => {
                     let part = all.get(start as usize..).and_then(|rest| rest.get(..length));
                     data[..length].copy_from_slice(part.context("фото обрезано")?);

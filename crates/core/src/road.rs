@@ -262,7 +262,24 @@ impl Core {
 
     /// Прямое соединение раскрывает сетевой адрес: можно ли раскрыть его этому человеку.
     pub(crate) fn shows_address(&self, online: &Online, user: &str) -> bool {
-        user == online.user || self.account(online, |account| account.shows_address(user))
+        user == online.user
+            || !self.hides_address() && self.account(online, |account| account.shows_address(user))
+    }
+
+    /// Прячемся ли сразу от всех.
+    pub(crate) fn hides_address(&self) -> bool {
+        self.settings().hide_address
+    }
+
+    /// Выключатель «ни от кого» повернули: прежние соединения шли по прежнему правилу.
+    pub(crate) fn address_rule_changed(self: &Arc<Self>) {
+        let open = !self.hides_address();
+        for online in self.everywhere() {
+            let users: Vec<String> = self.account(&online, |account| {
+                account.people.keys().filter(|user| **user != online.user).cloned().collect()
+            });
+            self.meet_again(&online, &users, open);
+        }
     }
 
     /// Можно ли вообще соединиться с ним, не раскрывая адреса без разрешения.

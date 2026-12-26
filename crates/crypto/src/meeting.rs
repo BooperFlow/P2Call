@@ -18,6 +18,8 @@ use crate::{Binding, Identity, PublicKey, decode, encode, noise, pad, random, re
 const LINK: &str = "Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s";
 const NEAR: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const SIGNAL: &str = "Noise_K_25519_ChaChaPoly_BLAKE2s";
+/// Имя соседу: прочтёт его только тот, чей одноразовый ключ объявлен.
+const HELLO: &str = "Noise_N_25519_ChaChaPoly_BLAKE2s";
 /// Больше не помещается в одно сообщение Noise.
 pub const MAX_SIGNAL: usize = 60_000;
 
@@ -105,6 +107,27 @@ impl Identity {
             .prologue(&context.prologue("p2call/signal/1"))?
             .build_responder()?;
         unpad(&read(&mut state, sealed)?)
+    }
+}
+
+/// Запечатывает имя для соседа, который объявил одноразовый ключ `to`. Кто написал, не доказано:
+/// это выяснит само знакомство.
+pub fn seal_hello(to: &PublicKey, ends: &[u8], name: &str) -> Result<Vec<u8>> {
+    let prologue = [b"p2call/hello/1", ends].concat();
+    let mut state =
+        noise(HELLO)?.remote_public_key(&to.0)?.prologue(&prologue)?.build_initiator()?;
+    write(&mut state, &pad(name.as_bytes()))
+}
+
+impl Identity {
+    /// Открывает имя соседа одноразовым ключом.
+    pub fn open_hello(&self, ends: &[u8], sealed: &[u8]) -> Result<String> {
+        let prologue = [b"p2call/hello/1", ends].concat();
+        let mut state = noise(HELLO)?
+            .local_private_key(&self.private)?
+            .prologue(&prologue)?
+            .build_responder()?;
+        Ok(String::from_utf8(unpad(&read(&mut state, sealed)?)?)?)
     }
 }
 
@@ -204,5 +227,18 @@ mod tests {
         assert!(!sealed.windows(32).any(|part| part == a.public.0));
         let long = a.seal_signal(&b.public, at("p"), &vec![7; MAX_SIGNAL]).unwrap();
         assert_eq!(b.open_signal(&a.public, at("p"), &long).unwrap().len(), MAX_SIGNAL);
+    }
+
+    #[test]
+    fn a_name_is_read_only_by_the_announced_key() {
+        let (once, other) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let sealed = seal_hello(&once.public, b"ab", "Анна").unwrap();
+        assert!(!sealed.windows(4).any(|part| part == "Ан".as_bytes()));
+        assert_eq!(once.open_hello(b"ab", &sealed).unwrap(), "Анна");
+        assert!(
+            once.open_hello(b"ba", &sealed).is_err() && other.open_hello(b"ab", &sealed).is_err()
+        );
+        // По длине имя не угадать.
+        assert_eq!(sealed.len(), seal_hello(&once.public, b"ab", "Александра").unwrap().len());
     }
 }

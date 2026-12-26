@@ -41,7 +41,7 @@ pub fn pop_out(app: &App, device: &str, pinned: bool) -> Result<()> {
         .min_inner_size(240.0, 135.0)
         .background_color(Color(0, 0, 0, 255))
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
-        .content_protected(app.is_streaming())
+        .content_protected(app.is_screen_hidden())
         .always_on_top(pinned)
         .build()?;
     let _ = window.set_focus();

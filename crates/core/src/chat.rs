@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use p2c_crypto::{Binding, PublicKey, safety_code};
+use p2c_crypto::{Binding, PublicKey, read_friend_code, safety_code};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -168,14 +168,28 @@ impl Core {
         None
     }
 
-    pub async fn add_contact(self: &Arc<Self>, base: &str, login: &str) -> Result<String> {
+    /// Находит человека по логину или по коду друга. В коде есть отпечаток ключа, и подменить ключ
+    /// база уже не сможет.
+    pub async fn add_contact(self: &Arc<Self>, base: &str, text: &str) -> Result<String> {
         let online = self.online(base)?;
-        let login = login.trim().trim_start_matches('@').to_lowercase();
+        let (login, mark) = read_friend_code(text).map_err(anyhow::Error::msg)?;
         let found: Option<Profile> =
             online.client()?.call("find_user", json!({ "p_login": login })).await?;
         let found = found.context("Такого логина нет")?;
         if found.id == online.user {
             bail!("Это вы");
+        }
+        if let Some(mark) = mark {
+            let user = &found.id;
+            self.learn(&online, std::slice::from_ref(user), true).await?;
+            let keys = self.person(&online, user).unwrap_or_default().keys();
+            let key = keys.iter().find(|key| mark.fits(&login, key)).context(
+                "Ключ этого человека в базе не такой, как в коде. Проверьте код или попросите новый: \
+                 базу могли подменить",
+            )?;
+            self.change_account(&online, |account| {
+                account.people.entry(user.clone()).or_default().prove(&key.to_text());
+            })?;
         }
         self.open_chat(base, &found.id).await?;
         Ok(found.id)
@@ -229,6 +243,28 @@ impl Core {
     /// Сверяет знакомых с сервером: на новом устройстве они должны быть те же. Переписку сервер
     /// не хранит, поэтому она остаётся там, где была.
     pub(crate) async fn sync_contacts(self: &Arc<Self>, online: &Arc<Online>) -> Result<()> {
+        if !self.sync_notebook(online).await? {
+            self.sync_open_contacts(online).await?;
+        }
+
+        // Здоровались раньше, чем узнали этих людей, и об этом устройстве они ещё не слышали.
+        let unmet = |online: &Online| -> Vec<String> {
+            self.account(online, |account| {
+                let people = account.people.iter().filter(|(_, person)| person.contact);
+                let people = people.filter(|(_, person)| person.keys().is_empty());
+                people.map(|(id, _)| id.clone()).collect()
+            })
+        };
+        let strangers = unmet(online);
+        self.learn(online, &strangers, true).await?;
+        if unmet(online).len() < strangers.len() {
+            self.greet(online, None);
+        }
+        Ok(())
+    }
+
+    /// То же, пока пароль или база старые: список лежит в базе открытым.
+    async fn sync_open_contacts(&self, online: &Online) -> Result<()> {
         let pending = self.change_account(online, |account| {
             if !std::mem::replace(&mut account.contacts_synced, true) {
                 let known = account.people.iter().filter(|(_, person)| person.contact);
@@ -248,22 +284,7 @@ impl Core {
             })?;
         }
         let known: Vec<Contact> = online.client()?.call("my_contacts", json!({})).await?;
-        self.change_account(online, |account| account.adopt_contacts(known))?;
-
-        // Здоровались раньше, чем узнали этих людей, и об этом устройстве они ещё не слышали.
-        let unmet = |online: &Online| -> Vec<String> {
-            self.account(online, |account| {
-                let people = account.people.iter().filter(|(_, person)| person.contact);
-                let people = people.filter(|(_, person)| person.keys().is_empty());
-                people.map(|(id, _)| id.clone()).collect()
-            })
-        };
-        let strangers = unmet(online);
-        self.learn(online, &strangers, true).await?;
-        if unmet(online).len() < strangers.len() {
-            self.greet(online, None);
-        }
-        Ok(())
+        self.change_account(online, |account| account.adopt_contacts(known))
     }
 
     pub async fn set_blocked(
@@ -336,6 +357,8 @@ impl Core {
             self.vouch(&online);
             // С кем соединения сейчас нет, тех позовёт почта.
             online.mail.lock().show_again();
+            // Этому устройству нужны ключи серверов, или они ждут нас от него.
+            online.servers.notify_one();
             // Вдруг на этом устройстве идёт разговор, который можно продолжить здесь.
             self.voice.look_elsewhere(online.clone());
         }
@@ -366,7 +389,7 @@ impl Core {
         let me = self.person(online, &online.user).unwrap_or_default();
         if me.devices.len() > 1 {
             let keys: Vec<&String> = me.devices.values().collect();
-            let word = json!({ "t": "own", "keys": keys });
+            let word = json!({ "t": "vouch", "keys": keys });
             let said = online.mail.lock().whisper(device, &word);
             let news = |account: &Account| {
                 let voucher = account.voucher(&online.user)?;

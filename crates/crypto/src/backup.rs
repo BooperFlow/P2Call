@@ -7,6 +7,9 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
+use hmac::Mac;
+
+use crate::meeting::mac;
 use crate::random;
 
 const HEAD: &[u8; 8] = b"P2CBAK\x01\n";
@@ -30,12 +33,26 @@ fn cipher(password: &str, salt: &[u8]) -> Result<XChaCha20Poly1305> {
     Ok(XChaCha20Poly1305::new((&*stretch(password, salt)?).into()))
 }
 
-/// Что вместо пароля получает сервер. Сам пароль из этого не достать, а к другому серверу или
-/// логину оно не подходит: и адрес, и логин подмешаны в соль.
-pub fn login_key(password: &str, host: &str, login: &str) -> Result<Zeroizing<String>> {
-    let key = stretch(password, format!("p2call/login/1\n{host}\n{login}").as_bytes())?;
+/// Что получается из пароля вместо него самого.
+pub struct PasswordKeys {
+    /// Это узнаёт сервер, чтобы впустить.
+    pub login: Zeroizing<String>,
+    /// А этот ключ серверу неизвестен: им закрыт список знакомых.
+    pub book: Zeroizing<[u8; 32]>,
+}
+
+/// Ни пароля, ни второго ключа из первого не достать, а к другому серверу или логину они не
+/// подходят: и адрес, и логин подмешаны в соль.
+pub fn password_keys(password: &str, host: &str, login: &str) -> Result<PasswordKeys> {
+    let root = stretch(password, format!("p2call/password/1\n{host}\n{login}").as_bytes())?;
+    let part = |purpose| {
+        let mut key = Zeroizing::new([0; 32]);
+        key.copy_from_slice(&mac(root.as_slice(), purpose, &[]).finalize().into_bytes());
+        key
+    };
     // Сервер может требовать в пароле буквы, цифры и знаки: начало годится под любые правила.
-    Ok(Zeroizing::new(format!("P2c-1.{}", crate::encode(key.as_slice()))))
+    let login = format!("P2c-1.{}", crate::encode(part("p2call/login/1").as_slice()));
+    Ok(PasswordKeys { login: Zeroizing::new(login), book: part("p2call/contacts/1") })
 }
 
 pub fn seal_backup(password: &str, data: &[u8]) -> Result<Vec<u8>> {
@@ -64,8 +81,11 @@ mod tests {
 
     #[test]
     fn server_gets_neither_the_password_nor_a_key_for_another_server() {
-        let key = login_key("верный пароль", "a.example", "anna").unwrap();
-        assert_eq!(key, login_key("верный пароль", "a.example", "anna").unwrap());
+        let keys = password_keys("верный пароль", "a.example", "anna").unwrap();
+        let again = password_keys("верный пароль", "a.example", "anna").unwrap();
+        assert_eq!((&keys.login, &keys.book), (&again.login, &again.book));
+        let key = keys.login;
+        assert!(!key.contains(&crate::encode(keys.book.as_slice())));
         assert!(!key.contains("пароль"));
         // Больше 72 байт сервер молча отрезал бы.
         assert!(key.len() <= 72, "{}", key.len());
@@ -74,7 +94,8 @@ mod tests {
             ("верный пароль", "b.example", "anna"),
             ("верный пароль", "a.example", "boris"),
         ] {
-            assert_ne!(key, login_key(password, host, login).unwrap());
+            let other = password_keys(password, host, login).unwrap();
+            assert!(key != other.login && keys.book != other.book);
         }
     }
 

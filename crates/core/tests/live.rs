@@ -643,7 +643,15 @@ async fn talk_continues_on_another_device() {
     need_server!();
     let (a, b) = tokio::join!(App::new("olga"), App::new("pavel"));
     let (a_id, b_id) = (a.id(), b.id());
-    a.core.add_contact(&a.base, &b.login).await.unwrap();
+    // По коду друга ключ проверен сразу, а чужой код не подходит, и человек не добавляется.
+    let code = |app: &App| {
+        let bases = app.core.state().bases;
+        bases.into_iter().find(|base| base.id == app.base).unwrap().friend_code.unwrap()
+    };
+    let wrong = code(&a).replace(&a.login, &b.login);
+    assert!(a.core.add_contact(&a.base, &wrong).await.is_err() && a.state().chats.is_empty());
+    a.core.add_contact(&a.base, &code(&b)).await.unwrap();
+    assert_eq!(a.state().chats[0].trust, Trust::Verified);
     b.core.add_contact(&b.base, &a.login).await.unwrap();
     a.core.voice().call(&a.base, &b_id).await.unwrap();
     b.until("звонок", |state| state.incoming.is_some()).await;
@@ -816,11 +824,25 @@ async fn the_server_never_gets_the_password() {
     assert!(enters(&app, PASSWORD, true).await.is_err(), "пароль отправили как есть");
     app.core.sign_in(&app.base, &app.login, PASSWORD, false).await.unwrap();
 
+    // Знакомые закрыты ключом из пароля и переживают его смену: их увидит и новое устройство.
+    let friend = App::new("mate").await;
+    app.core.add_contact(&app.base, &friend.login).await.unwrap();
     let other = "другой верный пароль";
     assert!(app.core.change_password(&app.base, "не тот пароль", other).await.is_err());
     app.core.change_password(&app.base, PASSWORD, other).await.unwrap();
     assert!(enters(&app, PASSWORD, false).await.is_err(), "прежний пароль ещё действует");
     app.core.sign_in(&app.base, &app.login, other, false).await.unwrap();
+    app.until("связь", |state| state.online).await;
+    let mut fresh = App::open(app.dir.join("fresh"), &app.login);
+    fresh.base = fresh.core.add_base(&code().unwrap()).await.unwrap();
+    fresh.core.sign_in(&fresh.base, &app.login, other, false).await.unwrap();
+    let there = |state: &View| state.chats.iter().any(|chat| chat.person.id == friend.id());
+    fresh.until("знакомый на новом устройстве", there).await;
+    app.core.remove_contact(&app.base, &friend.id()).unwrap();
+    fresh.until("убрали везде", |state| state.chats.is_empty()).await;
+    fresh.core.sign_out(&fresh.base).await.unwrap();
+    drop(fresh);
+    friend.close().await;
 
     // Аккаунт, заведённый прежней версией: пароль у сервера как есть.
     let old = |app: &App| {

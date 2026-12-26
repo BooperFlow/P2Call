@@ -116,6 +116,21 @@ pub fn restore(id: &str) -> Result<Key> {
     })
 }
 
+pub fn forget(id: &str) -> Result<()> {
+    apart(|| {
+        let safe = Safe::open()?;
+        let attributes: Attributes = [("application", "app.p2call"), ("vault", id)].into();
+        let (items, _): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+            safe.service()?.call("SearchItems", &(attributes))?;
+        for item in items {
+            let prompt: OwnedObjectPath =
+                proxy(&safe.bus, item.as_str(), "Item")?.call("Delete", &())?;
+            safe.answer(&prompt)?;
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,13 +144,7 @@ mod tests {
         assert_eq!(*restore(&id).unwrap(), *secret);
         assert!(restore("missing").is_err());
 
-        let safe = Safe::open().unwrap();
-        let attributes: Attributes = [("application", "app.p2call"), ("vault", &id)].into();
-        let (items, _): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-            safe.service().unwrap().call("SearchItems", &(attributes)).unwrap();
-        for item in items {
-            let _: OwnedObjectPath =
-                proxy(&safe.bus, item.as_str(), "Item").unwrap().call("Delete", &()).unwrap();
-        }
+        forget(&id).unwrap();
+        assert!(restore(&id).is_err());
     }
 }

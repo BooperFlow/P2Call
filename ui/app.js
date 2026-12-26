@@ -123,8 +123,9 @@ export const field = (label, options) => h("label.field", label, h("input", { ty
 
 function lockedScreen() {
   if (app.state.locked) {
+    const { covered } = app.state;
     const password = field(tr("Пароль"), { type: "password", autocomplete: "current-password", autofocus: true });
-    return gate(tr("Приложение закрыто паролем"), tr("Пока оно закрыто, звонки и сообщения сюда не приходят."), password, tr("Открыть"), () => ask("unlock_with", { password: password.querySelector("input").value }));
+    return gate(tr("Приложение закрыто паролем"), covered ? tr("Звонки и сообщения приходят и ждут вас.") : tr("Пока оно закрыто, звонки и сообщения сюда не приходят."), [covered && h("p.rings", { role: "status" }), password], tr("Открыть"), () => ask("unlock_with", { password: password.querySelector("input").value }));
   }
   return gate(tr("Хранилище не открылось"), app.state.problem, null, tr("Попробовать снова"), () => ask("unlock"));
 }
@@ -314,7 +315,7 @@ function buildFrame() {
 function render() {
   const { state } = app;
   if (state.stage !== "main") {
-    const now = [state.stage, state.problem, state.locked, ...state.bases.map((base) => base.id)].join("/");
+    const now = [state.stage, state.problem, state.locked, state.covered, ...state.bases.map((base) => base.id)].join("/");
     if (screen !== now) {
       screen = now;
       frame = null;
@@ -324,6 +325,9 @@ function render() {
       document.querySelectorAll("dialog").forEach((dialog) => dialog.close());
       root.replaceChildren({ locked: lockedScreen, connect: () => connectScreen(), login: () => loginScreen() }[state.stage]());
     }
+    const rings = root.querySelector(".rings");
+    if (rings) rings.textContent = state.rings ? tr("Вам звонят. Введите пароль, чтобы ответить.") : "";
+    tone(state.rings && app.platform !== "android" && app.ringSound ? "ringing" : null);
     return;
   }
   if (!frame) {
@@ -420,6 +424,10 @@ function caution(base, person) {
     return [icon("chat"), h("span.grow", tr`${person.name} хочет написать вам. Сообщения идут напрямую, поэтому собеседник увидит ваш IP-адрес.`),
       act(tr("Заблокировать"), block(true)), act(tr("Принять"), () => please("open_chat", { base: base.id, user: person.id }), "main")];
   }
+  if (base.hides && !base.detour) {
+    return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от всех, а медиасервера в этой базе нет. Поэтому соединиться ни с кем нельзя, и сообщения ждут.")),
+      act(tr("Настройки"), settings)];
+  }
   if (person.hidden && !base.detour) {
     return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от этого человека, а медиасервера в этой базе нет. Поэтому соединиться с ним нельзя, и сообщения ждут.")),
       act(tr("Не прятать"), () => please("hide_address", { base: base.id, user: person.id, hidden: false }))];
@@ -432,8 +440,9 @@ function caution(base, person) {
 function exposure(base, server) {
   const known = new Set(base.chats.filter((chat) => !chat.asks).map((chat) => chat.id));
   const strangers = server.members.some((member) => member.id !== base.me.id && !known.has(member.id));
-  if (!strangers || server.shown || (server.shown === false && base.detour)) return null;
+  if (!strangers || (base.hides && base.detour) || (server.shown && !base.hides) || (server.shown === false && base.detour)) return null;
   const act = (label, on, extra = "") => h("button.button", { type: "button", class: extra, onclick: () => please("show_address", { base: base.id, server: server.id, on }) }, label);
+  if (base.hides) return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от всех, а медиасервера в этой базе нет. Поэтому соединиться ни с кем нельзя, и сообщения ждут.")), h("button.button", { type: "button", onclick: settings }, tr("Настройки"))];
   if (server.shown === false) return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес, а медиасервера в этой базе нет. С незнакомыми участниками соединиться нельзя.")), act(tr("Показывать адрес"), true)];
   return [icon("shield"), h("span.grow", base.detour
     ? tr("Показать участникам ваш IP-адрес? С ним соединение быстрее, а без него разговор пойдёт через медиасервер.")
@@ -1091,7 +1100,11 @@ document.addEventListener("dressed", repaint);
 
 const handlers = {
   state(state) {
+    const opened = app.state.covered && !state.covered;
     adopt(state);
+    if (state.covered) closeMenu();
+    // Закрытой странице говорили не всё.
+    if (opened) readSettings().then(() => { render(); takeInvite(); });
     render();
     document.dispatchEvent(new Event("state"));
     continueInvite();
@@ -1158,8 +1171,18 @@ if (app.platform === "android") {
   document.addEventListener("dressed", bars);
   bars();
 }
-await ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); adoptNav(options.nav); }, () => {});
+const readSettings = () => ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); adoptNav(options.nav); }, () => {});
+await readSettings();
 render();
 requested(start.chat);
-ask("take_invite").then(invited);
+const takeInvite = () => ask("take_invite").then(invited, () => {});
+takeInvite();
 askAboutMeets();
+// Пока человек что-то делает, приложение не закроется паролем само.
+let touched = 0;
+const awake = () => {
+  if (!app.state.locked || app.state.stage === "locked" || Date.now() - touched < 10_000) return;
+  touched = Date.now();
+  ask("awake").catch(() => {});
+};
+for (const name of ["pointerdown", "pointermove", "wheel", "keydown"]) document.addEventListener(name, awake, { capture: true, passive: true });

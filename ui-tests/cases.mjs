@@ -898,6 +898,39 @@ export default {
     assert.deepEqual(await page.called("create_channel"), [{ base, server: "s1", title: "Кино", kind: "voice" }]);
   },
 
+  "закрыть паролем сейчас: связь остаётся, а страница пустеет": async (page, assert) => {
+    await page.open("?password&stage=main");
+    await page.click("button[aria-label=Настройки]");
+    await page.until("[...document.querySelectorAll('dialog button')].some((one) => one.textContent === 'Закрыть сейчас')");
+    await page.shot("settings-lock");
+    await page.click("dialog button", "Закрыть сейчас");
+    await page.until("document.querySelector('h1')?.textContent === 'Приложение закрыто паролем'");
+    assert.equal(await page.run("!!document.querySelector('.frame, dialog[open], .item')"), false, "от переписки ничего не осталось");
+    await page.type("input[type=password]", "верный");
+    await page.run("void mock.change({ rings: true })");
+    await page.until("/Вам звонят/.test(document.querySelector('.rings').textContent)");
+    assert.equal(await page.run("document.querySelector('input[type=password]').value"), "верный", "звонок не стёр набранное");
+    await page.shot("covered-ringing");
+    await page.type("input[type=password]", "верный пароль");
+    await page.click("button", "Открыть");
+    await page.until("!!document.querySelector('.frame')");
+    await page.run("void document.dispatchEvent(new PointerEvent('pointerdown'))");
+    await page.until("window.mock.calls.some(([n]) => n === 'awake')");
+  },
+
+  "файлы со скрытыми данными: отправить как есть решает человек": async (page, assert) => {
+    await page.open("?chat=dm:anna");
+    await page.run("void (window.mock.odd = ['запись.mp4'])");
+    await page.click(".side .item", "Анна");
+    for (const [button, yes] of [["Отмена", false], ["Отправить как есть", true]]) {
+      await page.click("button[aria-label='Отправить фото или файл']");
+      await page.until("/запись.mp4/.test(document.querySelector('dialog')?.textContent)");
+      if (yes) await page.shot("odd-file");
+      await page.click("dialog button", button);
+      await page.until(`window.mock.calls.some(([n, args]) => n === 'send_raw' && args.yes === ${yes})`);
+    }
+  },
+
   "сервер без ключа: закрыть, а потерянный выпустить заново": async (page, assert) => {
     await page.open("?guard=open");
     await page.click(".rail .spot[aria-label^='Друзья']");

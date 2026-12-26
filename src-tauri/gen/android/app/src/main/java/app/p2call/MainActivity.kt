@@ -31,6 +31,7 @@ class MainActivity : TauriActivity() {
         enableEdgeToEdge(bars, bars)
         super.onCreate(savedInstanceState)
         current = WeakReference(this)
+        hideScreen()
 
         permissions = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
@@ -135,6 +136,12 @@ class MainActivity : TauriActivity() {
         bars.isAppearanceLightNavigationBars = light
     }
 
+    /** Снимок экрана и список недавних покажут пустоту. */
+    fun hideScreen() {
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        if (secret) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
     /** Стрим на весь экран: без системных полос, а широкий — набок, как бы ни держали телефон. */
     fun fullScreen(on: Boolean, wide: Boolean) {
         val bars = WindowCompat.getInsetsController(window, window.decorView)
@@ -152,6 +159,9 @@ class MainActivity : TauriActivity() {
     companion object {
         /** Сколько окон приложения сейчас на экране. */
         private var started = 0
+
+        /** Запрещены ли снимки экрана. */
+        var secret = false
 
         var current: WeakReference<MainActivity>? = null
             private set

@@ -228,6 +228,10 @@ pub struct State {
     pub guard: Option<Guard>,
     /// Приложение закрывается паролем: на стадии `Locked` его ждут.
     pub locked: bool,
+    /// Окно закрыто паролем, а связь работает: звонки и сообщения приходят.
+    pub covered: bool,
+    /// Нам звонят, а окно закрыто.
+    pub rings: bool,
     pub bases: Vec<BaseView>,
     pub call: Option<CallView>,
     pub incoming: Option<Caller>,
@@ -249,6 +253,8 @@ pub struct BaseView {
     pub trust: Trust,
     /// Код для сверки своих устройств: нужен, только пока есть неподтверждённые.
     pub code: Option<String>,
+    /// Код, по которому нас добавят, не веря базе на слово: логин и отпечаток ключа.
+    pub friend_code: Option<String>,
     /// Пароль этого аккаунта сервер когда-то получал как есть: его стоит сменить.
     pub old_password: bool,
     pub chats: Vec<ChatView>,
@@ -259,6 +265,8 @@ pub struct BaseView {
     pub media: Option<MediaView>,
     /// Есть ли посредник, через которого можно соединиться, не показывая своего адреса.
     pub detour: bool,
+    /// Прячем ли свой адрес сразу от всех.
+    pub hides: bool,
 }
 
 /// Что показать тому, кто без аккаунта, сверх обычного.

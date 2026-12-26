@@ -17,15 +17,18 @@ use crate::crest::Crest;
 use crate::face::Worn;
 use crate::files;
 use crate::halls::Keyring;
-use crate::keys::{self, Guard, Opened};
+use crate::keys::{self, Change, Guard, OldKey, Opened};
 use crate::mail::Parcel;
 use crate::model::{Contact, Profile, Server};
+use crate::notebook::Book;
 use crate::open::OPEN;
 use crate::road::MediaServer;
 use crate::seals::Seal;
 
 const FILE: &str = "vault.bin";
 const LABEL: &str = "vault/1";
+/// То же хранилище под новым ключом, пока он не вступил в силу.
+const NEXT: &str = "vault.next";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,6 +43,9 @@ pub struct Saved {
     /// Свои ключи и знакомые у каждого аккаунта отдельные.
     pub accounts: BTreeMap<String, Account>,
     pub settings: Settings,
+    /// Прежние ключи хранилища, пока не всё перепечатано новым.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) old_keys: Vec<OldKey>,
     /// Жизнь без аккаунта; пусто — человек её не заводил.
     pub open: Option<Open>,
 }
@@ -123,6 +129,9 @@ pub struct Account {
     pub contacts_pending: BTreeMap<String, bool>,
     /// Сверялись ли знакомые с сервером хоть раз.
     pub contacts_synced: bool,
+    /// Список знакомых, закрытый от базы паролем.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) book: Option<Book>,
     /// Письма, которые ещё не все получили.
     pub outbox: Vec<Parcel>,
     /// Фото и файлы из переписки, по номерам их сообщений.
@@ -157,7 +166,7 @@ pub struct Account {
     pub(crate) shown_to: BTreeMap<String, bool>,
     /// Хранилище из версии до 0.7: там адрес видели участники всех серверов.
     #[serde(default = "yes")]
-    before_privacy: bool,
+    pub(crate) before_privacy: bool,
 }
 
 fn yes() -> bool {
@@ -176,6 +185,9 @@ pub struct Held {
     pub whole: bool,
     /// Куда сохранён или сохраняется; у фото пусто.
     pub place: String,
+    /// Убирать ли из него скрытые данные, пока отдаём.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scrub: bool,
     /// Когда файл меняли: изменённый под прежним именем не отдаём.
     pub changed: Option<i64>,
     /// Человек и устройство, которые его прислали.
@@ -273,6 +285,20 @@ impl Person {
         self.sort_out(devices)
     }
 
+    /// Ключ подтверждён мимо сервера: кодом друга. Остальные устройства ждут, что за них поручится
+    /// это.
+    pub fn prove(&mut self, key: &str) {
+        let mut devices = std::mem::take(&mut self.devices);
+        devices.append(&mut self.strangers.clone());
+        if !self.contact {
+            // Кому верили просто так, пока не были знакомы, тем верить больше незачем.
+            self.sure.clear();
+        }
+        self.sure.insert(key.to_owned());
+        self.trust = Trust::Verified;
+        self.sort_out(devices);
+    }
+
     /// То же о себе. Своим без вопросов бывает только это устройство: про остальные, даже
     /// увиденные впервые, решает человек.
     pub fn meet_own(&mut self, devices: BTreeMap<String, String>, own: &str) -> bool {
@@ -350,6 +376,12 @@ pub struct Settings {
     pub stream_sound: bool,
     /// Чем сжимать видео: номер видеокарты, `software` или ничего — решает приложение.
     pub encoder: String,
+    /// Никому не показывать свой сетевой адрес, даже знакомым.
+    pub hide_address: bool,
+    /// Через сколько минут без дела закрыться паролем; ноль — никогда.
+    pub lock_after: u32,
+    /// Не давать снимать экран приложения: Windows и Android.
+    pub hide_screen: bool,
     pub notify: bool,
     /// Показывать ли текст сообщения в уведомлении.
     pub notify_text: bool,
@@ -517,6 +549,9 @@ impl Default for Settings {
             quality: StreamQuality::default(),
             stream_sound: true,
             encoder: String::new(),
+            hide_address: false,
+            lock_after: 0,
+            hide_screen: false,
             notify: true,
             notify_text: false,
             ring_sound: true,
@@ -610,15 +645,70 @@ impl Store {
         files::folder(dir)?;
         let Opened { sealer, guard, locked } = keys::unlock(dir, guard, password)?;
         let path = dir.join(FILE);
-        let mut saved: Saved = match files::read(&path)? {
-            Some(sealed) => {
-                let data = sealer.open(LABEL, &sealed).context("Хранилище не открывается")?;
-                serde_json::from_slice(&data).context("Хранилище повреждено")?
+        // Рядом лежит хранилище под новым ключом, если смену ключа оборвали на полпути. Какое из
+        // двух настоящее, решает ключ.
+        let next = dir.join(NEXT);
+        let mut data = files::read(&path)?.map(|sealed| sealer.open(LABEL, &sealed));
+        if let Some(sealed) = files::read(&next)? {
+            match sealer.open(LABEL, &sealed) {
+                Ok(fresh) if !matches!(data, Some(Ok(_))) => {
+                    std::fs::rename(&next, &path)?;
+                    data = Some(Ok(fresh));
+                }
+                _ => std::fs::remove_file(&next)?,
             }
+        }
+        let mut saved: Saved = match data.transpose().context("Хранилище не открывается")?
+        {
+            Some(data) => serde_json::from_slice(&data).context("Хранилище повреждено")?,
             None => Saved::default(),
         };
+        for old in &saved.old_keys {
+            sealer.remember(&*old.key()?);
+        }
         saved.upgrade();
         Ok(Self { path, sealer, guard, locked: locked.into(), saved: Mutex::new(saved) })
+    }
+
+    /// Переходит на новый ключ. Обрыв в любой миг оставит хранилище, которое открывается.
+    pub fn rekey(&self, dir: &Path, change: &Change) -> Result<()> {
+        let mut saved = self.saved.lock();
+        let before = change.old.key()?;
+        saved.old_keys.push(change.old.clone());
+        let next = dir.join(NEXT);
+        let turn = || -> Result<Vec<u8>> {
+            let data = zeroize::Zeroizing::new(serde_json::to_vec(&*saved)?);
+            let sealed = Sealer::new(&change.key).seal(LABEL, &data)?;
+            files::write(&next, &sealed)?;
+            change.commit(dir)?;
+            Ok(sealed)
+        };
+        match turn() {
+            Ok(sealed) => {
+                self.sealer.renew(&before, &change.key);
+                if std::fs::rename(&next, &self.path).is_err() {
+                    files::write(&self.path, &sealed)?;
+                    let _ = std::fs::remove_file(&next);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                saved.old_keys.pop();
+                let _ = std::fs::remove_file(&next);
+                Err(error)
+            }
+        }
+    }
+
+    /// Прежними ключами `count` первых смен больше ничего не запечатано.
+    pub fn drop_old_keys(&self, count: usize) {
+        let old: Vec<OldKey> = self.change(|saved| saved.old_keys.drain(..count).collect());
+        for old in old {
+            if let Ok(key) = old.key() {
+                self.sealer.forget(&key);
+            }
+            old.destroy();
+        }
     }
 
     pub fn sealer(&self) -> Sealer {
@@ -876,6 +966,48 @@ mod tests {
                 assert_eq!((account.chats["dm:u2"].unread, account.chats["dm:u2"].last), (3, 7));
             });
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_change_of_the_key_loses_nothing() {
+        let title = |store: &Store| store.read(|saved| saved.bases[0].id.clone());
+        let base =
+            |id: &str| Base { id: id.to_owned(), title: None, code: String::new(), session: None };
+        for commit in [false, true] {
+            let dir = files::tests::folder();
+            let store = Store::open(&dir, Guard::File, None).unwrap();
+            store.change(|saved| saved.bases.push(base("a")));
+            // Приложение остановили после записи нового хранилища: до смены ключа или сразу после.
+            let change = keys::change(&dir, None, "первый пароль").unwrap();
+            let mut data = store.read(|saved| serde_json::to_value(saved).unwrap());
+            data["old_keys"] = serde_json::json!([change.old]);
+            let sealed = Sealer::new(&change.key).seal(LABEL, data.to_string().as_bytes()).unwrap();
+            files::write(&dir.join(NEXT), &sealed).unwrap();
+            if commit {
+                change.commit(&dir).unwrap();
+            }
+            let store = Store::open(&dir, Guard::File, commit.then_some("первый пароль")).unwrap();
+            assert_eq!(title(&store), "a");
+            assert_eq!(store.read(|saved| saved.old_keys.len()), usize::from(commit));
+            assert!(!dir.join(NEXT).exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        let dir = files::tests::folder();
+        let store = Store::open(&dir, Guard::File, None).unwrap();
+        store.change(|saved| saved.bases.push(base("b")));
+        let photo = store.sealer().seal("photo", b"1").unwrap();
+        store.rekey(&dir, &keys::change(&dir, None, "первый пароль").unwrap()).unwrap();
+        let again = Store::open(&dir, Guard::File, Some("первый пароль")).unwrap();
+        assert_eq!(
+            (title(&again).as_str(), again.sealer().open("photo", &photo).unwrap()),
+            ("b", b"1".to_vec())
+        );
+        again.drop_old_keys(1);
+        assert!(again.sealer().open("photo", &photo).is_err());
+        let last = Store::open(&dir, Guard::File, Some("первый пароль")).unwrap();
+        assert_eq!((title(&last).as_str(), last.read(|saved| saved.old_keys.len())), ("b", 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

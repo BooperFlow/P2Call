@@ -30,7 +30,7 @@ pub struct App {
     #[cfg(target_os = "android")]
     staying: Mutex<Option<bool>>,
     #[cfg(windows)]
-    streaming: AtomicBool,
+    hidden: AtomicBool,
 }
 
 static APP: OnceLock<Arc<App>> = OnceLock::new();
@@ -88,12 +88,13 @@ impl App {
             #[cfg(target_os = "android")]
             staying: Mutex::default(),
             #[cfg(windows)]
-            streaming: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
         });
         let _ = APP.set(app.clone());
         notify::start();
         update::watch();
         app.on_event(Event::State(Box::new(app.core.state())));
+        app.guard_screen();
         Ok(app)
     }
 
@@ -107,6 +108,10 @@ impl App {
 
     pub fn emit(&self, event: &Event) {
         let Ok(handle) = self.handle() else { return };
+        // Окно закрыто паролем: сообщения и имена до страницы не доходят.
+        if self.core.is_covered() && !matches!(event, Event::State(_) | Event::Update(_)) {
+            return;
+        }
         let _ = match event {
             Event::Notice { error, text } => {
                 handle.emit("event", &Event::Notice { error: *error, text: say(text) })
@@ -147,13 +152,20 @@ impl App {
                     let title = self.with_base(title, &alert.base);
                     // Слова собеседника не трогаем, даже если они похожи на наши.
                     let text = if alert.quote { alert.text } else { say(&alert.text) };
+                    let (title, text) = match self.core.is_covered() {
+                        true => ("P2Call".to_owned(), say("Новое сообщение")),
+                        false => (title, text),
+                    };
                     let note = Note { key, title, text, ring: false };
                     spawn("уведомление", async move { notify::show(note).await });
                 }
             }
             Event::Ringing(Some(caller)) => {
                 let text = say("Входящий звонок");
-                let title = self.with_base(caller.person.name, &caller.base);
+                let title = match self.core.is_covered() {
+                    true => "P2Call".to_owned(),
+                    false => self.with_base(caller.person.name, &caller.base),
+                };
                 let note = Note { key: RING.into(), title, text, ring: true };
                 spawn("звонок", async move { notify::show(note).await });
                 #[cfg(not(target_os = "android"))]
@@ -216,17 +228,19 @@ impl App {
         if let Ok(handle) = self.handle() {
             use tauri::Manager;
             let live = state.call.as_ref().is_some_and(|call| call.stream);
-            if self.streaming.swap(live, Relaxed) != live {
+            let hidden = live || self.core.settings().hide_screen;
+            if self.hidden.swap(hidden, Relaxed) != hidden {
                 for (_, window) in handle.webview_windows() {
-                    if let Err(error) = window.set_content_protected(live) {
-                        tracing::warn!("окно на стриме: {error}");
+                    if let Err(error) = window.set_content_protected(hidden) {
+                        tracing::warn!("снимки окна: {error}");
                     }
                 }
             }
         }
         #[cfg(target_os = "android")]
         {
-            let stay = state.stage == p2c_core::Stage::Main && self.core.settings().background;
+            let main = state.stage == p2c_core::Stage::Main || state.covered;
+            let stay = main && self.core.settings().background;
             // Состояние меняется часто, а служба — нет.
             if self.staying.lock().replace(stay) != Some(stay) {
                 spawn("связь в фоне", notify::stay_connected(stay));
@@ -234,9 +248,18 @@ impl App {
         }
     }
 
+    /// Нельзя ли сейчас снимать экран приложения.
     #[cfg(not(target_os = "android"))]
-    pub fn is_streaming(&self) -> bool {
-        self.core.state().call.is_some_and(|call| call.stream)
+    pub fn is_screen_hidden(&self) -> bool {
+        self.core.settings().hide_screen || self.core.state().call.is_some_and(|call| call.stream)
+    }
+
+    /// Применяет запрет снимков экрана из настроек.
+    pub fn guard_screen(&self) {
+        #[cfg(target_os = "android")]
+        spawn("снимки экрана", notify::hide_screen(self.core.settings().hide_screen));
+        #[cfg(windows)]
+        self.on_state(&self.core.state());
     }
 
     /// Рассказывает странице, какие стримы ушли в отдельные окна.
