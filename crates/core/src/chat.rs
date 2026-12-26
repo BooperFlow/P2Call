@@ -263,7 +263,8 @@ impl Core {
         Ok(())
     }
 
-    /// То же, пока пароль или база старые: список лежит в базе открытым.
+    /// То же, пока пароль или база старые: список лежит в базе открытым. Если пароль уже новый, а
+    /// база старая, список только читаем: новые знакомые дождутся здесь её обновления.
     async fn sync_open_contacts(&self, online: &Online) -> Result<()> {
         let pending = self.change_account(online, |account| {
             if !std::mem::replace(&mut account.contacts_synced, true) {
@@ -271,7 +272,10 @@ impl Core {
                 let known: Vec<_> = known.map(|(id, _)| (id.clone(), true)).collect();
                 account.contacts_pending.extend(known);
             }
-            account.contacts_pending.clone()
+            match account.book {
+                Some(_) => BTreeMap::new(),
+                None => account.contacts_pending.clone(),
+            }
         })?;
         for (user, on) in pending {
             let arguments = json!({ "p_user": user, "p_on": on });
@@ -284,7 +288,7 @@ impl Core {
             })?;
         }
         let known: Vec<Contact> = online.client()?.call("my_contacts", json!({})).await?;
-        self.change_account(online, |account| account.adopt_contacts(known))
+        self.change_account(online, |account| account.adopt_open(known))
     }
 
     pub async fn set_blocked(

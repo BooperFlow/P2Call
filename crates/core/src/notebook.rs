@@ -131,6 +131,30 @@ impl Account {
         }
     }
 
+    /// Знакомые из открытого списка. Вписать в него человека могла и сама база, поэтому, когда свой
+    /// список уже закрыт, незнакомому отсюда наш адрес не покажут, пока это не разрешат в карточке.
+    pub(crate) fn adopt_open(&mut self, known: Vec<Contact>) {
+        let contacts = self.people.iter().filter(|(_, person)| person.contact);
+        let before: BTreeSet<String> = contacts.map(|(id, _)| id.clone()).collect();
+        self.adopt_contacts(known);
+        if self.book.is_some() {
+            let people = self.people.iter_mut();
+            for (_, person) in people.filter(|(id, one)| one.contact && !before.contains(*id)) {
+                person.hidden = true;
+            }
+        }
+    }
+
+    /// Закрытого списка это устройство ещё не видело: его знакомые должны туда попасть, а не
+    /// пропасть, если список уже завело другое.
+    fn bring_contacts(&mut self) {
+        let contacts = self.people.iter().filter(|(_, person)| person.contact);
+        let contacts: Vec<_> = contacts.map(|(id, _)| id.clone()).collect();
+        for id in contacts {
+            self.contacts_pending.entry(id).or_insert(true);
+        }
+    }
+
     /// Каким список должен стать. Второе — есть ли ради чего его переписывать.
     fn wanted_notes(&self) -> (BTreeMap<String, Note>, bool) {
         let mut notes = self.book.as_ref().map(|book| book.notes.clone()).unwrap_or_default();
@@ -173,21 +197,25 @@ impl Core {
             };
             let page = client.call::<Page>("my_notebook", json!({ "p_known": book.version })).await;
             let page = match page {
-                Err(error) if p2c_net::is_missing(&error) => return Ok(false),
+                // Списка нет вместе с функцией, а он уже был: старой базой только притворяются.
+                Err(error) if p2c_net::is_missing(&error) => return Ok(book.version > 0),
                 page => page?,
             };
             let rewrite;
+            if book.version == 0 {
+                self.change_account(online, Account::bring_contacts)?;
+            }
             // Старее того, что мы уже видели, список бывает, только если его подменила база.
             if page.version == 0 && book.version == 0 {
-                let known: Vec<Contact> = client.call("my_contacts", json!({})).await?;
-                self.change_account(online, |account| {
-                    account.adopt_contacts(known);
-                    let contacts = account.people.iter().filter(|(_, person)| person.contact);
-                    let contacts: Vec<_> = contacts.map(|(id, _)| (id.clone(), true)).collect();
-                    for (id, on) in contacts {
-                        account.contacts_pending.entry(id).or_insert(on);
-                    }
-                })?;
+                // Устройство, которое уже сверялось, знает всех само.
+                if !self.account(online, |account| account.contacts_synced) {
+                    let known: Vec<Contact> = client.call("my_contacts", json!({})).await?;
+                    self.change_account(online, |account| {
+                        account.adopt_open(known);
+                        account.bring_contacts();
+                        account.contacts_synced = true;
+                    })?;
+                }
                 rewrite = true;
             } else if page.version < book.version {
                 tracing::warn!("база вернула старый список знакомых");
@@ -274,6 +302,25 @@ mod tests {
         let changed = Book::with_key(Some(book), &[2; 32]);
         assert_eq!(changed.open("me", 3, &sealed).unwrap(), (notes, true));
         assert!(Book::with_key(None, &[2; 32]).open("me", 3, &sealed).is_err());
+    }
+
+    #[test]
+    fn the_base_cannot_slip_in_a_friend() {
+        let mut account = Account::default();
+        account.people.insert("anna".into(), Person { contact: true, ..Person::default() });
+        account.book = Some(Book::with_key(None, &[1; 32]));
+        account.bring_contacts();
+        let list = |ids: &[&str]| -> Vec<Contact> {
+            let one = |id: &&str| json!({ "id": id, "username": id, "name": id, "blocked": false, "at": 1 });
+            serde_json::from_value(ids.iter().map(one).collect()).unwrap()
+        };
+        account.adopt_open(list(&["spy"]));
+        assert!(account.shows_address("anna"), "своих знакомых база не вычеркнет");
+        assert!(account.people["spy"].contact && !account.shows_address("spy"));
+        // Со старым паролем открытый список остаётся единственным.
+        account.book = None;
+        account.adopt_open(list(&["anna", "boris"]));
+        assert!(account.shows_address("boris"));
     }
 
     #[test]
