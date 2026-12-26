@@ -383,6 +383,9 @@ pub struct Settings {
     pub hide_address: bool,
     /// Доставлять сообщения через других: и отдавать им свои, и возить чужие.
     pub carry: bool,
+    /// Соединяться ли напрямую с незнакомыми людьми своих баз, чтобы передавать письма; пусто —
+    /// человека ещё не спросили.
+    pub strangers: Option<bool>,
     /// Через сколько минут без дела закрыться паролем; ноль — никогда.
     pub lock_after: u32,
     /// Не давать снимать экран приложения: Windows и Android.
@@ -556,6 +559,7 @@ impl Default for Settings {
             encoder: String::new(),
             hide_address: false,
             carry: true,
+            strangers: None,
             lock_after: 0,
             hide_screen: false,
             notify: true,

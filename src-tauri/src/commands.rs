@@ -179,6 +179,9 @@ pub enum Ask {
         server: String,
         on: bool,
     },
+    LetStrangers {
+        on: bool,
+    },
     HideAddress {
         base: String,
         user: String,
@@ -661,6 +664,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             json!(core.set_blocked(&base, &user, blocked).await?)
         }
         Ask::ShowAddress { base, server, on } => json!(core.show_address(&base, &server, on)?),
+        Ask::LetStrangers { on } => json!(core.let_strangers(on)?),
         Ask::HideAddress { base, user, hidden } => {
             json!(core.hide_address(&base, &user, hidden)?)
         }

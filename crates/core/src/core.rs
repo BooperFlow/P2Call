@@ -89,6 +89,9 @@ pub struct Core {
     dirty: Arc<Notify>,
     /// Появилось сообщение, которое удалится само.
     pub(crate) clock: Arc<Notify>,
+    /// Письма в бутылках: общие для всех баз.
+    pub(crate) mesh: Mutex<crate::mesh::Mesh>,
+    pub(crate) flashes: mpsc::UnboundedSender<crate::mesh::Flash>,
 }
 
 pub(crate) struct Vault {
@@ -118,6 +121,10 @@ pub(crate) struct Online {
     pub mail: Mutex<crate::mail::Post>,
     /// Чужие письма, которые мы везём, и свои, отданные другим.
     pub carry: Mutex<crate::carry::Carry>,
+    /// Незнакомые люди этой базы, через которых ходят бутылки.
+    pub helpers: Mutex<crate::helper::Helpers>,
+    /// Пора поискать помощников.
+    pub relays: Arc<Notify>,
     /// Пора разобрать очередь писем.
     pub mailbox: Arc<Notify>,
     /// Фото и файлы, которые сейчас в пути.
@@ -164,6 +171,8 @@ impl Online {
             posts: Mutex::default(),
             mail: Mutex::default(),
             carry: Mutex::default(),
+            helpers: Mutex::default(),
+            relays: Arc::default(),
             mailbox: Arc::default(),
             shelf: Mutex::default(),
             lorry: Arc::default(),
@@ -260,6 +269,7 @@ pub(crate) fn now() -> i64 {
 impl Core {
     /// Звать из рантайма tokio.
     pub fn new(options: Options, emit: Emit) -> Result<Arc<Self>> {
+        let (flashes, thrown) = mpsc::unbounded_channel();
         let core = Arc::new_cyclic(|weak| Self {
             options,
             emit,
@@ -273,6 +283,8 @@ impl Core {
             guard: Watch::default(),
             dirty: Arc::default(),
             clock: Arc::default(),
+            mesh: Mutex::default(),
+            flashes,
         });
         core.voice.start()?;
         core.unlock();
@@ -288,6 +300,7 @@ impl Core {
             }
         });
         core.keep_time();
+        core.keep_mesh(thrown);
         core.watch_idle();
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -380,6 +393,7 @@ impl Core {
         self.voice.audio.apply(&store.read(|saved| saved.settings.audio.clone()));
         self.guard.awake();
         let _ = self.vault.set(Vault { store: Arc::new(store), history: Mutex::new(history) });
+        self.load_mesh();
         Ok(())
     }
 
@@ -502,6 +516,7 @@ impl Core {
             self.keep_mail(&online),
             self.keep_files(&online),
             self.keep_roads(&online),
+            self.keep_helpers(&online),
         ]);
         self.touch();
         Ok(())
@@ -621,6 +636,11 @@ impl Core {
             }
             News::Event { topic, event, payload } => match event.as_str() {
                 "signal" if topic.starts_with("user:") => self.on_signal(online, payload).await,
+                "relay" if topic.starts_with("user:") => {
+                    if let Err(error) = self.on_relay(online, payload).await {
+                        tracing::info!("помощник: {}", p2c_net::explain(&error));
+                    }
+                }
                 "servers" | "changed" => self.refresh_servers(online).await,
                 "contacts" if topic.starts_with("user:") => online.contacts.notify_one(),
                 _ => {}
@@ -780,6 +800,7 @@ impl Core {
             });
         let connected = *online.connected.lock();
         let detour = online.has_relay();
+        let asks_strangers = self.asks_about_strangers(&online);
         let (signed, online) = (true, connected);
         BaseView {
             signed,
@@ -793,6 +814,7 @@ impl Core {
             servers,
             media,
             detour,
+            asks_strangers,
             hides: self.hides_address(),
             ..view
         }
@@ -807,6 +829,7 @@ impl Core {
         let hid = self.settings().hide_address;
         let turned = hid != settings.hide_address;
         let carried = self.settings().carry != settings.carry;
+        let meshed = carried || turned || self.settings().strangers != settings.strangers;
         self.vault()?.store.change(|saved| {
             // Список и оформление меняют отдельно: пока окошко настроек открыто, они могли смениться.
             let nav = std::mem::take(&mut saved.settings.nav);
@@ -816,6 +839,9 @@ impl Core {
         self.voice.settings_changed();
         if carried {
             self.carry_rule_changed();
+        }
+        if meshed {
+            self.mesh_rule_changed();
         }
         if turned {
             self.address_rule_changed();

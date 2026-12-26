@@ -326,6 +326,26 @@ const busy = async (who, times, q, args = []) => {
   }
   return false;
 };
+// Помощники знакомятся под одноразовыми именами.
+{
+  const [ra, rb] = [await one(a, 'select join_relays($1,$2)', [da, key(101)]), await one(b, 'select join_relays($1,$2)', [db1, key(102)])];
+  check('помощник: первый никого не видит', ra.others.length === 0);
+  check('помощник: второй видит первого', rb.others.length === 1 && rb.others[0].id === ra.me && rb.others[0].key === key(101));
+  check('помощник: чей он, не сказано', ![a, b, da, db1, 'alice'].some((secret) => JSON.stringify(rb).includes(secret)));
+  check('помощник: имя то же, пока тот же ключ', (await one(a, 'select join_relays($1,$2)', [da, key(101)])).me === ra.me);
+  check('помощник: сигнал', (await one(b, 'select signal_relay($1,$2,$3)', [db1, ra.me, '{"x":1}'])) === true);
+  const told = (await db.query(`select * from realtime.messages where event='relay' order by id desc limit 1`)).rows[0];
+  check('помощник: сигнал дошёл', told.topic === 'user:' + a && told.payload.from === rb.me && told.payload.key === key(102));
+  check('помощник: отправитель не назван', ![b, db1, 'bob', key(2)].some((secret) => JSON.stringify(told.payload).includes(secret)));
+  await fails('помощник: чужое устройство', () => as(b, 'select join_relays($1,$2)', [da, key(103)]));
+  await fails('помощник: чужим именем', () => as(b, 'select signal_relay($1,$2,$3)', [da, ra.me, '{}']));
+  await fails('помощник: настоящий ключ', () => as(b, 'select join_relays($1,$2)', [db1, key(2)]), 'bad_request');
+  await fails('помощник: не записан', () => as(c, 'select signal_relay($1,$2,$3)', [dc, ra.me, '{}']), 'bad_request');
+  check('помощник: никого нет', (await one(b, 'select signal_relay($1,$2,$3)', [db1, dc, '{}'])) === true);
+  check('помощник: новый ключ — новое имя', (await one(a, 'select join_relays($1,$2)', [da, key(104)])).me !== ra.me);
+  await as(a, 'select leave_relays($1)', [da]);
+  check('помощник: ушёл', (await one(b, 'select join_relays($1,$2)', [db1, key(102)])).others.length === 0);
+}
 const heavy = JSON.stringify({ x: Buffer.from(Array.from({ length: 60000 }, () => Math.random() * 256)).toString('base64') });
 check('объём сигналов ограничен', await busy(c, 200, 'select signal($1,$2,$3)', [dc, da, heavy]));
 check('предел блокировок', await busy(c, 130, 'select set_blocked($1,true)', [a]));

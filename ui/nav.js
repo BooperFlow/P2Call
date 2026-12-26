@@ -182,8 +182,14 @@ function drawBase(base) {
     h("p", tr("Пароль этого аккаунта мог увидеть владелец базы. Смените его: новый не покинет устройство.")),
     h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/later` }, onclick: (event) => { later.add(base.id); event.target.closest(".stranger").remove(); } }, tr("Позже")),
       h("button.button.main", { type: "button", data: { key: `${base.id}/password` }, onclick: () => newPassword(base.id) }, tr("Сменить пароль"))));
+  const answer = (on) => () => please("let_strangers", { on });
+  // Одна просьба за раз.
+  const helping = base.asks_strangers && !stranger && !leaked && h("section.stranger",
+    h("p", tr("Передавать сообщения через незнакомых участников базы? Так они доходят, даже если общих друзей нет. Помощники увидят ваш IP-адрес, но не имя и не логин.")),
+    h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/no-strangers` }, onclick: answer(false) }, tr("Нет")),
+      h("button.button.main", { type: "button", data: { key: `${base.id}/strangers` }, onclick: answer(true) }, tr("Передавать"))));
   const free = base.chats.filter((chat) => !isPinned(dm(chat)));
-  return [stranger, leaked,
+  return [stranger, leaked, helping,
     folding(`${base.id}/people`, tr("Личные"), free.map(friend), { amount: free.length || null, tools: tool("plus", tr("Написать человеку"), () => newPerson(base)) }),
     !base.chats.length && h("p.hint", tr("Добавьте человека по логину, чтобы написать ему или позвонить.")),
     !base.servers.length && h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/server` }, onclick: () => newServer(base) }, icon("plus"), tr("Создать сервер или войти")))].filter(Boolean);

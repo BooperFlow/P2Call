@@ -122,6 +122,16 @@ create table if not exists p2call.notebook (
   changed_at timestamptz not null default now()
 );
 
+-- Помощники: кто согласен передавать чужие запечатанные письма. Остальные видят только одноразовое
+-- имя и одноразовый ключ: ни человека, ни его устройства по ним не узнать.
+create table if not exists p2call.relays (
+  device_id uuid primary key references p2call.devices on delete cascade,
+  token uuid not null unique default gen_random_uuid(),
+  public_key text not null check (public_key ~ '^[A-Za-z0-9+/]{43}=$'),
+  seen_at timestamptz not null default now()
+);
+create index if not exists relays_seen on p2call.relays (seen_at);
+
 create table if not exists p2call.spending (
   user_id uuid not null references p2call.profiles on delete cascade,
   bucket text not null,
@@ -147,6 +157,7 @@ alter table p2call.grants enable row level security;
 alter table p2call.blocks enable row level security;
 alter table p2call.contacts enable row level security;
 alter table p2call.notebook enable row level security;
+alter table p2call.relays enable row level security;
 alter table p2call.spending enable row level security;
 alter table p2call.settings enable row level security;
 revoke all on all tables in schema p2call from public, anon, authenticated;
@@ -525,6 +536,70 @@ begin
   return true;
 end $$;
 
+-- Записывает устройство в помощники и называет до восьми случайных других. Чьи они, не говорит.
+create or replace function public.join_relays(p_device uuid, p_key text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  who uuid := p2call.me();
+  mine uuid;
+begin
+  perform p2call.own_device(p_device);
+  perform p2call.spend('relays', 1, 30, 3600);
+  if exists (select 1 from p2call.devices d where d.public_key = p_key) then
+    raise exception 'bad_request' using errcode = '22023';
+  end if;
+  delete from p2call.relays r where r.seen_at < now() - interval '1 day';
+  insert into p2call.relays as r (device_id, public_key) values (p_device, p_key)
+  on conflict (device_id) do update set seen_at = now(), public_key = p_key,
+    token = case when r.public_key = p_key then r.token else gen_random_uuid() end
+  returning r.token into mine;
+  return jsonb_build_object('me', mine, 'others', (
+    select coalesce(jsonb_agg(jsonb_build_object('id', o.token, 'key', o.public_key)), '[]'::jsonb)
+    from (
+      select r.token, r.public_key
+      from p2call.relays r join p2call.devices d on d.id = r.device_id
+      where d.user_id <> who and r.seen_at > now() - interval '3 hours'
+      order by random() limit 8
+    ) o
+  ));
+end $$;
+
+create or replace function public.leave_relays(p_device uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform p2call.own_device(p_device);
+  delete from p2call.relays r where r.device_id = p_device;
+end $$;
+
+-- Сигнал помощнику. Ни имени, ни номера отправителя в нём нет. Ответ всегда один и тот же: по
+-- отказу можно было бы понять, кто кого заблокировал.
+create or replace function public.signal_relay(p_device uuid, p_to uuid, p_body jsonb) returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare
+  mine p2call.relays;
+  target uuid;
+begin
+  perform p2call.own_device(p_device);
+  perform p2call.spend('signal', 1, 1200, 60);
+  if p_body is null or pg_column_size(p_body) > 16000 then
+    raise exception 'bad_request' using errcode = '22023';
+  end if;
+  perform p2call.spend('signal_minute', pg_column_size(p_body), 4000000, 60);
+  perform p2call.spend('signal_day', pg_column_size(p_body), 40000000, 86400);
+  select * into mine from p2call.relays r where r.device_id = p_device;
+  if mine.token is null then
+    raise exception 'bad_request' using errcode = '22023';
+  end if;
+  select d.user_id into target
+  from p2call.relays r join p2call.devices d on d.id = r.device_id where r.token = p_to;
+  if target is not null then
+    perform p2call.tell_user(target, 'relay', jsonb_build_object(
+      'to', p_to, 'from', mine.token, 'key', mine.public_key, 'body', p_body
+    ));
+  end if;
+  return true;
+end $$;
+
 create or replace function public.ice_servers() returns jsonb
 language sql stable security definer set search_path = '' as $$
   select coalesce(
@@ -848,7 +923,7 @@ begin
   foreach name in array array[
     'me', 'set_name', 'register_device', 'remove_device', 'my_devices', 'find_user', 'people',
     'set_blocked', 'my_contacts', 'set_contact', 'my_notebook', 'set_notebook', 'delete_account', 'signal',
-    'ice_servers', 'my_servers', 'create_server', 'join_server', 'leave_server', 'delete_server',
+    'join_relays', 'leave_relays', 'signal_relay', 'ice_servers', 'my_servers', 'create_server', 'join_server', 'leave_server', 'delete_server',
     'rename_server', 'set_server_face', 'renew_invite', 'kick_member', 'create_channel', 'rename_channel',
     'delete_channel', 'rekey_server', 'grant_server', 'my_grants', 'show_pass'
   ] loop

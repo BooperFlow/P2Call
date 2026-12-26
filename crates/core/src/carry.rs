@@ -145,19 +145,19 @@ impl Carry {
 }
 
 /// Делит список на слова, которые пройдут через соединение.
-fn words(name: &str, list: Vec<Value>) -> Vec<Value> {
+pub(crate) fn words(kind: &str, name: &str, list: Vec<Value>) -> Vec<Value> {
     let (mut words, mut part, mut size) = (Vec::new(), Vec::new(), 0);
     for one in list {
         let long = one.to_string().len();
         if size + long > WORD && !part.is_empty() {
-            words.push(json!({ "t": "carry", name: std::mem::take(&mut part) }));
+            words.push(json!({ "t": kind, name: std::mem::take(&mut part) }));
             size = 0;
         }
         size += long;
         part.push(one);
     }
     if !part.is_empty() {
-        words.push(json!({ "t": "carry", name: part }));
+        words.push(json!({ "t": kind, name: part }));
     }
     words
 }
@@ -216,7 +216,7 @@ impl Core {
     }
 
     /// Участвует ли это устройство: и отдаёт свои письма, и возит чужие.
-    fn carries(&self) -> bool {
+    pub(crate) fn carries(&self) -> bool {
         self.settings().carry
     }
 
@@ -239,7 +239,7 @@ impl Core {
                 }
             }
             for (helper, ids) in back {
-                self.whisper_all(&online, &helper, words("drop", ids));
+                self.whisper_all(&online, &helper, words("carry", "drop", ids));
             }
             if self.account(&online, |account| account.carry.is_some())
                 && let Err(error) = self.save_carry(&online)
@@ -333,7 +333,7 @@ impl Core {
 
         for (helper, loads) in takes {
             let list = loads.iter().map(|(_, load)| json!(load)).collect();
-            if !self.whisper_all(online, &helper, words("take", list)) {
+            if !self.whisper_all(online, &helper, words("carry", "take", list)) {
                 continue;
             }
             {
@@ -504,14 +504,19 @@ impl Core {
 
     // ---------------------------------------------------------------- попутчик
 
-    /// Человек и ключ устройства, если мы вправе с ним соединиться.
-    fn may_reach(&self, online: &Online, device: &str) -> Option<(String, PublicKey)> {
-        let (user, key) = self.account(online, |account| {
+    /// Чьё это устройство и какой у него ключ.
+    pub(crate) fn owner_of(&self, online: &Online, device: &str) -> Option<(String, PublicKey)> {
+        self.account(online, |account| {
             account.people.iter().find_map(|(user, person)| {
                 let key = person.devices.get(device)?;
                 Some((user.clone(), PublicKey::parse(key).ok()?))
             })
-        })?;
+        })
+    }
+
+    /// Человек и ключ устройства, если мы вправе с ним соединиться.
+    fn may_reach(&self, online: &Online, device: &str) -> Option<(String, PublicKey)> {
+        let (user, key) = self.owner_of(online, device)?;
         let fine =
             user == online.user || self.may_ring(online, &user) && self.can_meet(online, &user);
         fine.then_some((user, key))
@@ -642,7 +647,7 @@ impl Core {
             carry.loads.iter().filter(|load| load.to == device).map(|load| json!(load)).collect()
         };
         if !loads.is_empty() {
-            self.whisper_all(online, device, words("give", loads));
+            self.whisper_all(online, device, words("carry", "give", loads));
         }
     }
 
@@ -712,7 +717,7 @@ impl Core {
             }
             done.push(json!(load.id));
         }
-        self.whisper_all(online, helper, words("got", done));
+        self.whisper_all(online, helper, words("carry", "got", done));
         // Отправитель пусть узнает, что письмо дошло: расписка поедет обратно так же.
         let near = online.mail.lock().near();
         for ((user, device), list) in receipts {
@@ -725,7 +730,7 @@ impl Core {
             let id = load_id(Uuid::from_bytes(mark[..16].try_into()?), true, &device);
             let load = self.pack(online, &own, (&device, &key), id, &Inside::Got(list))?;
             let load = json!(Load { quiet: true, ..load });
-            self.whisper_all(online, helper, words("take", vec![load]));
+            self.whisper_all(online, helper, words("carry", "take", vec![load]));
         }
         Ok(())
     }
@@ -824,11 +829,11 @@ mod tests {
         carry.put(load("anna", 10));
         assert!(carry.drop_old() && carry.loads.len() == 1 && !carry.drop_old());
         let list: Vec<Value> = (0..10).map(|_| json!("a".repeat(20 << 10))).collect();
-        let parts = words("give", list);
+        let parts = words("carry", "give", list);
         assert!(parts.len() > 1 && parts.iter().all(|word| word.to_string().len() < 70 << 10));
         let whole: usize = parts.iter().map(|word| word["give"].as_array().unwrap().len()).sum();
         assert_eq!(whole, 10);
-        assert!(words("give", Vec::new()).is_empty());
+        assert!(words("carry", "give", Vec::new()).is_empty());
     }
 
     #[test]

@@ -105,7 +105,7 @@ impl Online {
     }
 
     /// Как искать дорогу; `open` — можно ли собеседнику видеть наш адрес.
-    fn plan(&self, stun: Vec<SocketAddr>, open: bool) -> Plan {
+    pub(crate) fn plan(&self, stun: Vec<SocketAddr>, open: bool) -> Plan {
         let media = self.media.lock();
         let only_relay = !open || media.server.as_ref().is_some_and(|server| server.always);
         // Свой сервер важнее того, что назначил владелец базы.

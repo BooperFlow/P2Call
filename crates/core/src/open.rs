@@ -36,6 +36,7 @@ use self::link::Invite;
 pub use self::link::picture;
 use self::meet::{LIVES, Meet, Turn};
 use crate::core::{Core, Online, now};
+use crate::mesh::Flash;
 use crate::model::*;
 use crate::store::{Account, Open, Person, Store};
 
@@ -81,7 +82,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Option<Tag> {
+pub(crate) fn unhex(text: &str) -> Option<Tag> {
     let byte = |at: usize| u8::from_str_radix(text.get(at..at + 2)?, 16).ok();
     let bytes: Option<Vec<u8>> = (0..64).step_by(2).map(byte).collect();
     bytes?.try_into().ok().filter(|_| text.len() == 64)
@@ -208,6 +209,8 @@ pub(crate) struct Rendezvous {
     inside: Mutex<Inside>,
     /// Есть дело: не ждать своего часа.
     bell: Notify,
+    /// Запасная дорога для сигналов: через соседей.
+    flashes: mpsc::UnboundedSender<Flash>,
 }
 
 impl Rendezvous {
@@ -379,6 +382,10 @@ impl Rendezvous {
         let note = Note { run: self.run.clone(), n, at, body: body.clone() };
         let from = user_id(&identity.public);
         let sealed = seal(identity, &key, &place, (&from, to), &serde_json::to_vec(&note)?)?;
+
+        // Узлы могут не работать, а цепочка соседей — дотянуться.
+        let (seen, data) = (hex(&place), encode(&sealed));
+        let _ = self.flashes.send(Flash { place: seen, data, hops: u8::MAX });
 
         let ready = self.nodes.is_ready();
         let hello = body["hi"] == true;
@@ -612,7 +619,7 @@ impl Core {
     }
 
     /// Что-то пришло на одно из наших мест встречи. `near` — из локальной сети.
-    async fn on_place(
+    pub(crate) async fn on_place(
         self: &Arc<Self>,
         online: &Arc<Online>,
         open: &Arc<Rendezvous>,

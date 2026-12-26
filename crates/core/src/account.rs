@@ -351,6 +351,7 @@ impl Core {
         }
         account.iter().for_each(|account| self.erase_faces(account));
         self.erase_carry(account.as_ref().and_then(|account| account.carry));
+        self.forget_sent(&online.account);
         self.go_offline(&online);
         Ok(())
     }

@@ -122,9 +122,13 @@ impl Core {
             vault.history.lock().reseal(&file)?;
         }
         let sealer = vault.store.sealer();
-        for (folder, kind) in
-            [("photos", "photo"), ("faces", "face"), ("walls", "wall"), ("carry", "carry")]
-        {
+        for (folder, kind) in [
+            ("photos", "photo"),
+            ("faces", "face"),
+            ("walls", "wall"),
+            ("carry", "carry"),
+            ("mesh", "mesh"),
+        ] {
             for (name, path) in files::list(&self.options.dir.join(folder), "bin")? {
                 let Ok(id) = Uuid::parse_str(&name) else { continue };
                 let label = format!("{kind}/{id}");

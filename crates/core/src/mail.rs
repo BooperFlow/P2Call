@@ -22,6 +22,7 @@ use crate::carry::Stuck;
 use crate::core::{Core, Online, channel, dm, now};
 use crate::crest::GIVERS;
 use crate::face::Fitting;
+use crate::mesh::Hop;
 use crate::model::*;
 use crate::road::Road;
 use crate::store::Account;
@@ -825,6 +826,7 @@ impl Core {
                 }
             }
         }
+        self.cast(online, &own, &stuck)?;
         let lent = self.lend(online, &own, stuck)?;
         let called = self.call_for_loads(online, &own)?;
         next = lent.into_iter().chain(called).fold(next, Duration::min);
@@ -1404,6 +1406,11 @@ impl Core {
                     let who = (user, device);
                     return if known { self.on_carry(online, who, body).await } else { Ok(()) };
                 }
+                if body["t"] == "mesh" {
+                    let hop = Hop::Known(online.base.clone(), device.to_owned());
+                    let known = lane == Lane::Letters;
+                    return if known { self.on_mesh(hop, body).await } else { Ok(()) };
+                }
                 if body["t"] == "book" {
                     let own = lane == Lane::Letters && user == online.user;
                     return if own { self.on_book(online, device, &body) } else { Ok(()) };
@@ -1464,6 +1471,7 @@ impl Core {
             self.say_look(online, user, device);
             self.ask_crests(online, user, device);
             self.give(online, device);
+            self.mesh_up(&Hop::Known(online.base.clone(), device.to_owned()));
             if user == online.user {
                 self.say_book(online, device, false);
             }
@@ -1503,6 +1511,7 @@ impl Core {
             self.emit(Event::Delivered { base: online.base.clone(), chat, id });
         }
         self.unlend(online, id, own, device);
+        self.uncast(online, id, own, device);
         online.mailbox.notify_one();
         Ok(())
     }

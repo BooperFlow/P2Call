@@ -70,6 +70,7 @@ impl Core {
             paused: AtomicBool::new(profile.paused),
             inside: Mutex::new(Inside::default()),
             bell: Notify::new(),
+            flashes: self.flashes.clone(),
         });
         let device = Some(user.clone());
         let online = Online::new(OPEN, Way::Open(open), user, OPEN.to_owned(), identity, device);
@@ -80,6 +81,7 @@ impl Core {
             self.keep_mail(&online),
             self.keep_files(&online),
             self.keep_roads(&online),
+            self.keep_helpers(&online),
         ]);
         // Если интернета нет, друзья могут быть в этой же сети.
         self.greet(&online, None);
@@ -102,6 +104,7 @@ impl Core {
         }
         account.iter().for_each(|account| self.erase_faces(account));
         self.erase_carry(account.as_ref().and_then(|account| account.carry));
+        self.forget_sent(OPEN);
         for chat in account.iter().flat_map(|account| account.chats.values()) {
             vault.history.lock().forget(&chat.file)?;
         }

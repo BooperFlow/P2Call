@@ -919,6 +919,24 @@ export default {
     await page.until("window.mock.calls.some(([n]) => n === 'awake')");
   },
 
+  "незнакомые помощники: спрашивает один раз, выключатель в настройках": async (page, assert) => {
+    await page.open();
+    await page.run("void mock.changeBase({ asks_strangers: true })");
+    await page.until("[...document.querySelectorAll('.stranger')].some((one) => one.textContent.includes('незнакомых участников'))");
+    await page.shot("strangers");
+    await page.click(".stranger button", "Передавать");
+    await page.until("window.mock.calls.some(([n, args]) => n === 'let_strangers' && args.on === true)");
+    await page.run("void mock.changeBase({ asks_strangers: false })");
+    await page.until("!document.querySelector('.stranger')");
+    await page.click("button[aria-label=Настройки]");
+    const flag = "[...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('И через незнакомых'))";
+    await page.until(`Boolean(${flag})`);
+    await page.run(`void ${flag}.querySelector('input').click()`);
+    await page.until("window.mock.calls.some(([n, args]) => n === 'set_settings' && args.settings.strangers === true)");
+    await page.run(`void ${flag}.scrollIntoView({ block: 'center' })`);
+    await page.shot("strangers-flag");
+  },
+
   "код друга: свой показан, чужой принимается, а адрес прячется от всех сразу": async (page, assert) => {
     await page.open();
     await page.click("button[aria-label='Написать человеку']");

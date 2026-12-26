@@ -37,6 +37,13 @@ pub(crate) struct Seal {
     at: i64,
     /// Собеседник её точно получил: до этого под ней ничего не отправляем.
     sure: bool,
+    /// Собеседник знает, что она есть и у нас: до этого он может запечатывать прежней.
+    #[serde(default = "yes")]
+    both: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Приглашение и запечатанный номер печати, под которой оно ушло.
@@ -55,6 +62,12 @@ struct Label {
 
 fn label<'a>(binding: &Binding<'a>) -> Binding<'a> {
     Binding { place: "seal", ..*binding }
+}
+
+impl Seal {
+    pub(crate) fn secret(&self) -> Option<Secret> {
+        Secret::parse(&self.key).ok()
+    }
 }
 
 impl Account {
@@ -89,7 +102,7 @@ impl Account {
     /// Прежние печати, которые не успели стереть до выхода.
     pub(crate) fn drop_stale_seals(&mut self) {
         for seals in self.seals.values_mut() {
-            let last = seals.iter().rposition(|seal| seal.sure).unwrap_or_default();
+            let last = seals.iter().rposition(|seal| seal.sure && seal.both).unwrap_or_default();
             seals.drain(..last);
         }
     }
@@ -124,7 +137,8 @@ impl Core {
     /// которое придёт уже под ней.
     pub(crate) fn first_seal(&self, online: &Online, device: &str, id: &str) -> Result<String> {
         let key = Secret::generate()?.to_text();
-        let seal = Seal { id: id.to_owned(), key: key.clone(), at: now(), sure: false };
+        let seal =
+            Seal { id: id.to_owned(), key: key.clone(), at: now(), sure: false, both: false };
         self.change_account(online, |account| account.add_seal(device, seal))?;
         Ok(key)
     }
@@ -138,7 +152,7 @@ impl Core {
         key: &str,
     ) -> Result<()> {
         let key = Secret::parse(key)?.to_text();
-        let seal = Seal { id: id.to_owned(), key, at: now(), sure: true };
+        let seal = Seal { id: id.to_owned(), key, at: now(), sure: true, both: false };
         self.change_account(online, |account| account.add_seal(device, seal))
     }
 
@@ -193,7 +207,7 @@ impl Core {
         };
         let secret = Secret::parse(&known.key)?;
         let opened = online.identity.receive(key, binding, sealed, Some(&secret))?;
-        if !known.sure {
+        if !(known.sure && known.both) {
             self.settle_seal(online, device, &id)?;
         }
         Ok(Some(opened))
@@ -212,7 +226,7 @@ impl Core {
             _ => {
                 let key = Secret::generate()?.to_text();
                 let id = Uuid::new_v4().simple().to_string();
-                let seal = Seal { id, key, at: now(), sure: false };
+                let seal = Seal { id, key, at: now(), sure: false, both: false };
                 self.change_account(online, |account| account.add_seal(device, seal.clone()))?;
                 seal
             }
@@ -238,7 +252,7 @@ impl Core {
             bail!("печать предлагает не та сторона");
         }
         let key = Secret::parse(key)?.to_text();
-        let seal = Seal { id: id.to_owned(), key, at: now(), sure: true };
+        let seal = Seal { id: id.to_owned(), key, at: now(), sure: true, both: false };
         self.change_account(online, |account| account.add_seal(device, seal))?;
         let told = online.mail.lock().tell(device, &json!({ "t": "seal", "id": id }));
         let (core, session) = (self.clone(), online.clone());
@@ -248,7 +262,7 @@ impl Core {
             if let Some(told) = told
                 && told.await.is_ok()
             {
-                core.forget_later(&session, &device, &id);
+                let _ = core.settle_seal(&session, &device, &id);
             }
         });
         Ok(())
@@ -270,14 +284,16 @@ impl Core {
     fn settle_seal(self: &Arc<Self>, online: &Arc<Online>, device: &str, id: &str) -> Result<()> {
         let news = self.account(online, |account| {
             let mut seals = account.seals.get(device).into_iter().flatten();
-            seals.any(|seal| seal.id == id && !seal.sure)
+            seals.any(|seal| seal.id == id && !(seal.sure && seal.both))
         });
         if !news {
             return Ok(());
         }
         self.change_account(online, |account| {
             let seals = account.seals_of(device).iter_mut();
-            seals.filter(|seal| seal.id == id).for_each(|seal| seal.sure = true);
+            seals.filter(|seal| seal.id == id).for_each(|seal| {
+                (seal.sure, seal.both) = (true, true);
+            });
         })?;
         self.forget_later(online, device, id);
         Ok(())
@@ -330,7 +346,7 @@ mod tests {
     use crate::store::Person;
 
     fn seal(id: &str, sure: bool) -> Seal {
-        Seal { id: id.to_owned(), key: String::new(), at: 0, sure }
+        Seal { id: id.to_owned(), key: String::new(), at: 0, sure, both: sure }
     }
 
     #[test]
@@ -353,6 +369,21 @@ mod tests {
             account.add_seal("d", seal(id, false));
         }
         assert_eq!(ids(&account), ["2", "4", "5"], "нынешнюю печать новыми не вытеснить");
+    }
+
+    #[test]
+    fn a_seal_the_peer_may_still_use_survives_a_restart() {
+        let mut account = Account::default();
+        account.add_seal("d", seal("1", true));
+        account.add_seal("d", Seal { both: false, ..seal("2", true) });
+        account.drop_stale_seals();
+        assert_eq!(account.seals["d"].len(), 2, "собеседник мог не узнать, что новая дошла");
+        account.seals_of("d")[1].both = true;
+        account.drop_stale_seals();
+        assert_eq!(account.seals["d"].len(), 1);
+        // Хранилища прежних версий.
+        let old: Seal = serde_json::from_str(r#"{"id":"1","key":"","at":0,"sure":true}"#).unwrap();
+        assert!(old.both);
     }
 
     #[test]

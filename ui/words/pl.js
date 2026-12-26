@@ -886,4 +886,9 @@ export default {
   "Ключ от вашей переписки лежит в обычном файле: в системе нет связки ключей. Закройте его паролем.": "Klucz do Twoich wiadomości leży w zwykłym pliku, bo system nie ma pęku kluczy. Zabezpiecz go hasłem.",
   "Доставлять сообщения через других": "Dostarczaj wiadomości przez innych",
   "Если собеседника нет в сети, запечатанная копия полежит у общих знакомых, а вы так же поможете им. Прочитать её они не могут, но видят, кто кому пишет.": "Jeśli rozmówcy nie ma w sieci, zapieczętowana kopia poczeka u wspólnych znajomych, a Ty tak samo pomożesz im. Nie mogą jej przeczytać, ale widzą, kto do kogo pisze.",
+  "Передавать сообщения через незнакомых участников базы? Так они доходят, даже если общих друзей нет. Помощники увидят ваш IP-адрес, но не имя и не логин.": "Przekazywać wiadomości przez nieznajomych z tej bazy? Dzięki temu docierają nawet bez wspólnych znajomych. Pomocnicy zobaczą Twój adres IP, ale nie imię ani login.",
+  "И через незнакомых участников базы": "Także przez nieznajomych z bazy",
+  "Они увидят ваш IP-адрес, но не узнают ни имени, ни логина, ни того, кто кому пишет. Без этого незнакомые помогают, только если в базе есть медиасервер.": "Zobaczą Twój adres IP, ale nie poznają imienia, loginu ani tego, kto do kogo pisze. Bez tego nieznajomi pomagają tylko wtedy, gdy baza ma serwer mediów.",
+  "Передавать": "Przekazuj",
+  "Нет": "Nie",
 };

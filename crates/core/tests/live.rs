@@ -53,8 +53,12 @@ fn second_code() -> String {
 
 impl App {
     fn open(dir: PathBuf, login: &str) -> Self {
-        let (sender, events) = mpsc::unbounded_channel();
         let options = Options::new(dir.clone(), Guard::File);
+        Self::with(dir, login, options)
+    }
+
+    fn with(dir: PathBuf, login: &str, options: Options) -> Self {
+        let (sender, events) = mpsc::unbounded_channel();
         let core = Core::new(options, Box::new(move |event| drop(sender.send(event)))).unwrap();
         Self { core, events, dir, login: login.to_owned(), base: String::new() }
     }
@@ -62,7 +66,23 @@ impl App {
     async fn new(name: &str) -> Self {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let dir = std::env::temp_dir().join(format!("p2call-live-{id}"));
-        let mut app = Self::open(dir, &format!("{name}_{}", &id[..8]));
+        let app = Self::open(dir, &format!("{name}_{}", &id[..8]));
+        app.enter().await
+    }
+
+    /// Согласен помогать незнакомым и отдаёт письма другим без долгих раздумий.
+    async fn helper(name: &str) -> Self {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let dir = std::env::temp_dir().join(format!("p2call-live-{id}"));
+        let lend_after = Duration::from_secs(2);
+        let options = Options { lend_after, ..Options::new(dir.clone(), Guard::File) };
+        let app = Self::with(dir, &format!("{name}_{}", &id[..8]), options);
+        app.core.let_strangers(true).unwrap();
+        app.enter().await
+    }
+
+    async fn enter(self) -> Self {
+        let mut app = self;
         app.base = app.core.add_base(&code().unwrap()).await.unwrap();
         app.core.sign_up(&app.base, &app.login, PASSWORD).await.unwrap();
         app.until("связь с сервером", |state| state.online).await;
@@ -1002,4 +1022,45 @@ async fn a_neighbour_carries_letters_for_those_who_missed_each_other() {
     c.core.sign_in(&c.base, &c.login, PASSWORD, false).await.unwrap();
     c.until("снова на связи", |state| state.online).await;
     tokio::join!(a.close(), b.close(), c.close());
+}
+
+/// Четверо в одной базе. Двое переписываются, остальные не знакомы ни с кем: ни общих серверов, ни
+/// друзей. Письмо и расписка всё равно доходят, хотя отправитель с получателем разминулись.
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_of_one_base_pass_a_letter_and_learn_nothing() {
+    need_server!();
+    let (a, mut b) = tokio::join!(App::helper("ann"), App::helper("ben"));
+    let (c, d) = tokio::join!(App::helper("cat"), App::helper("dan"));
+    let (to_a, to_b) = (format!("dm:{}", a.id()), format!("dm:{}", b.id()));
+    let a_id = a.id();
+    a.core.add_contact(&a.base, &b.login).await.unwrap();
+    a.core.send(&a.base, &to_b, "знакомимся").await.unwrap();
+    b.until("просьба", |s| s.chats.iter().any(|chat| chat.person.id == a_id)).await;
+    b.core.open_chat(&b.base, &a_id).await.unwrap();
+    b.message(&to_a, is("знакомимся")).await;
+    a.until_received(&to_b).await;
+    sleep(Duration::from_secs(2)).await;
+
+    b.core.sign_out(&b.base).await.unwrap();
+    a.core.send(&a.base, &to_b, "через незнакомых").await.unwrap();
+    sleep(Duration::from_secs(15)).await;
+    a.core.sign_out(&a.base).await.unwrap();
+    b.core.sign_in(&b.base, &b.login, PASSWORD, false).await.unwrap();
+    let back = Instant::now();
+    b.until("письмо", |_| {
+        let page = b.core.history(&b.base, &to_a, None).unwrap();
+        page.messages.iter().any(|message| is("через незнакомых")(&message.body))
+    })
+    .await;
+    println!("незнакомые довезли за {:?}", back.elapsed());
+    sleep(Duration::from_secs(8)).await;
+    b.core.sign_out(&b.base).await.unwrap();
+    a.core.sign_in(&a.base, &a.login, PASSWORD, false).await.unwrap();
+    a.until("расписка", |_| a.waiting(&to_b) == 0).await;
+    for stranger in [&c, &d] {
+        assert!(stranger.state().chats.is_empty(), "помощник никого не узнал");
+    }
+    b.core.sign_in(&b.base, &b.login, PASSWORD, false).await.unwrap();
+    b.until("снова на связи", |state| state.online).await;
+    tokio::join!(a.close(), b.close(), c.close(), d.close());
 }
