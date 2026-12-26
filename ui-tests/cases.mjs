@@ -1078,7 +1078,9 @@ export default {
   "профиль: свой открывается сразу, даже когда сервер молчит": async (page, assert) => {
     await page.open("");
     await page.run("void (() => { const { invoke } = window.__TAURI__.core; window.__TAURI__.core.invoke = (command, args) => (args?.ask?.name === 'own_devices' ? new Promise(() => {}) : invoke(command, args)); })()");
-    await page.click("[aria-label='Ваш профиль']");
+    // Имя должно остаться и для тех, кто слушает экран: подпись его заслонила бы.
+    assert.equal(await page.run("document.querySelector('.mine-card').getAttribute('aria-label')"), null);
+    await page.click(".mine-card", "Саша");
     await page.until("document.querySelector('dialog')?.textContent.includes('Загружаем')");
     await page.run("void document.querySelector('dialog').close()");
     await page.click("button[aria-label='Настройки']");

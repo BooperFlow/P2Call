@@ -328,7 +328,7 @@ export function place(name) {
 function renderList() {
   renderNav();
   const { me } = place(app.chat)?.base ?? app.state.bases.find((base) => base.signed);
-  frame.me.replaceChildren(...[h("button.mine-card.grow", { type: "button", title: "Ваш профиль", "aria-label": "Ваш профиль", onclick: () => personCard(me) }, face(me), h("span.grow", h("div.cut", me.name), h("div.soft.small.cut", handle(me)))),
+  frame.me.replaceChildren(...[h("button.mine-card.grow", { type: "button", title: "Ваш профиль", onclick: () => personCard(me) }, face(me), h("span.grow", h("div.cut", me.name), h("div.soft.small.cut", handle(me)))),
     badge(me.base), app.update.state === "ready" && h("button.button.main", { type: "button", onclick: () => please("install_update") }, "Обновить"),
     tool("gear", "Настройки", () => settings())].filter(Boolean));
 }
