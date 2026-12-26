@@ -284,7 +284,8 @@ function buildFrame() {
   let before = 0;
   const watch = new ResizeObserver(() => {
     const list = parts.messages;
-    const low = before && list.scrollHeight - list.scrollTop - before < 60;
+    // Переписку только что показали: прежней высоты нет, а прокрутить её вниз уже могли.
+    const low = list.scrollHeight - list.scrollTop - (before || list.clientHeight) < 60;
     list.style.paddingBottom = `${dock.offsetHeight + 6}px`;
     if (low) list.scrollTop = list.scrollHeight;
     before = list.clientHeight;

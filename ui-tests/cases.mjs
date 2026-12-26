@@ -244,6 +244,14 @@ export default {
       assert.equal(await bottom(".messages"), await bottom(".main"), "переписка доходит до самого низа");
       assert.equal(await page.run("getComputedStyle(document.querySelector('.composer')).backgroundColor"), "rgba(0, 0, 0, 0)");
       assert.ok(await last(), "последнее сообщение видно");
+      // Переписку показали и сразу прокрутили, когда высота поля ещё не измерена: так чат открывается из списка.
+      await page.run(`(async () => {
+        const talk = document.querySelector(".talk"), list = document.querySelector(".messages");
+        const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        talk.style.display = "none"; await frames();
+        talk.style.display = ""; list.scrollTop = list.scrollHeight; await frames();
+      })()`);
+      assert.ok(await last(), "последнее сообщение видно после возвращения в чат");
       // Поле выросло, и переписка поднялась вместе с ним.
       await page.type(".composer textarea", "раз\nдва\nтри\nчетыре\nпять");
       await page.until("document.querySelector('.composer textarea').offsetHeight > 90");
