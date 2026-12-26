@@ -247,6 +247,13 @@ function buildFrame() {
     oninput: fitInput,
     onpaste: (event) => onPaste(event, spot()),
     onkeydown: (event) => {
+      if (event.key === "Escape" && editing) {
+        event.preventDefault();
+        stopEditing();
+      } else if (event.key === "ArrowUp" && !parts.input.value && !editing) {
+        const last = loaded.findLast(canEdit);
+        if (last) { event.preventDefault(); startEditing(last); }
+      }
       // На телефоне Enter переводит строку: для отправки там есть кнопка.
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing && app.platform !== "android") {
         event.preventDefault();
@@ -259,7 +266,8 @@ function buildFrame() {
     await attach(split(app.chat));
     parts.attach.disabled = false;
   });
-  parts.talk = h("section.talk", { "aria-label": "Чат" }, parts.messages,
+  parts.editing = h("div.editing", { hidden: true });
+  parts.talk = h("section.talk", { "aria-label": "Чат" }, parts.messages, parts.editing,
     h("form.composer", { onsubmit: (event) => { event.preventDefault(); send(); } }, parts.attach, parts.input,
       h("button.send", { type: "submit", "aria-label": "Отправить", title: "Отправить" }, icon("send"))));
   parts.body = h("div.body", parts.stage, parts.talk);
@@ -430,12 +438,14 @@ const sameCall = (here) => {
 // ------------------------------------------------------------------ чат
 
 let page = { start: 0, busy: false };
-let lastShown = null;
+/** Показанные сообщения по порядку и те из них, которых ещё никто не получил. */
+let loaded = [];
+let unsent = new Set();
 
 export function openChat(chat, user = true) {
   if (app.chat === chat && chat) app.stageOpen = false;
   const before = app.chat;
-  if (before && frame) drafts.set(before, frame.input.value);
+  if (before && frame) drafts.set(before, editing ? editing.draft : frame.input.value);
   app.chat = chat;
   app.stageOpen = false;
   follow(chat);
@@ -480,9 +490,11 @@ async function showChat() {
   repaint();
   frame.messages.replaceChildren();
   forgetFiles();
+  editing = null;
+  frame.editing.hidden = true;
   frame.input.value = drafts.get(chat) ?? "";
   fitInput();
-  lastShown = null;
+  [loaded, unsent] = [[], new Set()];
   if (!(await loadLast(true))) return;
   if (!narrow.matches) frame.input.focus();
 }
@@ -503,8 +515,8 @@ async function loadLast(down) {
   const above = list.scrollHeight - list.scrollTop;
   page = { start: got.value.start, busy: false };
   remember(got.value.files);
-  list.replaceChildren(...drawMessages(got.value.messages, null, got.value.waiting));
-  lastShown = got.value.messages.at(-1) ?? null;
+  [loaded, unsent] = [got.value.messages, new Set(got.value.waiting)];
+  list.replaceChildren(...drawMessages(loaded));
   list.scrollTop = down ? list.scrollHeight : list.scrollHeight - above;
   return true;
 }
@@ -519,7 +531,9 @@ async function loadOlder() {
   if (!got || app.chat !== chat || mine !== loading) return;
   const height = frame.messages.scrollHeight;
   remember(got.value.files);
-  frame.messages.prepend(...drawMessages(got.value.messages, null, got.value.waiting));
+  loaded = [...got.value.messages, ...loaded];
+  got.value.waiting.forEach((id) => unsent.add(id));
+  frame.messages.prepend(...drawMessages(got.value.messages));
   frame.messages.scrollTop += frame.messages.scrollHeight - height;
   page = { start: got.value.start, busy: false };
 }
@@ -538,22 +552,47 @@ function onMessage({ base, chat: inner, waiting, between, message }) {
     loadLast(page.busy ? page.down : near);
     return;
   }
-  list.append(...drawMessages([message], lastShown, waiting ? [message.id] : []));
-  lastShown = message;
+  if (waiting) unsent.add(message.id);
+  list.append(...drawMessages([message], loaded.at(-1) ?? null));
+  loaded.push(message);
   if (near || message.from === baseOf(base)?.me.id) list.scrollTop = list.scrollHeight;
 }
 
-/** У сообщений вышел срок. */
-function onGone({ base, chat }) {
+/** Рисует показанное заново, не сдвигая того, что человек читает. */
+function redrawMessages() {
+  const list = frame.messages;
+  const { scrollHeight, scrollTop, clientHeight } = list;
+  list.replaceChildren(...drawMessages(loaded));
+  list.scrollTop = scrollHeight - scrollTop - clientHeight < 120 ? list.scrollHeight : scrollTop;
+}
+
+/** Сообщения удалили, или у них вышел срок. */
+function onGone({ base, chat, ids }) {
   if (`${base}/${chat}` !== app.chat || !frame) return;
-  const { scrollHeight, scrollTop, clientHeight } = frame.messages;
-  loadLast(scrollHeight - scrollTop - clientHeight < 120);
+  if (ids.includes(editing?.id)) stopEditing();
+  if (page.busy) return void loadLast(page.down);
+  const left = loaded.filter((message) => !ids.includes(message.id));
+  // Остальные были выше показанных: счёт оттуда сдвинулся.
+  page.start = Math.max(0, page.start - (ids.length - (loaded.length - left.length)));
+  loaded = left;
+  if (left.length || !page.start) redrawMessages();
+  else loadLast(true);
+}
+
+function onChanged({ base, chat, message }) {
+  if (`${base}/${chat}` !== app.chat || !frame) return;
+  if (page.busy) return void loadLast(page.down);
+  const at = loaded.findIndex((known) => known.id === message.id);
+  if (at < 0) return;
+  loaded[at] = message;
+  redrawMessages();
 }
 
 /** Первый из адресатов получил сообщение: ждать больше нечего. */
 function onDelivered({ base, chat, id }) {
   if (`${base}/${chat}` !== app.chat || !frame) return;
   // Пока история только загружается, в ней ещё старое состояние.
+  unsent.delete(id);
   if (page.busy) loadLast(page.down);
   else frame.messages.querySelector(`[data-waiting="${CSS.escape(id)}"]`)?.remove();
 }
@@ -576,7 +615,7 @@ function avatar(person) {
   return circle;
 }
 
-function drawMessages(messages, previous = null, waiting = []) {
+function drawMessages(messages, previous = null) {
   const drawn = [];
   for (const message of messages) {
     const { from, at, body } = message;
@@ -592,14 +631,69 @@ function drawMessages(messages, previous = null, waiting = []) {
       const first = newDay || !talk || previous.from !== from || at - previous.at > 5 * 60 * 1000;
       const person = who(from);
       const odd = body.kind === "unreadable";
-      drawn.push(h("article.message", { class: `${first ? "first" : ""} ${from === place(app.chat)?.base.me.id ? "mine" : ""}`, title: first ? "" : clock(at) },
+      const menu = (event) => messageMenu(event, message);
+      drawn.push(h("article.message", { oncontextmenu: menu, data: { id: message.id }, class: `${first ? "first" : ""} ${from === place(app.chat)?.base.me.id ? "mine" : ""}`, title: first ? "" : clock(at) },
         first && avatar(person),
         h("div.cloud", first && h("header", h("strong.cut", { class: `t${tintOf(person)}` }, person.name), h("time", clock(at))), h("div.text", { class: odd ? "odd" : "" }, body.kind === "file" ? drawFile(person.base ?? place(app.chat).base.id, message.id, body.file) : odd ? "Сообщение не удалось расшифровать" : linked(body.text, (url) => please("open_link", { url })),
-          waiting.includes(message.id) && h("span.waiting", { title: "Уйдёт, когда собеседник будет в сети", "aria-label": "Ещё не доставлено", role: "img", data: { waiting: message.id } }, icon("clock")), h("time.stamp", { "aria-hidden": "true" }, clock(at))))));
+          message.edited && h("span.edited", { title: `Исправлено ${new Date(message.edited).toLocaleString("ru")}` }, "изменено"),
+          unsent.has(message.id) && h("span.waiting", { title: "Уйдёт, когда собеседник будет в сети", "aria-label": "Ещё не доставлено", role: "img", data: { waiting: message.id } }, icon("clock")), h("time.stamp", { "aria-hidden": "true" }, clock(at)))),
+        h("button.tool.acts", { type: "button", tabIndex: -1, title: "Что сделать с сообщением", "aria-label": "Что сделать с сообщением", onclick: menu }, icon("more"))));
     }
     previous = message;
   }
   return drawn;
+}
+
+// ------------------------------------------------------------------ правка и удаление
+
+/** Какое сообщение правят: `draft` — что было набрано до этого. */
+let editing = null;
+
+const canEdit = ({ from, body }) => body.kind === "text" && from === place(app.chat)?.base.me.id;
+
+function messageMenu(event, message) {
+  // Ссылку и выделенный кусок удобнее копировать обычным меню.
+  if (event.type === "contextmenu" && (event.target.closest("a") || !getSelection().isCollapsed)) return;
+  const here = place(app.chat);
+  const at = split(app.chat);
+  const erase = async (name, title, about, yes) => {
+    if (await confirmed(title, about, yes)) please(name, { base: at.base, chat: at.chat, id: message.id });
+  };
+  const everywhere = message.from === here.base.me.id || here.server?.mine;
+  openMenu(event, clock(message.at), [
+    message.body.kind === "text" && ["copy", "Скопировать текст", () => copied(message.body.text)],
+    canEdit(message) && ["edit", "Изменить", () => startEditing(message)],
+    everywhere && ["trash", "Удалить у всех", () => erase("erase_message", "Удалить сообщение у всех?", "Вернуть его нельзя. У кого P2Call старше 0.10, у того сообщение останется.", "Удалить у всех")],
+    ["trash", "Удалить у себя", () => erase("hide_message", "Удалить сообщение у себя?", "Оно исчезнет только на этом устройстве.", "Удалить у себя")],
+  ]);
+}
+
+function startEditing(message) {
+  const { input } = frame;
+  editing = { id: message.id, text: message.body.text, draft: editing ? editing.draft : input.value };
+  frame.editing.replaceChildren(icon("edit"), h("span.grow.cut", "Правка: ", h("span.soft", message.body.text)), tool("close", "Отменить правку", stopEditing));
+  frame.editing.hidden = false;
+  input.value = message.body.text;
+  fitInput();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+function stopEditing() {
+  if (!editing) return;
+  frame.input.value = editing.draft;
+  editing = null;
+  frame.editing.hidden = true;
+  fitInput();
+}
+
+async function finishEditing() {
+  const { id, text: before } = editing;
+  const text = frame.input.value.trim();
+  const at = split(app.chat);
+  if (!text) return notice("Чтобы убрать сообщение совсем, удалите его", true);
+  if (text !== before && !(await please("edit_message", { base: at.base, chat: at.chat, id, text }))) return;
+  if (editing?.id === id) stopEditing();
 }
 
 function eventText({ body, from }) {
@@ -628,6 +722,7 @@ function fitInput() {
 let sending = Promise.resolve();
 
 function send() {
+  if (editing) return void finishEditing();
   const { chat } = app;
   const text = frame.input.value.trim();
   if (!text || !chat) return;
@@ -981,6 +1076,7 @@ const handlers = {
   message: onMessage,
   delivered: onDelivered,
   gone: onGone,
+  changed: onChanged,
   file: onFile,
   speaking(devices) {
     app.speaking = new Set(devices);

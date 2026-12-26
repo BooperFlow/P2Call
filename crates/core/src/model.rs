@@ -132,6 +132,18 @@ pub struct Note {
     /// Новый срок для всего разговора; ноль — хранить всегда.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer: Option<u32>,
+    /// Это не новое сообщение, а правка прежнего.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
+}
+
+/// Правка своего сообщения.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub id: Uuid,
+    /// Новый текст; пусто — сообщение удалено.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// Где файл сейчас и как он движется.
@@ -432,7 +444,13 @@ pub enum Event {
         chat: String,
         id: Uuid,
     },
-    /// Сообщения удалились сами: у них вышел срок.
+    /// Сообщение исправили.
+    Changed {
+        base: String,
+        chat: String,
+        message: Message,
+    },
+    /// Сообщения удалили, или у них вышел срок.
     Gone {
         base: String,
         chat: String,

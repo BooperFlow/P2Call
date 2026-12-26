@@ -70,6 +70,9 @@ pub(crate) struct Parcel {
     to: BTreeSet<String>,
     /// Устройства, которые уже получили.
     done: BTreeSet<String>,
+    /// Сколько раз исправили, пока оно лежало здесь.
+    #[serde(default)]
+    edition: u32,
 }
 
 impl Parcel {
@@ -80,6 +83,22 @@ impl Parcel {
         };
         let person = || dm(person.map(String::as_str).unwrap_or_default());
         self.channel.as_deref().map_or_else(person, channel)
+    }
+
+    /// Сообщение исправили раньше, чем оно ушло: пусть уходит уже новым.
+    pub fn retext(&mut self, fresh: &str) {
+        if let Letter::Text(note) | Letter::Own { note, .. } = &mut self.letter {
+            note.text = fresh.to_owned();
+            self.edition += 1;
+        }
+    }
+
+    /// Какое сообщение правит это письмо.
+    fn changes(&self) -> Option<Uuid> {
+        match &self.letter {
+            Letter::Text(note) | Letter::Own { note, .. } => Some(note.change.as_ref()?.id),
+            Letter::Missed => None,
+        }
     }
 
     /// Собеседники письма ещё не получили. Своим устройствам оно идёт отдельно, и это не в счёт.
@@ -169,6 +188,10 @@ pub(crate) struct Post {
     /// Когда звали за последнюю секунду.
     calls: VecDeque<Instant>,
     next: u64,
+    /// Письма, которые появились после запуска и не ушли ещё никому; `true` — своим устройствам.
+    unsent: BTreeSet<(Uuid, bool)>,
+    /// Какие редакции писем уже нельзя отдавать: в очереди может лежать прежняя.
+    least: HashMap<(Uuid, bool), u32>,
 }
 
 struct Peer {
@@ -403,6 +426,25 @@ impl Post {
         self.near()
     }
 
+    /// Отзывает письмо, если его ещё никто не видел: теперь уйдёт только редакция `least` и новее.
+    fn recall(&mut self, id: Uuid, own: bool, least: u32) -> bool {
+        let unseen = self.unsent.contains(&(id, own));
+        if unseen {
+            self.least.insert((id, own), least);
+        }
+        unseen
+    }
+
+    fn is_old(&self, parcel: &Parcel) -> bool {
+        let least = self.least.get(&(parcel.id, parcel.is_own()));
+        least.is_some_and(|least| parcel.edition < *least)
+    }
+
+    fn is_open(&self, device: &str, lane: Lane) -> bool {
+        let peer = self.peers.get(&(device.to_owned(), lane));
+        peer.is_some_and(|peer| matches!(peer.stage, Stage::Open(_)))
+    }
+
     /// С кем сейчас есть соединение для писем: человек и устройство.
     pub fn near(&self) -> Vec<(String, String)> {
         let peers = self.peers.iter().filter(|((_, lane), peer)| *lane == Lane::Letters && peer.up);
@@ -512,7 +554,7 @@ impl Core {
         letter: Letter,
     ) -> Result<()> {
         online.open().map_or(Ok(()), |open| open.check())?;
-        let (people, channel) = self.addressees(online, chat)?;
+        let (mut people, channel) = self.addressees(online, chat)?;
         let everyone: Vec<String> = people.iter().chain([&online.user]).cloned().collect();
         if let Err(error) = self.learn(online, &everyone, false).await {
             // Без связи письмо подождёт, а ключи узнаем перед отправкой.
@@ -523,21 +565,46 @@ impl Core {
                 self.trusted(online, user)?;
             }
         }
+        let change = match &letter {
+            Letter::Text(note) => note.change.clone(),
+            _ => None,
+        };
+        let changes = change.as_ref().map(|change| change.id);
+        // Сообщение ещё никуда не уходило: править его у других незачем, и звать их тоже.
+        let (quiet, alone) = change.map_or((false, false), |Change { id, text }| {
+            let editions = self.account(online, |account| {
+                let parcels = account.outbox.iter().filter(|parcel| parcel.id == id);
+                parcels.map(|parcel| parcel.edition).max().unwrap_or_default()
+            });
+            let least = text.map_or(u32::MAX, |_| editions + 1);
+            let mut mail = online.mail.lock();
+            [false, true].map(|own| mail.recall(id, own, least)).into()
+        });
+        if quiet {
+            people.clear();
+        }
         let mut parcels = Vec::new();
         if let Letter::Text(note) = &letter
+            && !alone
             && !self.own_others(online).is_empty()
         {
-            let with = people.first().filter(|_| channel.is_none()).cloned();
+            let with = chat.strip_prefix("dm:").map(str::to_owned);
             let letter = Letter::Own { with, note: note.clone() };
             parcels.push((letter, BTreeSet::from([online.user.clone()])));
         }
         if !people.is_empty() {
             parcels.push((letter, people.into_iter().collect()));
         }
+        if parcels.is_empty() {
+            return Ok(());
+        }
         let at = now();
         self.change_account(online, |account| {
             let outbox = &mut account.outbox;
-            if outbox.iter().filter(|parcel| !parcel.is_own()).count() >= MAX_WAITING {
+            // Прежнюю правку новая заменяет: отсутствующему хватит последней.
+            outbox.retain(|parcel| changes.is_none() || parcel.changes() != changes);
+            let crowded = outbox.iter().filter(|parcel| !parcel.is_own()).count() >= MAX_WAITING;
+            if crowded && !quiet {
                 bail!("Слишком много недоставленных сообщений: дождитесь, пока они уйдут");
             }
             // Из-за выключенного телефона разговор останавливать незачем: старое он пропустит.
@@ -548,9 +615,11 @@ impl Core {
             for (letter, to) in parcels {
                 let mut mail = online.mail.lock();
                 mail.peers.values_mut().filter(|p| to.contains(&p.user)).for_each(Peer::nudge);
+                mail.unsent.insert((id, matches!(letter, Letter::Own { .. })));
                 drop(mail);
                 let channel = channel.clone();
-                outbox.push(Parcel { id, at, channel, letter, to, done: BTreeSet::new() });
+                let done = BTreeSet::new();
+                outbox.push(Parcel { id, at, channel, letter, to, done, edition: 0 });
             }
             Ok(())
         })??;
@@ -732,6 +801,13 @@ impl Core {
         let rush = mail.rush().filter(|_| crowd);
         let turn = mail.turn();
         let mut tag = turn;
+        let parcels: Vec<&Parcel> =
+            parcels.iter().filter(|parcel| !mail.is_old(parcel)).copied().collect();
+        if mail.is_open(device, lane) {
+            for parcel in &parcels {
+                mail.unsent.remove(&(parcel.id, parcel.is_own()));
+            }
+        }
         let peer = mail.peer((user, device), lane, user == online.user, polite);
         peer.absent = absent;
         match &peer.stage {
@@ -1232,7 +1308,7 @@ mod tests {
     fn parcel(letter: Letter, channel: Option<&str>, to: &str) -> Parcel {
         let channel = channel.map(str::to_owned);
         let (to, done) = (BTreeSet::from([to.to_owned()]), BTreeSet::new());
-        Parcel { id: Uuid::new_v4(), at: now(), channel, letter, to, done }
+        Parcel { id: Uuid::new_v4(), at: now(), channel, letter, to, done, edition: 0 }
     }
 
     /// Кого как часто зовём в худшем случае.

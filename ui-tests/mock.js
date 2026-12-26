@@ -104,6 +104,16 @@
       waiting.add(message.id);
       emit("event", { event: "message", data: { base: home, chat, waiting: true, message } });
     },
+    edit_message: ({ base: home, chat, id, text }) => {
+      if (text === "сбой") throw "Нет связи с сервером";
+      const message = Object.assign(history[chat].find((one) => one.id === id), { body: { kind: "text", text }, edited: Date.now() });
+      emit("event", { event: "changed", data: { base: home, chat, message } });
+    },
+    erase_message: ({ base: home, chat, id }) => {
+      history[chat] = history[chat].filter((one) => one.id !== id);
+      emit("event", { event: "gone", data: { base: home, chat, ids: [id] } });
+    },
+    hide_message: (args) => answers.erase_message(args),
     save_file: () => true,
     set_media: ({ base: home, address, user, always }) => {
       if (user === "чужой") throw "Медиасервер не подошёл: медиасервер не принял логин или пароль";

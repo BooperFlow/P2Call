@@ -281,6 +281,15 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; font:
 .message.first { margin-top: 12px; }
 .message .face { --size: 34px; }
 .message .cloud { grid-column: 2; min-width: 0; }
+.message { position: relative; }
+.message .acts { position: absolute; right: 0; top: -6px; width: 32px; height: 28px; background: var(--chat); opacity: 0; }
+.message .acts .icon { width: 17px; height: 17px; }
+.message .acts:focus-visible { opacity: 1; }
+@media (hover: hover) { .message:hover .acts { opacity: 1; } }
+@media (hover: none) { .message .acts { display: none; } }
+.edited { margin-left: 6px; font-size: 0.6875rem; color: var(--time); }
+.bubbles .cloud .edited { color: inherit; opacity: 0.72; }
+.editing { display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 16px; border-top: 1px solid var(--head-line); background: var(--caution); color: var(--caution-text); font-size: 0.875rem; }
 .stamp { display: none; }
 .message header { display: flex; align-items: baseline; gap: 8px; }
 .message header strong { font-weight: 650; color: var(--name); }

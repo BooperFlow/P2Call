@@ -154,6 +154,67 @@ export default {
     await page.until("document.querySelector('textarea').value === 'сбой'");
   },
 
+  "чат: исправить и удалить сообщение": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      const tail = size ? "-phone" : "";
+      await page.open(`?chat=${base}/dm:anna`, size);
+      const menu = (text) => page.run(`void [...document.querySelectorAll('.message')].findLast((e) => e.textContent.includes(${JSON.stringify(text)})).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 300 }))`);
+      const field = () => page.run("document.querySelector('.composer textarea').value");
+      await page.until("document.querySelectorAll('.message').length > 5");
+      await page.type(".composer textarea", "черновик");
+      await menu("Смотрю");
+      await page.shot(`message-menu${tail}`);
+      await page.click(".menu .item", "Изменить");
+      assert.equal(await field(), "Смотрю");
+      await page.shot(`message-edit${tail}`);
+      await page.type(".composer textarea", "Смотрю <b>уже</b>");
+      await page.click(".composer .send");
+      await page.until("!!document.querySelector('.message .edited')", "пометка «изменено»");
+      const [{ id, chat, text }] = await page.called("edit_message");
+      assert.deepEqual([chat, text], ["dm:anna", "Смотрю <b>уже</b>"]);
+      assert.equal(await field(), "черновик", "набранное раньше вернулось");
+      assert.ok(await page.run("document.querySelector('.editing').hidden"));
+      assert.deepEqual(await page.called("send"), []);
+      // Не вышло — правка остаётся на месте.
+      await menu("Смотрю <b>");
+      await page.click(".menu .item", "Изменить");
+      await page.type(".composer textarea", "сбой");
+      await page.click(".composer .send");
+      await page.until("document.querySelector('.notice')?.textContent.includes('Нет связи')");
+      assert.equal(await field(), "сбой");
+      await page.key(".composer textarea", "Escape");
+      assert.equal(await field(), "черновик");
+      // Чужое можно убрать только у себя.
+      await menu("Это не разметка");
+      assert.match(await page.text(".menu"), /Удалить у себя/);
+      assert.doesNotMatch(await page.text(".menu"), /Изменить|Удалить у всех/);
+      await page.key("body", "Escape");
+      await menu("Смотрю <b>");
+      await page.click(".menu .item", "Удалить у всех");
+      await page.click("dialog button", "Удалить у всех");
+      await page.until("![...document.querySelectorAll('.message')].some((e) => e.textContent.includes('Смотрю'))");
+      assert.deepEqual(await page.called("erase_message"), [{ base, chat: "dm:anna", id }]);
+      assert.ok(await page.run(inside));
+      await page.shot(`message-gone${tail}`);
+    }
+    // Стрелка вверх в пустом поле правит последнее своё.
+    await page.open(`?chat=${base}/dm:anna`);
+    await page.until("document.querySelectorAll('.message').length > 5");
+    await page.key(".composer textarea", "ArrowUp");
+    assert.equal(await page.run("document.querySelector('.composer textarea').value"), "Смотрю");
+    // Правят, а сообщение удалили с другого устройства.
+    await page.run("void (() => { const id = [...document.querySelectorAll('.message')].findLast((e) => e.textContent.includes('Смотрю')).dataset.id; mock.event('gone', { base: mock.base, chat: 'dm:anna', ids: [id] }); })()");
+    await page.until("document.querySelector('.editing').hidden");
+    // Владелец сервера удаляет в канале и чужое.
+    await enter(page, "общий");
+    const chat = await page.run("mock.calls.filter(([n]) => n === 'history').at(-1)[1].chat");
+    await page.run(`void mock.event('message', { base: mock.base, chat: '${chat}', waiting: false, between: false, message: mock.say('anna', 'реклама', 0) })`);
+    await page.until("[...document.querySelectorAll('.message')].some((e) => e.textContent.includes('реклама'))");
+    await page.run("void [...document.querySelectorAll('.message')].at(-1).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400, clientY: 300 }))");
+    assert.match(await page.text(".menu"), /Удалить у всех/);
+    assert.doesNotMatch(await page.text(".menu"), /Изменить/);
+  },
+
   "чат: входящее в открытый разговор и просмотр": async (page, assert) => {
     await page.open(`?chat=${base}/dm:anna`);
     await page.until("document.querySelectorAll('.message').length > 30");

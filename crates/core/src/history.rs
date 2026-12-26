@@ -1,7 +1,7 @@
 //! Переписка на этом устройстве: у каждого разговора свой файл, куда сообщения только
 //! дописываются. Каждая запись запечатана отдельно и привязана к своему месту в файле.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -29,11 +29,24 @@ pub struct Message {
     /// Когда сообщение удалится само.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// Когда текст исправили.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<i64>,
 }
 
 impl Message {
     pub fn new(id: Uuid, from: impl Into<String>, at: i64, body: Body) -> Self {
-        Self { id, from: from.into(), at, body, late: false, until: None }
+        Self { id, from: from.into(), at, body, late: false, until: None, edited: None }
+    }
+
+    /// То, что человек написал сам: его можно удалить.
+    pub fn is_written(&self) -> bool {
+        matches!(self.body, Body::Text { .. } | Body::File { .. } | Body::Unreadable)
+    }
+
+    /// Пометка вместо сообщения: в переписке её не видно.
+    fn is_stub(&self) -> bool {
+        matches!(self.body, Body::Gone | Body::Early { .. })
     }
 }
 
@@ -61,6 +74,12 @@ pub enum Body {
     NewDevice,
     /// Письмо пришло, но не расшифровалось.
     Unreadable,
+    /// Сообщение удалили, и вернуться ему нельзя. `from` — чьё оно; пусто — чьё угодно.
+    Gone,
+    /// Правка обогнала само сообщение. `from` — кто её прислал.
+    Early {
+        text: String,
+    },
 }
 
 pub struct History {
@@ -74,7 +93,8 @@ pub struct History {
 struct Index {
     starts: Vec<usize>,
     end: usize,
-    ids: HashSet<Uuid>,
+    /// Какая по счёту запись у сообщения.
+    ids: HashMap<Uuid, usize>,
     /// Записи в том порядке, в каком их читают.
     order: Vec<Entry>,
 }
@@ -146,9 +166,12 @@ impl History {
                 let text = self.sealer.open(&Self::label(file, number, id), sealed).ok();
                 let known = text.and_then(|text| serde_json::from_slice::<Message>(&text).ok());
                 // Повреждённая запись остаётся там, где лежит: о ней скажут, когда до неё дойдут.
+                let stub = known.as_ref().is_some_and(Message::is_stub);
                 let (at, late) = known.map_or((i64::MIN, false), |known| (known.at, known.late));
-                index.put(Entry { number, at, late });
-                index.ids.insert(id);
+                if !stub {
+                    index.put(Entry { number, at, late });
+                }
+                index.ids.insert(id, number);
                 index.starts.push(index.end);
                 index.end += HEADER + length;
             }
@@ -160,7 +183,7 @@ impl History {
     pub fn add(&mut self, file: &str, message: &Message) -> Result<Added> {
         let path = self.path(file);
         let index = self.index(file)?;
-        if index.ids.contains(&message.id) {
+        if index.ids.contains_key(&message.id) {
             return Ok(Added::Repeat);
         }
         let (number, end) = (index.starts.len(), index.end);
@@ -177,10 +200,11 @@ impl History {
         log.sync_data()?;
 
         let index = self.index(file)?;
-        index.ids.insert(message.id);
+        index.ids.insert(message.id, number);
         index.starts.push(end);
         index.end = end + bytes.len();
-        let last = index.put(Entry { number, at: message.at, late: message.late });
+        let entry = Entry { number, at: message.at, late: message.late };
+        let last = message.is_stub() || index.put(entry);
         Ok(if last { Added::Last } else { Added::Between })
     }
 
@@ -202,26 +226,131 @@ impl History {
         Ok(Page { start, messages, waiting: Vec::new(), files: BTreeMap::new() })
     }
 
+    fn find(&mut self, file: &str, id: Uuid) -> Result<Option<Message>> {
+        let index = self.index(file)?;
+        let Some(number) = index.ids.get(&id).copied() else { return Ok(None) };
+        let start = index.starts[number];
+        let data = files::read(&self.path(file))?.unwrap_or_default();
+        let Some((_, length)) = data.get(start..).and_then(record) else { return Ok(None) };
+        let sealed = &data[start + HEADER..][..length];
+        let text = self.sealer.open(&Self::label(file, number, id), sealed)?;
+        Ok(Some(serde_json::from_slice(&text)?))
+    }
+
+    /// Сообщение, если оно есть и его не удалили.
+    pub fn get(&mut self, file: &str, id: Uuid) -> Result<Option<Message>> {
+        Ok(self.find(file, id)?.filter(|message| !message.is_stub()))
+    }
+
+    /// Правит или удаляет сообщение; удалённое стирается с диска. `by` — кто просит; пусто — тот,
+    /// кому можно удалить любое. Возвращает сообщение после правки, а удалённое — каким оно было.
+    pub fn change(
+        &mut self,
+        file: &str,
+        id: Uuid,
+        by: &str,
+        at: i64,
+        text: Option<&str>,
+    ) -> Result<Option<Message>> {
+        let stub = |from: &str, at| match text {
+            Some(text) => {
+                let body = Body::Early { text: text.to_owned() };
+                Message { edited: Some(at), ..Message::new(id, from, at, body) }
+            }
+            None => Message::new(id, from, at, Body::Gone),
+        };
+        let Some(known) = self.find(file, id)? else {
+            // Сообщение ещё в пути: правка дождётся его.
+            self.add(file, &stub(by, at))?;
+            return Ok(None);
+        };
+        let stale = known.edited.is_some_and(|edited| edited >= at);
+        let own = known.from == by;
+        let (fresh, answer) = match (&known.body, text) {
+            (Body::Gone, _) => return Ok(None),
+            (Body::Early { .. }, None) if own || by.is_empty() => (stub(by, at), None),
+            (Body::Early { .. }, Some(_)) if own && !stale => (stub(by, at), None),
+            (Body::Text { .. }, Some(text)) if own && !stale => {
+                let body = Body::Text { text: text.to_owned() };
+                let fresh = Message { body, edited: Some(at), ..known };
+                (fresh.clone(), Some(fresh))
+            }
+            (_, None) if known.is_written() && (own || by.is_empty()) => {
+                (stub(&known.from, known.at), Some(known))
+            }
+            _ => return Ok(None),
+        };
+        self.rewrite(file, |one, _| if one == id { Fate::Put(&fresh) } else { Fate::Keep })?;
+        Ok(answer)
+    }
+
+    /// Правка могла прийти раньше сообщения. Возвращает его уже исправленным или ничего, если его
+    /// успели удалить.
+    pub fn settle(&mut self, file: &str, message: Message) -> Result<Option<Message>> {
+        if !self.index(file)?.ids.contains_key(&message.id) {
+            return Ok(Some(message));
+        }
+        let Some(stub) = self.find(file, message.id)?.filter(Message::is_stub) else {
+            return Ok(Some(message));
+        };
+        let own = stub.from == message.from;
+        if stub.body == Body::Gone && (own || stub.from.is_empty()) {
+            return Ok(None);
+        }
+        // Чужое сообщение правкой не занять: такая пометка просто выбрасывается.
+        self.rewrite(file, |one, _| if one == message.id { Fate::Drop } else { Fate::Keep })?;
+        Ok(Some(match (stub.body, &message.body) {
+            (Body::Early { text }, Body::Text { .. }) if own => {
+                Message { body: Body::Text { text }, edited: stub.edited, ..message }
+            }
+            _ => message,
+        }))
+    }
+
     /// Удаляет сообщения, у которых вышел срок. Возвращает их и время, когда истечёт следующее.
+    pub fn sweep(&mut self, file: &str, now: i64) -> Result<(Vec<Uuid>, Option<i64>)> {
+        let (mut gone, mut next) = (Vec::new(), None);
+        self.rewrite(file, |id, message| {
+            let until = message.and_then(|message| message.until);
+            if until.is_some_and(|until| until <= now) {
+                gone.push(id);
+                return Fate::Drop;
+            }
+            next = next.into_iter().chain(until).min();
+            Fate::Keep
+        })?;
+        Ok((gone, next))
+    }
+
+    /// Решает судьбу каждой записи.
     ///
     /// Место записи — часть её печати, поэтому оставшиеся запечатываются заново в новый файл, и
     /// он разом занимает место прежнего.
-    pub fn sweep(&mut self, file: &str, now: i64) -> Result<(Vec<Uuid>, Option<i64>)> {
+    fn rewrite<'a>(
+        &mut self,
+        file: &str,
+        mut fate: impl FnMut(Uuid, Option<&Message>) -> Fate<'a>,
+    ) -> Result<()> {
         let path = self.path(file);
         let data = files::read(&path)?.unwrap_or_default();
-        let (mut fresh, mut gone, mut next) = (Vec::with_capacity(data.len()), Vec::new(), None);
+        let (mut fresh, mut changed) = (Vec::with_capacity(data.len()), false);
         let (mut place, mut old, mut new) = (0, 0, 0);
         while let Some((id, length)) = record(&data[place..]) {
             let sealed = &data[place + HEADER..][..length];
             let text = self.sealer.open(&Self::label(file, old, id), sealed).ok();
-            let until =
-                text.as_ref().and_then(|t| serde_json::from_slice::<Message>(t).ok()?.until);
+            let known = text.as_ref().and_then(|t| serde_json::from_slice::<Message>(t).ok());
             (place, old) = (place + HEADER + length, old + 1);
-            if until.is_some_and(|until| until <= now) {
-                gone.push(id);
-                continue;
-            }
-            next = next.into_iter().chain(until).min();
+            let text = match fate(id, known.as_ref()) {
+                Fate::Keep => text,
+                Fate::Drop => {
+                    changed = true;
+                    continue;
+                }
+                Fate::Put(message) => {
+                    changed = true;
+                    Some(serde_json::to_vec(message)?)
+                }
+            };
             // Повреждённая запись такой и останется.
             let sealed = match text {
                 Some(text) => self.sealer.seal(&Self::label(file, new, id), &text)?,
@@ -230,11 +359,11 @@ impl History {
             new += 1;
             write_record(&mut fresh, id, &sealed);
         }
-        if !gone.is_empty() {
+        if changed {
             files::write(&path, &fresh)?;
             self.known.remove(file);
         }
-        Ok((gone, next))
+        Ok(())
     }
 
     pub fn forget(&mut self, file: &str) -> Result<()> {
@@ -244,6 +373,13 @@ impl History {
             _ => Ok(()),
         }
     }
+}
+
+/// Что сделать с записью.
+enum Fate<'a> {
+    Keep,
+    Drop,
+    Put(&'a Message),
 }
 
 fn write_record(log: &mut Vec<u8>, id: Uuid, sealed: &[u8]) {
@@ -345,6 +481,78 @@ mod tests {
         let seen = history.page("chat", None, 9).unwrap().messages;
         assert_eq!((&seen[..3], &seen[3]), (&left[..], &last));
         assert_eq!(history.sweep("chat", 500).unwrap(), (vec![all[3].id], None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_author_changes_a_message_and_nothing_is_left_of_it() {
+        let dir = files::tests::folder();
+        let mut history = open(&dir);
+        let all: Vec<_> = (0..4).map(text).collect();
+        for message in &all {
+            history.add("chat", message).unwrap();
+        }
+        let words = |history: &mut History| {
+            let seen = history.page("chat", None, 99).unwrap().messages;
+            let words = seen.into_iter().map(|message| match message.body {
+                Body::Text { text } => (text, message.edited),
+                odd => panic!("{odd:?}"),
+            });
+            words.collect::<Vec<_>>()
+        };
+        let (one, two) = (all[1].id, all[2].id);
+        // Чужой не может ни исправить, ни удалить, а владелец сервера — только удалить.
+        for (by, text) in [("b", Some("чужое")), ("b", None), ("", Some("чужое"))] {
+            assert_eq!(history.change("chat", one, by, 50, text).unwrap(), None);
+        }
+        let fresh = history.change("chat", one, "a", 60, Some("новое")).unwrap().unwrap();
+        assert_eq!((fresh.at, fresh.edited), (all[1].at, Some(60)));
+        // Опоздавшая прежняя правка новую не отменяет.
+        assert_eq!(history.change("chat", one, "a", 55, Some("старое")).unwrap(), None);
+        assert_eq!(history.change("chat", two, "a", 70, None).unwrap().as_ref(), Some(&all[2]));
+        assert_eq!(history.change("chat", two, "a", 80, Some("вернись")).unwrap(), None);
+        for history in [&mut history, &mut open(&dir)] {
+            let seen = words(history);
+            let left = ["сообщение 0", "новое", "сообщение 3"];
+            assert_eq!(seen.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), left);
+            assert_eq!(seen[1].1, Some(60));
+            // То же письмо могло прийти ещё раз.
+            assert_eq!(history.settle("chat", all[2].clone()).unwrap(), None);
+        }
+        assert!(history.change("chat", all[3].id, "", 90, None).unwrap().is_some());
+        assert_eq!(words(&mut history).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_may_come_before_its_message() {
+        let dir = files::tests::folder();
+        let mut history = open(&dir);
+        let arrive = |history: &mut History, message: &Message| {
+            let settled = history.settle("chat", message.clone()).unwrap()?;
+            assert_ne!(history.add("chat", &settled).unwrap(), Added::Repeat);
+            Some(settled)
+        };
+        let all: Vec<_> = (0..5).map(text).collect();
+        let edits = [(0, "a", Some("раз")), (0, "a", Some("два")), (1, "a", None), (2, "b", None)];
+        for (number, (at, by, text)) in edits.into_iter().enumerate() {
+            history.change("chat", all[at].id, by, 10 + number as i64, text).unwrap();
+        }
+        history.change("chat", all[3].id, "b", 20, Some("подмена")).unwrap();
+        history.change("chat", all[4].id, "", 20, None).unwrap();
+        assert!(history.page("chat", None, 9).unwrap().messages.is_empty());
+
+        let mut history = open(&dir);
+        let first = arrive(&mut history, &all[0]).unwrap();
+        assert_eq!(first.body, Body::Text { text: "два".into() });
+        assert_eq!(first.edited, Some(11));
+        assert_eq!(arrive(&mut history, &all[1]), None, "удалили раньше, чем оно дошло");
+        for number in [2, 3] {
+            let seen = arrive(&mut history, &all[number]);
+            assert_eq!(seen.as_ref(), Some(&all[number]), "чужая правка ничего не значит");
+        }
+        assert_eq!(arrive(&mut history, &all[4]), None, "удалил владелец сервера");
+        assert_eq!(open(&dir).page("chat", None, 9).unwrap().messages.len(), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

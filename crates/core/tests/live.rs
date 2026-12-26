@@ -465,6 +465,24 @@ async fn server_with_text_and_voice_channels() {
     b.message(&chat, is("всем привет")).await;
     b.core.send(&b.base, &chat, "ага").await.unwrap();
     a.message(&chat, is("ага")).await;
+    // Своё сообщение правит автор, а удалить чужое может только владелец сервера.
+    let page = |app: &App| app.core.history(&app.base, &chat, None).unwrap().messages;
+    let id = |text: &'static str| {
+        let known = page(&a).into_iter().find(|message| is(text)(&message.body));
+        known.unwrap_or_else(|| panic!("нет сообщения «{text}»")).id
+    };
+    let (hello, answer) = (id("всем привет"), id("ага"));
+    assert!(b.core.erase(&b.base, &chat, hello).await.is_err());
+    assert!(a.core.edit(&a.base, &chat, answer, "подмена").await.is_err());
+    a.core.edit(&a.base, &chat, hello, "всем привет!").await.unwrap();
+    a.core.erase(&a.base, &chat, answer).await.unwrap();
+    for app in [&a, &b, &c] {
+        app.until("правка в канале", |_| {
+            let seen = page(app);
+            seen.iter().any(|m| is("всем привет!")(&m.body)) && seen.iter().all(|m| m.id != answer)
+        })
+        .await;
+    }
     // У голосового канала чат тоже есть.
     let beside = format!("ch:{voice}");
     a.core.send(&a.base, &beside, "рядом").await.unwrap();

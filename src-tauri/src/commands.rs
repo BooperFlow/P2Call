@@ -183,6 +183,25 @@ pub enum Ask {
         chat: String,
         text: String,
     },
+    /// Новый текст своего сообщения.
+    EditMessage {
+        base: String,
+        chat: String,
+        id: Uuid,
+        text: String,
+    },
+    /// Удалить у всех.
+    EraseMessage {
+        base: String,
+        chat: String,
+        id: Uuid,
+    },
+    /// Удалить только на этом устройстве.
+    HideMessage {
+        base: String,
+        chat: String,
+        id: Uuid,
+    },
     ForgetHistory {
         base: String,
         chat: String,
@@ -576,6 +595,11 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Trust { base, user, verified } => json!(core.trust(&base, &user, verified)?),
         Ask::History { base, chat, before } => json!(core.history(&base, &chat, before)?),
         Ask::Send { base, chat, text } => json!(core.send(&base, &chat, &text).await?),
+        Ask::EditMessage { base, chat, id, text } => {
+            json!(core.edit(&base, &chat, id, &text).await?)
+        }
+        Ask::EraseMessage { base, chat, id } => json!(core.erase(&base, &chat, id).await?),
+        Ask::HideMessage { base, chat, id } => json!(core.hide(&base, &chat, id)?),
         Ask::ForgetHistory { base, chat } => json!(core.forget_history(&base, &chat)?),
         Ask::SetTimer { base, chat, seconds } => {
             json!(core.set_timer(&base, &chat, seconds).await?)

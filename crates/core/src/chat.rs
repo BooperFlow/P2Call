@@ -23,12 +23,13 @@ const PAGE: usize = 60;
 /// Своё сообщение, которое шло с другого устройства дольше, встаёт на своё место по времени.
 const LATE: i64 = 60 * 1000;
 
+const MAX_TEXT: usize = 8000;
 const MIN_TIMER: u32 = 10;
 const MAX_TIMER: u32 = 366 * 24 * 3600;
 
 /// Сообщение, каким его видно в переписке. `device` — чьё устройство держит файл.
 fn message(id: Uuid, from: &str, at: i64, note: Note, device: String) -> Message {
-    let Note { text, file, ttl, timer } = note;
+    let Note { text, file, ttl, timer, .. } = note;
     let body = match (file, timer) {
         (_, Some(seconds)) => Body::Timer { seconds },
         (Some(file), _) => {
@@ -358,7 +359,12 @@ impl Core {
             return Ok(false);
         }
         let file = self.chat_file(online, chat)?;
-        let added = self.vault()?.history.lock().add(&file, &message)?;
+        let (message, added) = {
+            let mut history = self.vault()?.history.lock();
+            let Some(message) = history.settle(&file, message)? else { return Ok(false) };
+            let added = history.add(&file, &message)?;
+            (message, added)
+        };
         if added == Added::Repeat {
             return Ok(false);
         }
@@ -419,7 +425,7 @@ impl Core {
         if text.is_empty() {
             return Ok(());
         }
-        if text.len() > 8000 {
+        if text.len() > MAX_TEXT {
             bail!("Сообщение слишком длинное: разделите его на части");
         }
         let online = self.online(base)?;
@@ -442,6 +448,118 @@ impl Core {
         self.mail(online, chat, id, Letter::Text(note.clone())).await?;
         let message = message(id, &online.user, now(), note, online.device().unwrap_or_default());
         self.record(online, chat, message, false)?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- правка и удаление
+
+    /// Меняет текст своего сообщения у всех, кто в разговоре.
+    pub async fn edit(&self, base: &str, chat: &str, id: Uuid, text: &str) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("Пустым сообщение быть не может: удалите его");
+        }
+        if text.len() > MAX_TEXT {
+            bail!("Сообщение слишком длинное");
+        }
+        self.alter(base, chat, id, Some(text)).await
+    }
+
+    /// Удаляет сообщение: своё — у всех, а в своём канале и чужое.
+    pub async fn erase(&self, base: &str, chat: &str, id: Uuid) -> Result<()> {
+        self.alter(base, chat, id, None).await
+    }
+
+    async fn alter(&self, base: &str, chat: &str, id: Uuid, text: Option<&str>) -> Result<()> {
+        let online = self.online(base)?;
+        let file = self.chat_file(&online, chat)?;
+        let known = self.vault()?.history.lock().get(&file, id)?;
+        let known = known.context("Этого сообщения больше нет")?;
+        let own = known.from == online.user;
+        let allowed = match text {
+            Some(_) => own && matches!(known.body, Body::Text { .. }),
+            None => known.is_written() && (own || self.may_clean(&online, chat, &online.user)),
+        };
+        if !allowed {
+            bail!("Изменить можно только своё сообщение");
+        }
+        // Прежние версии прочтут только текст.
+        let words = match text {
+            Some(text) => format!("Исправлено: {text}"),
+            None => "Сообщение удалено. Чтобы оно исчезло и у вас, обновите P2Call до 0.10 или \
+                     новее."
+                .to_owned(),
+        };
+        let change = Change { id, text: text.map(str::to_owned) };
+        let note = Note { text: words, change: Some(change.clone()), ..Note::default() };
+        self.mail(&online, chat, Uuid::new_v4(), Letter::Text(note)).await?;
+        self.adopt_change(&online, chat, &online.user, now(), &change)?;
+        online.mailbox.notify_one();
+        Ok(())
+    }
+
+    /// Стирает сообщение только на этом устройстве.
+    pub fn hide(&self, base: &str, chat: &str, id: Uuid) -> Result<()> {
+        let online = self.online(base)?;
+        self.apply_change(&online, chat, "", now(), &Change { id, text: None })
+    }
+
+    /// Кому можно удалять чужое: владельцу сервера в его каналах.
+    fn may_clean(&self, online: &Online, chat: &str, user: &str) -> bool {
+        chat.starts_with("ch:") && self.may_set_timer(online, chat, user)
+    }
+
+    /// Правка от `from`: ему можно менять своё, а владельцу сервера — удалять любое.
+    fn adopt_change(
+        &self,
+        online: &Online,
+        chat: &str,
+        from: &str,
+        at: i64,
+        change: &Change,
+    ) -> Result<()> {
+        let clean = change.text.is_none() && self.may_clean(online, chat, from);
+        let long = change.text.as_ref().is_some_and(|text| text.len() > MAX_TEXT);
+        anyhow::ensure!(!long, "слишком длинная правка");
+        self.apply_change(online, chat, if clean { "" } else { from }, at, change)
+    }
+
+    fn apply_change(
+        &self,
+        online: &Online,
+        chat: &str,
+        by: &str,
+        at: i64,
+        change: &Change,
+    ) -> Result<()> {
+        let Change { id, text } = change;
+        let file = self.chat_file(online, chat)?;
+        let unread = self.account(online, |a| a.chats.get(chat).map_or(0, |chat| chat.unread));
+        let (fresh, new) = {
+            let mut history = self.vault()?.history.lock();
+            let last = history.page(&file, None, unread as usize)?.messages;
+            let new = last.iter().any(|one| one.id == *id && one.from != online.user);
+            (history.change(&file, *id, by, at, text.as_deref())?, new)
+        };
+        let Some(message) = fresh else { return Ok(()) };
+        let (base, place) = (online.base.clone(), chat.to_owned());
+        if let Some(text) = text {
+            self.change_account(online, |account| {
+                let parcels = account.outbox.iter_mut().filter(|parcel| parcel.id == *id);
+                parcels.for_each(|parcel| parcel.retext(text));
+            })?;
+            self.emit(Event::Changed { base, chat: place, message });
+        } else {
+            self.drop_file(online, *id)?;
+            self.change_account(online, |account| {
+                account.outbox.retain(|parcel| parcel.id != *id);
+                if let Some(chat) = account.chats.get_mut(chat).filter(|_| new) {
+                    chat.unread = chat.unread.saturating_sub(1);
+                }
+            })?;
+            self.emit(Event::Gone { base, chat: place, ids: vec![*id] });
+        }
+        self.touch();
         Ok(())
     }
 
@@ -695,6 +813,9 @@ impl Core {
             }
             _ => return Ok(()),
         };
+        if let Some(change) = &note.change {
+            return self.adopt_change(online, &chat, &letter.from, letter.at, change);
+        }
         self.learn_timer(online, &chat, &letter.from, letter.at, &note)?;
         let late = now() - letter.at > LATE;
         let message = message(letter.id, &letter.from, letter.at, note, letter.device);
@@ -732,6 +853,14 @@ impl Core {
         let Envelope { id, from, at, .. } = &letter;
         let plain = |body| Message::new(*id, from, *at, body);
         let message = match Self::open_letter(online, device, &letter, key) {
+            Ok(Letter::Text(Note { change: Some(change), .. })) => {
+                // У незнакомца, который ещё ничего не написал, и править нечего.
+                let known = letter.channel.is_some() || person.contact || person.asks;
+                if known {
+                    self.adopt_change(online, &chat, from, *at, &change)?;
+                }
+                return Ok(());
+            }
             Ok(Letter::Text(note)) => {
                 self.learn_timer(online, &chat, from, *at, &note)?;
                 message(*id, from, *at, note, letter.device.clone())
