@@ -279,6 +279,61 @@ async fn home_server_is_reached_from_a_strict_network() {
     boris.close();
 }
 
+/// Ссылка на сервер есть у одного: он дома рядом с ним. Второй в мобильной сети и о сервере не знает,
+/// но поговорить они могут. Каждый — в своём процессе, `NEAR=1 tests/strict.sh` запускает обоих.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn friend_without_a_link_comes_as_a_guest() {
+    let (Ok(side), Ok(share)) = (std::env::var("P2CALL_SIDE"), std::env::var("P2CALL_SHARE"))
+    else {
+        return;
+    };
+    let Some((nodes, link)) = strict() else { return };
+    let home = side == "home";
+    let name = if home { "Анна" } else { "Борис" };
+    let mut app = App::with(home::folder(), name, (nodes, home::port()));
+    app.core.start_open(name).unwrap();
+    app.until("связь", |view| view.online).await;
+    let friend = if home {
+        // «Всегда через сервер»: прямая дорога не должна выручить.
+        let always = std::env::var("P2CALL_ALWAYS").is_ok();
+        app.core.set_media(OPEN, Some(MediaServer { always, ..link })).await.unwrap();
+        std::fs::write(share, app.core.make_link().unwrap().text).unwrap();
+        app.core.answer_meet(&app.ask().await.id, true).unwrap();
+        app.friend("Борис").await
+    } else {
+        let end = Instant::now() + Duration::from_secs(30);
+        let link = loop {
+            match std::fs::read_to_string(&share) {
+                Ok(link) if !link.is_empty() => break link,
+                _ => assert!(Instant::now() < end, "ссылки нет"),
+            }
+            sleep(Duration::from_millis(200)).await;
+        };
+        app.core.use_link(&link).unwrap();
+        app.core.answer_meet(&app.ask().await.id, true).unwrap();
+        app.friend("Анна").await
+    };
+    let start = Instant::now();
+    if home {
+        app.say(&friend, "ты где").await;
+        app.hears(&friend, "в дороге").await;
+        println!("{name}: письма за {:?}", start.elapsed());
+        app.core.voice().call(OPEN, &friend).await.unwrap();
+    } else {
+        app.hears(&friend, "ты где").await;
+        app.say(&friend, "в дороге").await;
+        app.until_state("звонок", |state, _| state.incoming.is_some()).await;
+        app.core.voice().accept().await.unwrap();
+    }
+    let start = Instant::now();
+    app.until_state("разговор", |state, _| talking(state)).await;
+    println!("{name}: разговор за {:?}", start.elapsed());
+    sleep(Duration::from_secs(15)).await;
+    assert!(talking(&app.core.state()), "{name}: разговор оборвался");
+    println!("{name}: разговор держится");
+    app.close();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_goes_along_the_road() {
     use p2c_cast::*;

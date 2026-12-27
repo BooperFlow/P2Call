@@ -21,6 +21,7 @@ pub use host::{Guest, Host, HostEvent};
 pub use join::{Found, Place, Reach, Refused, ask};
 pub use road::{Call, Crossing, Far, Road};
 pub use viewer::{Viewer, ViewerEvent};
+pub use wire::guest_login;
 
 use anyhow::Result;
 use p2c_crypto::Sealer;

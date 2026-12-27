@@ -120,19 +120,9 @@ impl Inputs {
 
     /// Подписи каналов: сначала свои, потом соседей. Пусто — хватит и номера.
     pub fn names(&self) -> Vec<String> {
-        if self.others.is_empty() {
-            return vec![String::new(); self.own()];
-        }
         let all = std::iter::once(&self.main).chain(&self.others);
-        all.flat_map(|one| {
-            let name = short(one);
-            let count = one.channel_map.num_channels();
-            (1..=count).map(move |number| match count {
-                1 => name.clone(),
-                _ => format!("{name} · {number}"),
-            })
-        })
-        .collect()
+        let named = |one| (short(one), usize::from(one.channel_map.num_channels()));
+        crate::channels::labels(&all.map(named).collect::<Vec<_>>())
     }
 }
 

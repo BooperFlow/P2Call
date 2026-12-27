@@ -102,7 +102,9 @@ pub struct VoiceProcessing {
     /// Порог гейта подбирается сам по уровню фона.
     pub gate_auto: bool,
     pub gate_threshold_db: f32,
-    pub auto_gain: bool,
+    /// До 0.17 настройка звалась `auto_gain` и была включена у всех. Теперь её включают сами, поэтому
+    /// прежнее значение не читаем.
+    pub even_volume: bool,
     pub compressor: bool,
     /// Тембр: низ, середина, верх, дБ.
     pub bass_db: f32,
@@ -146,7 +148,7 @@ impl Preset {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Clear => "Подходит почти всем: убирает шум и выравнивает громкость",
+            Self::Clear => "Подходит почти всем: убирает шум, а голос не трогает",
             Self::Noisy => "Кафе, улица, вентилятор: шумодав на максимум",
             Self::Gaming => "Глушит механическую клавиатуру и мышь между фразами",
             Self::Speakers => "Звук идёт из колонок: упор на подавление эха",
@@ -164,7 +166,7 @@ impl Preset {
             gate: false,
             gate_auto: true,
             gate_threshold_db: -45.0,
-            auto_gain: true,
+            even_volume: false,
             compressor: false,
             bass_db: 0.0,
             presence_db: 0.0,
@@ -186,7 +188,6 @@ impl Preset {
                 echo_cancellation: false,
                 noise: NoiseSuppression::Standard,
                 high_pass_hz: 60.0,
-                auto_gain: false,
                 compressor: true,
                 bass_db: 2.0,
                 presence_db: 3.0,
@@ -197,7 +198,6 @@ impl Preset {
                 echo_cancellation: false,
                 noise: NoiseSuppression::Off,
                 high_pass_hz: 0.0,
-                auto_gain: false,
                 ..base
             },
         }

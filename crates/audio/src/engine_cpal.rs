@@ -18,7 +18,7 @@ use crate::{FRAME, Resampler, SAMPLE_RATE, devices, to_i16};
 
 pub(super) enum Capture {
     Stream {
-        _stream: cpal::Stream,
+        _streams: Vec<cpal::Stream>,
         _worker: Option<Worker>,
     },
     /// Микрофон, а с ним и остальные входы его карты.
@@ -140,17 +140,8 @@ fn open_card(
     let mut others = Vec::new();
     for source in &inputs.others {
         let count = usize::from(source.channel_map.num_channels());
-        let (mut producer, neighbour) = neighbour(rate as usize, count);
-        let accept = move |samples: &[f32]| {
-            for group in samples.chunks_exact(count) {
-                if producer.slots() < count {
-                    break;
-                }
-                for sample in group {
-                    let _ = producer.push(*sample);
-                }
-            }
-        };
+        let (mut feed, neighbour) = neighbour(rate as usize, count);
+        let accept = move |samples: &[f32]| feed.accept(samples);
         // Сосед необязателен: без него микрофон всё равно работает.
         let lost = |error: String| tracing::debug!("соседний вход: {error}");
         match pulse::record(client, source, rate, accept, lost) {
@@ -182,10 +173,32 @@ struct Neighbour {
     ready: bool,
 }
 
-#[cfg(target_os = "linux")]
-fn neighbour(rate: usize, channels: usize) -> (rtrb::Producer<f32>, Neighbour) {
+/// Сторона драйвера у соседнего входа.
+struct Feed {
+    producer: rtrb::Producer<f32>,
+    channels: usize,
+}
+
+impl Feed {
+    fn accept<T: SizedSample>(&mut self, data: &[T])
+    where
+        f32: FromSample<T>,
+    {
+        for group in data.chunks_exact(self.channels) {
+            if self.producer.slots() < self.channels {
+                break;
+            }
+            for sample in group {
+                let _ = self.producer.push(f32::from_sample_(*sample));
+            }
+        }
+    }
+}
+
+fn neighbour(rate: usize, channels: usize) -> (Feed, Neighbour) {
     let (producer, samples) = rtrb::RingBuffer::new((rate / 5 * channels).max(1));
-    (producer, Neighbour { samples, channels, cushion: rate / 100 * channels, ready: false })
+    let waiting = Neighbour { samples, channels, cushion: rate / 100 * channels, ready: false };
+    (Feed { producer, channels }, waiting)
 }
 
 impl Neighbour {
@@ -259,6 +272,67 @@ impl Drop for Worker {
     }
 }
 
+/// Открывает вход в том виде, в каком его отдаёт драйвер, и сразу запускает.
+macro_rules! listen {
+    ($device:expr, $config:expr, $format:expr, $sink:ident, $error:expr) => {
+        listen!($device, $config, $format, $sink, $error;
+            F32 => f32, F64 => f64, I16 => i16, I32 => i32, U8 => u8, U16 => u16, I24 => cpal::I24)
+    };
+    ($device:expr, $config:expr, $format:expr, $sink:ident, $error:expr;
+        $($name:ident => $type:ty),*) => {
+        match $format {
+            $(SampleFormat::$name => $device.build_input_stream(
+                $config,
+                move |data: &[$type], _: &_| $sink.accept(data),
+                $error,
+                None,
+            ).map_err(anyhow::Error::from),)*
+            other => Err(anyhow!("формат {other} не поддерживается")),
+        }
+        .and_then(|stream| {
+            stream.play()?;
+            Ok(stream)
+        })
+    };
+}
+
+type Card = (Vec<cpal::Stream>, Vec<Neighbour>, Vec<(String, usize)>);
+
+/// Открывает остальные входы карты; какой не открылся, без того и обойдёмся.
+#[cfg(windows)]
+fn open_neighbours(device: &cpal::Device, rate: u32, own: usize) -> Card {
+    let (mut streams, mut others) = (Vec::new(), Vec::new());
+    let mut names = vec![(devices::short(device), own)];
+    for one in devices::neighbours(device) {
+        let Ok(supported) = one.default_input_config() else { continue };
+        let format = supported.sample_format();
+        let config = low_latency(supported);
+        let count = usize::from(config.channels);
+        // Часы у карты одни, другой бывает только настройка этого входа в Windows.
+        if count == 0 || config.sample_rate != rate {
+            tracing::info!("соседний вход работает на другой частоте");
+            continue;
+        }
+        let (mut feed, neighbour) = neighbour(rate as usize, count);
+        let error = |error: cpal::Error| tracing::debug!("соседний вход: {error}");
+        match listen!(one, config, format, feed, error) {
+            Ok(stream) => {
+                streams.push(stream);
+                others.push(neighbour);
+                names.push((devices::short(&one), count));
+            }
+            Err(error) => tracing::debug!("соседний вход: {error:#}"),
+        }
+    }
+    (streams, others, names)
+}
+
+/// Без звукового сервера ALSA отдаёт карту целиком.
+#[cfg(not(windows))]
+fn open_neighbours(_: &cpal::Device, _: u32, own: usize) -> Card {
+    (Vec::new(), Vec::new(), vec![(String::new(), own)])
+}
+
 /// Открывает захват и отдаёт кадры по 10 мс с `out_channels` каналами, 48 кГц.
 fn open_capture(
     device: &cpal::Device,
@@ -276,29 +350,19 @@ fn open_capture(
         bail!("устройство не сообщило число каналов");
     }
 
-    if let Some((shared, id)) = &microphone {
-        shared.channels.opened(id.as_deref(), channels, vec![String::new(); channels]);
-    }
+    let (mut streams, others) = match &microphone {
+        Some((shared, id)) => {
+            let (streams, others, names) = open_neighbours(device, rate, channels);
+            shared.channels.opened(id.as_deref(), channels, crate::channels::labels(&names));
+            (streams, others)
+        }
+        None => Default::default(),
+    };
     let mix = microphone.map(|(shared, _)| shared);
-    let (mut sink, worker) = pipe(rate, channels, out_channels, role, mix, Vec::new(), deliver)?;
+    let (mut sink, worker) = pipe(rate, channels, out_channels, role, mix, others, deliver)?;
     let error = on_stream_error(commands.clone(), role);
-    macro_rules! build {
-        ($($format:ident => $type:ty),*) => {
-            match format {
-                $(SampleFormat::$format => device.build_input_stream(
-                    config,
-                    move |data: &[$type], _: &_| sink.accept(data),
-                    error,
-                    None,
-                )?,)*
-                other => bail!("формат {other} не поддерживается"),
-            }
-        };
-    }
-    let stream = build!(F32 => f32, F64 => f64, I16 => i16, I32 => i32, U8 => u8, U16 => u16,
-        I24 => cpal::I24);
-    stream.play()?;
-    Ok(Capture::Stream { _stream: stream, _worker: Some(worker) })
+    streams.push(listen!(device, config, format, sink, error)?);
+    Ok(Capture::Stream { _streams: streams, _worker: Some(worker) })
 }
 
 /// Путь от драйвера к обработке: одна сторона складывает звук в кольцо, другая режет на кадры.
@@ -435,7 +499,7 @@ pub(super) fn open_output(
     let stream = build!(F32 => f32, F64 => f64, I16 => i16, I32 => i32, U8 => u8, U16 => u16,
         I24 => cpal::I24);
     stream.play()?;
-    Ok((actual, Capture::Stream { _stream: stream, _worker: None }))
+    Ok((actual, Capture::Stream { _streams: vec![stream], _worker: None }))
 }
 
 struct PlaybackSource {

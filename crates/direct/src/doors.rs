@@ -1,6 +1,6 @@
 //! Адреса, по которым до нас можно достучаться.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -27,6 +27,28 @@ pub struct Plan {
     pub relay: Option<RelayServer>,
     /// Ходить только через него: собеседник тогда не увидит нашего адреса.
     pub only_relay: bool,
+    /// Пропуск к нему для собеседника.
+    pub guest: Option<GuestPass>,
+}
+
+/// Временный пропуск на наш медиасервер. Без него собеседник из строгой сети не дошёл бы до сервера,
+/// который стоит за закрытым роутером. Передаётся только внутри запечатанного приглашения.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestPass {
+    pub user: String,
+    pub password: String,
+    pub at: SocketAddrV4,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub six: Option<SocketAddrV6>,
+    /// Сеть сервера меняет порт для каждого нового адреса.
+    #[serde(default)]
+    pub hard: bool,
+}
+
+impl std::fmt::Debug for GuestPass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GuestPass")
+    }
 }
 
 /// Что сказать собеседнику, чтобы он до нас достучался.
@@ -40,6 +62,9 @@ pub struct Way {
     /// Какие из адресов `to` — у посредника: они на крайний случай.
     #[serde(default)]
     pub relays: Vec<SocketAddr>,
+    /// Как зайти на наш медиасервер, если прямой дороги нет. Понимают с 0.17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<GuestPass>,
 }
 
 impl From<Vec<SocketAddr>> for Way {
@@ -55,6 +80,7 @@ pub struct Doors {
     pub(crate) relay: Option<Relay>,
     pub(crate) hard: bool,
     pub(crate) direct: bool,
+    guest: Option<GuestPass>,
     pub addresses: Vec<SocketAddr>,
 }
 
@@ -78,7 +104,9 @@ impl Doors {
             bail!("система не дала открыть сокет");
         }
         let direct = !plan.only_relay;
-        let mut doors = Self { wires, relay: None, hard: false, direct, addresses: Vec::new() };
+        let guest = plan.guest.clone();
+        let mut doors =
+            Self { wires, relay: None, hard: false, direct, guest, addresses: Vec::new() };
         let relay = async {
             let server = plan.relay.as_ref()?;
             Relay::open(server).await.inspect_err(|error| tracing::info!("{error:#}")).ok()
@@ -115,7 +143,22 @@ impl Doors {
             to: self.addresses.clone(),
             hard: Some(self.hard),
             relays: self.relay.iter().map(|relay| relay.address).collect(),
+            guest: self.pass().cloned(),
         }
+    }
+
+    /// Видит ли собеседник наш адрес.
+    pub fn is_direct(&self) -> bool {
+        self.direct
+    }
+
+    pub fn has_relay(&self) -> bool {
+        self.relay.is_some()
+    }
+
+    /// Пропуск имеет смысл, только если мы сами ждём на сервере.
+    pub(crate) fn pass(&self) -> Option<&GuestPass> {
+        self.guest.as_ref().filter(|_| self.relay.is_some())
     }
 
     fn add(&mut self, address: SocketAddr) {

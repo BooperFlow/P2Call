@@ -21,8 +21,8 @@ mod spoil;
 
 pub use bridge::Bridge;
 pub use bulk::{FileId, Gone, PIECE, Portion, Wish};
-pub use doors::{Doors, Plan, Way, home};
-pub use link::{Carrier, Event, Giver, Link, Receipt};
+pub use doors::{Doors, GuestPass, Plan, Way, home};
+pub use link::{Carrier, Detour, Event, Giver, Link, Receipt};
 pub use near::{Near, Scope};
 pub use p2c_crypto::Tunnel;
 pub use relay::{Relay, RelayServer};

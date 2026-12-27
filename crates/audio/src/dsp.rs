@@ -71,7 +71,7 @@ impl VoiceChain {
         });
         self.auto_gain.apply_config(Config {
             pipeline: pipeline(),
-            gain_controller2: settings.auto_gain.then(|| GainController2 {
+            gain_controller2: settings.even_volume.then(|| GainController2 {
                 adaptive_digital: Some(AdaptiveDigital {
                     max_gain_db: 30.0,
                     initial_gain_db: 6.0,
@@ -135,7 +135,7 @@ impl VoiceChain {
         }
         self.voice.process(self.settings.noise, frame);
         let speaking = !only_speech || self.speech.process(frame);
-        if self.settings.auto_gain {
+        if self.settings.even_volume {
             let source = *frame;
             let _ = self.auto_gain.process_capture_f32(&[&source], &mut [frame]);
         }
@@ -520,7 +520,7 @@ mod tests {
             [(Standard, 12.0, 12.0), (Neural, 30.0, 20.0), (Maximum, 30.0, 20.0)]
         {
             let settings =
-                VoiceProcessing { noise: mode, auto_gain: false, ..Preset::Clear.processing() };
+                VoiceProcessing { noise: mode, even_volume: false, ..Preset::Clear.processing() };
             for (name, smoothing, scale, expected) in
                 [("комната", 0.1, 0.15, room_db), ("шипение", 1.0, 0.005, hiss_db)]
             {
@@ -587,7 +587,7 @@ mod tests {
         let settings = VoiceProcessing {
             echo_cancellation: true,
             noise: NoiseSuppression::Off,
-            auto_gain: false,
+            even_volume: false,
             high_pass_hz: 0.0,
             ..Preset::Speakers.processing()
         };

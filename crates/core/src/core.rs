@@ -23,7 +23,7 @@ use crate::lock::Watch;
 use crate::model::*;
 use crate::open::{OPEN, Rendezvous};
 use crate::post::Post;
-use crate::road::Media;
+use crate::road::{Media, Visits};
 use crate::shelf::{Disk, Folders, Shelf};
 use crate::store::{Account, Cues, Nav, Person, Settings, Store, Trust};
 use crate::voice::Voice;
@@ -137,6 +137,8 @@ pub(crate) struct Online {
     pub roads: Arc<Notify>,
     /// Свой медиасервер.
     pub media: Mutex<Media>,
+    /// Дороги к медиасерверам собеседников.
+    pub visits: Mutex<Visits>,
     /// STUN- и TURN-серверы владельца базы; пусто — общедоступные.
     pub ice: RwLock<Vec<IceServer>>,
     /// Пора сверить знакомых с сервером.
@@ -181,6 +183,7 @@ impl Online {
             lorry: Arc::default(),
             roads: Arc::default(),
             media: Mutex::default(),
+            visits: Mutex::default(),
             ice: RwLock::default(),
             contacts: Arc::default(),
             servers: Arc::default(),

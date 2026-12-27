@@ -39,6 +39,8 @@ export function form(title, parts, submit, onsubmit) {
       button.disabled = false;
     },
   }, parts, problem, h("div.actions", button)));
+  // Вписывать нечего — значит, Enter сразу подтверждает.
+  if (![...dialog.querySelectorAll("input:not([type=checkbox], [type=range]), textarea")].some((field) => field.checkVisibility())) button.focus();
   return dialog;
 }
 
@@ -48,7 +50,10 @@ export const button = (label, onclick, extra = "") => h("button.button", { type:
 export function confirmed(title, about, yes, kind = "danger") {
   return new Promise((resolve) => {
     let answer = false;
-    const dialog = open(title, [h("p.soft", about), h("div.actions", button(tr("Отмена"), () => dialog.close()), button(yes, () => { answer = true; dialog.close(); }, kind))], { onclose: () => resolve(answer) });
+    const agree = button(yes, () => { answer = true; dialog.close(); }, kind);
+    const dialog = open(title, [h("p.soft", about), h("div.actions", button(tr("Отмена"), () => dialog.close()), agree)], { onclose: () => resolve(answer) });
+    // Опасное по Enter не делаем.
+    if (kind === "main") agree.focus();
   });
 }
 

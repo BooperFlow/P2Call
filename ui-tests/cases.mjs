@@ -1945,7 +1945,8 @@ export default {
     await page.click("dialog button", "Отмена");
     await page.until("window.mock.calls.some(([n]) => n === 'drop_dropped')");
     await page.run(drop);
-    await page.click("dialog button", "Отправить");
+    await page.until("document.activeElement?.closest('dialog') && document.activeElement.textContent === 'Отправить'", "Enter отправит файлы");
+    await page.run("void document.activeElement.click()");
     await page.until("window.mock.calls.some(([n]) => n === 'send_dropped')");
     await page.run(`(async () => {
       const canvas = Object.assign(document.createElement("canvas"), { width: 60, height: 40 });
@@ -1957,7 +1958,8 @@ export default {
     await page.until("!!document.querySelector('dialog .preview')", "вставка замечена");
     await page.until("document.querySelector('dialog .preview')?.naturalWidth === 60");
     await page.shot("paste");
-    await page.click("dialog button[type=submit]", "Отправить");
+    assert.equal(await page.run("document.activeElement.type === 'submit' && document.activeElement.textContent"), "Отправить", "Enter отправит фото");
+    await page.run("void document.activeElement.click()");
     await page.until("window.mock.calls.some(([n]) => n === 'send_picture')");
     const [sent] = await page.called("send_picture");
     assert.ok(sent.data.startsWith("iVBOR") && sent.chat === "dm:anna");

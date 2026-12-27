@@ -72,7 +72,7 @@
   ];
   const view = (phase, size, more) => ({ phase, size, done: 0, speed: 0, giving: null, saved: false, ...more });
   const files = { ph: view("here", 5400000), pw: view("loading", 5400000, { done: 2700000, speed: 900000 }), f1: view("offered", 7.5e9), f2: view("here", 48000, { saved: true }) };
-  const processing = { equalizer: Array(10).fill(0), input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true, gate_threshold_db: -45, auto_gain: true, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0 };
+  const processing = { equalizer: Array(10).fill(0), input_gain_db: 0, echo_cancellation: true, noise: "neural", high_pass_hz: 80, gate: false, gate_auto: true, gate_threshold_db: -45, even_volume: false, compressor: false, bass_db: 0, presence_db: 0, treble_db: 0 };
   let settings = {
     design: { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", own: [] },
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false, channels: {}, output_equalizer: Array(10).fill(0) },

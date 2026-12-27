@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -11,12 +13,15 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use crate::bulk::{Fetch, FileId, PIECE, Portion, Request, Wish};
 use crate::doors::{Doors, Way};
+use crate::relay::Relay;
 use crate::swarm::Swarm;
 
 /// Сколько искать дорогу друг к другу.
 const KNOCKING: Duration = Duration::from_secs(12);
 /// То же, если порт приходится подбирать.
 const GUESSING: Duration = Duration::from_secs(26);
+/// То же, если один из нас идёт на медиасервер другого по пропуску.
+const VISITING: Duration = Duration::from_secs(32);
 /// Сначала пробуем по-простому.
 const PLAIN: Duration = Duration::from_millis(900);
 /// Сколько портов перебираем за один раз и как далеко от увиденных ищем в первую очередь.
@@ -102,7 +107,17 @@ enum Order {
     Refuse(u32),
     Carry(Vec<u8>),
     Check,
+    Detour(Box<(Relay, Stay)>),
     Close,
+}
+
+/// Дорога к чужому медиасерверу: пока она у нас, она не закроется.
+struct Stay(#[expect(dead_code, reason = "нужна только целой")] Box<dyn Send>);
+
+impl std::fmt::Debug for Stay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stay")
+    }
 }
 
 /// Откуда пакет пришёл или через что уйдёт.
@@ -114,7 +129,7 @@ enum Via {
 }
 
 /// Закрывается, когда его отпускают.
-pub struct Link(mpsc::UnboundedSender<Order>);
+pub struct Link(mpsc::UnboundedSender<Order>, Arc<AtomicBool>);
 
 impl Link {
     /// Начинает искать дорогу к `addresses`. О происходящем рассказывает `tell`; последним
@@ -126,14 +141,24 @@ impl Link {
         tell: impl Fn(Event) + Send + 'static,
     ) -> Self {
         let (orders, inbox) = mpsc::unbounded_channel();
-        let Way { to, hard, relays } = way.into();
+        let Way { to, hard, relays, guest } = way.into();
         let addresses = to.into_iter().filter(reachable).take(MAX_ADDRESSES).collect::<Vec<_>>();
         let weak = orders.downgrade();
+        let ready = Arc::new(AtomicBool::new(false));
+        let up = ready.clone();
         tokio::spawn(async move {
             let now = Instant::now();
             // Подбирать порт есть смысл, только если меняется он у одного: двое не встретятся.
             let guess = hard.is_some_and(|hard| hard != doors.hard) && doors.direct;
+            let visiting = guest.is_some() || doors.pass().is_some();
             let mut work = Work {
+                patience: match guess {
+                    _ if visiting => VISITING,
+                    true => GUESSING,
+                    false => KNOCKING,
+                },
+                ready,
+                stay: None,
                 guess: guess.then(|| Guess::new(&addresses, &relays)),
                 swarm: None,
                 doors,
@@ -164,7 +189,7 @@ impl Link {
             }
             (work.tell)(Event::Down { reached: work.up });
         });
-        Self(orders)
+        Self(orders, up)
     }
 
     /// Ставит сообщение в очередь. Метка вернётся в [`Event::Delivered`].
@@ -188,6 +213,11 @@ impl Link {
         let _ = self.0.send(Order::Check);
     }
 
+    /// То, чем открывают обход через медиасервер собеседника.
+    pub fn detour(&self) -> Detour {
+        Detour(self.0.downgrade(), self.1.clone())
+    }
+
     /// То, чем отправляют пакеты звонка.
     pub fn carrier(&self) -> Carrier {
         Carrier(self.0.downgrade())
@@ -196,6 +226,23 @@ impl Link {
     /// То, чем отвечают на просьбы: его можно отдать другому потоку, пока он читает диск.
     pub fn giver(&self) -> Giver {
         Giver(self.0.downgrade())
+    }
+}
+
+/// Обход через медиасервер; соединение собой не удерживает.
+pub struct Detour(mpsc::WeakUnboundedSender<Order>, Arc<AtomicBool>);
+
+impl Detour {
+    /// Нужен ли он: соединение ещё ищет дорогу.
+    pub fn is_wanted(&self) -> bool {
+        self.0.upgrade().is_some() && !self.1.load(Ordering::Relaxed)
+    }
+
+    /// Даёт соединению место на сервере. `stay` живёт столько же, сколько само соединение.
+    pub fn open(&self, relay: Relay, stay: impl Send + 'static) {
+        if let Some(orders) = self.0.upgrade() {
+            let _ = orders.send(Order::Detour(Box::new((relay, Stay(Box::new(stay))))));
+        }
     }
 }
 
@@ -304,6 +351,12 @@ struct Work {
     /// Какие из них — у посредника собеседника.
     relays: Vec<SocketAddr>,
     guess: Option<Guess>,
+    /// Сколько искать дорогу.
+    patience: Duration,
+    /// Нашлась ли она: это видно и снаружи.
+    ready: Arc<AtomicBool>,
+    /// Держит дорогу к чужому медиасерверу.
+    stay: Option<Stay>,
     swarm: Option<Swarm>,
     /// Адрес, с которого нам ответили, и через что ему писать.
     path: Option<(Via, SocketAddr)>,
@@ -342,6 +395,8 @@ impl Work {
             for address in &self.addresses {
                 relay.permit(address.ip());
             }
+            // Гость встанет на том же сервере рядом с нами.
+            relay.permit(relay.address.ip());
         }
         loop {
             let [one, two, three] = &mut buffers;
@@ -373,6 +428,15 @@ impl Work {
                         if self.up && self.doubt.is_none() {
                             self.doubt = Some(Instant::now());
                             self.say(&[PING]).await?;
+                        }
+                    }
+                    Some(Order::Detour(detour)) => {
+                        let (mut relay, stay) = *detour;
+                        if !self.up {
+                            for address in &self.addresses {
+                                relay.permit(address.ip());
+                            }
+                            (self.doors.relay, self.stay) = (Some(relay), Some(stay));
                         }
                     }
                     Some(Order::Close) | None => {
@@ -446,8 +510,7 @@ impl Work {
         if let Some(relay) = &mut self.doors.relay {
             relay.beat(now).await?;
         }
-        let patience = if self.guess.is_some() { GUESSING } else { KNOCKING };
-        let searching = now - self.started <= patience;
+        let searching = now - self.started <= self.patience;
         if searching && (!self.up || self.is_weak()) {
             self.knock(now).await?;
         }
@@ -651,6 +714,7 @@ impl Work {
                 }
                 if !self.up {
                     self.up = true;
+                    self.ready.store(true, Ordering::Relaxed);
                     self.busy = Instant::now();
                     (self.tell)(Event::Up);
                     self.launch().await?;

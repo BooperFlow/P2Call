@@ -88,6 +88,15 @@ pub fn viewer_key(password: &str, group: &[u8; 16]) -> [u8; 32] {
     mac(password.as_bytes(), &[b"p2call viewer", group])
 }
 
+/// Временный пропуск по чужой ссылке: логин и пароль на день `day`. Саму ссылку по ним не узнать.
+/// Сервер принимает вчерашний, сегодняшний и завтрашний.
+pub fn guest_login(user: &str, password: &str, day: u64) -> (String, String) {
+    let user = format!("{user}~{day}");
+    let mark = mac(password.as_bytes(), &[b"p2call guest", user.as_bytes()]);
+    let password = mark[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    (user, password)
+}
+
 pub fn address(data: &[u8]) -> Option<SocketAddrV4> {
     let ip = Ipv4Addr::from(*data.first_chunk::<4>()?);
     let port = u16::from_be_bytes(*data.get(4..)?.first_chunk()?);
@@ -161,4 +170,19 @@ impl<'a> Piece<'a> {
 /// Насколько `one` впереди `two`: счёт пакетов идёт по кругу.
 pub fn ahead(one: u32, two: u32) -> i32 {
     one.wrapping_sub(two) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// То же число проверяет и сервер: pass_test.go.
+    #[test]
+    fn pass_is_the_same_on_the_server() {
+        let (user, password) = guest_login("p2call", "test-password", 20000);
+        assert_eq!(
+            (user.as_str(), password.as_str()),
+            ("p2call~20000", "40f68c11394f95674d0262ee1db1081c")
+        );
+    }
 }

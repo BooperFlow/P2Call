@@ -1392,7 +1392,11 @@ impl Core {
             };
             peer.modern = way.hard.is_some();
             peer.fitting = Fitting::default();
+            let guest = way.guest.clone().zip(self.visits_in(online, device, &doors));
             let link = Link::start(doors, tunnel, way, tell);
+            if let Some((guest, wait)) = guest {
+                self.visit(online, guest, wait, link.detour());
+            }
             if lane == Lane::Files {
                 self.serve(online, &peer.user, link.giver(), wishes);
             }

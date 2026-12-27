@@ -94,7 +94,7 @@ fn settings(input: &str, output: &str, mix: Option<&[f32]>) -> AudioSettings {
         processing: VoiceProcessing {
             noise: NoiseSuppression::Off,
             echo_cancellation: false,
-            auto_gain: false,
+            even_volume: false,
             gate: false,
             compressor: false,
             high_pass_hz: 0.0,

@@ -109,6 +109,30 @@ fn describe(device: &cpal::Device, default: Option<&str>) -> Option<AudioDevice>
     Some(AudioDevice { is_default: default == Some(id.as_str()), id, name })
 }
 
+/// Остальные входы той же карты: Windows показывает каждую пару входов SSL, Focusrite и других
+/// отдельным микрофоном, а драйвер у них один.
+#[cfg(windows)]
+pub(crate) fn neighbours(main: &cpal::Device) -> Vec<cpal::Device> {
+    let card = |one: &cpal::Device| one.description().ok()?.driver().map(str::to_owned);
+    let (Some(wanted), id) = (card(main), id_of(main)) else { return Vec::new() };
+    let Ok(all) = cpal::default_host().input_devices() else { return Vec::new() };
+    let mut found: Vec<_> = all
+        .filter(|one| card(one).as_ref() == Some(&wanted) && id_of(one) != id)
+        .map(|one| (short(&one), one))
+        .collect();
+    found.sort_by(|one, two| one.0.cmp(&two.0));
+    found.into_iter().map(|(_, one)| one).collect()
+}
+
+/// Название входа без названия карты: «Input 3-4 (SSL 12)» — это «Input 3-4».
+#[cfg(windows)]
+pub(crate) fn short(device: &cpal::Device) -> String {
+    let Ok(about) = device.description() else { return String::new() };
+    let card = about.driver().map(|card| format!("({card})"));
+    let name = card.and_then(|card| about.name().strip_suffix(card.as_str()));
+    name.map(str::trim).filter(|name| !name.is_empty()).unwrap_or(about.name()).to_owned()
+}
+
 /// Ищет устройство; пропавшее подменяется устройством по умолчанию.
 pub(crate) fn find(id: Option<&str>, input: bool) -> Option<cpal::Device> {
     let host = cpal::default_host();

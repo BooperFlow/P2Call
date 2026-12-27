@@ -4,21 +4,21 @@
 //! разговора к каждому собеседнику ведёт ещё и прямое соединение, такое же, как для писем, и
 //! движок пользуется им, если его собственный путь не нашёлся.
 
-use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr, SocketAddrV4};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use p2c_calls::IceServer;
 use p2c_cast::{Crossing, Far, Place, Reach, Refused};
-use p2c_direct::{Bridge, Plan, Relay, RelayServer};
+use p2c_direct::{Bridge, Detour, Doors, GuestPass, Plan, Relay, RelayServer, Scope};
 use p2c_net::{Beacon, Knock, Whereabouts};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::core::{Core, Online};
+use crate::core::{Core, Online, now};
 use crate::mail::Lane;
 
 const QUIET: Duration = Duration::from_secs(3600);
@@ -32,6 +32,14 @@ const NEAR: Duration = Duration::from_millis(400);
 const KNOCK: Duration = Duration::from_secs(10);
 /// Из строгой сети приходится перебирать порты, и это дольше.
 const CROSS: Duration = Duration::from_secs(20);
+/// Сколько пробовать напрямую, прежде чем идти на медиасервер собеседника, и сколько — если есть
+/// свой.
+const VISIT: Duration = Duration::from_millis(2500);
+const VISIT_LATE: Duration = Duration::from_secs(6);
+const VISIT_AGAIN: Duration = Duration::from_secs(45);
+const MAX_VISITS: usize = 32;
+/// Как часто перечитывать записку своего сервера.
+const NOTE: Duration = Duration::from_secs(12 * 3600);
 
 /// Свой медиасервер: любой TURN, например coturn.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -284,6 +292,11 @@ async fn settle(relay: &RelayServer, at: &[SocketAddr]) -> Result<Settled> {
     Ok(Settled { cast: Some(place_of(&relay, places)), relay, road: None, sure: true })
 }
 
+fn is_public(ip: Ipv4Addr) -> bool {
+    let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64;
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || shared)
+}
+
 /// Что об этом показать.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MediaView {
@@ -307,7 +320,18 @@ pub(crate) struct Media {
     looked: Option<Instant>,
     /// Сколько раз подряд он не ответил.
     misses: u32,
+    /// Когда читали записку своего сервера и что в ней было: по ней выписываем пропуска.
+    note: Option<(Instant, Option<Whereabouts>)>,
 }
+
+/// Дорога к чужому медиасерверу. Её держат соединения, которые по ней идут.
+#[derive(Default)]
+pub(crate) struct Visit {
+    road: Weak<p2c_cast::Road>,
+    failed: Option<Instant>,
+}
+
+pub(crate) type Visits = HashMap<String, Arc<tokio::sync::Mutex<Visit>>>;
 
 impl Media {
     pub(crate) fn cast(&self) -> Option<Place> {
@@ -316,6 +340,18 @@ impl Media {
 
     fn by_road(&self) -> bool {
         self.cast.as_ref().is_some_and(|place| place.road)
+    }
+
+    /// Записка устарела: прошло полдня или у сервера уже другой адрес.
+    fn wants_note(&self) -> bool {
+        if self.cast.is_none() {
+            return false;
+        }
+        let Some((when, note)) = &self.note else { return true };
+        let known = self.cast.iter().flat_map(|place| &place.at);
+        let mut public = known.filter(|at| is_public(*at.ip())).peekable();
+        let same = |at: &SocketAddrV4| note.as_ref().is_none_or(|n| n.external == Some(*at));
+        when.elapsed() > NOTE || public.peek().is_some() && !public.any(same)
     }
 
     /// Дорога, если ведёт к этому серверу.
@@ -357,7 +393,22 @@ impl Online {
         }
         media.misses = 0;
         drop(media);
+        // Соединения через чужие серверы проверят себя сами и придут по новой дороге.
+        self.visits.lock().clear();
         self.look_for_media();
+    }
+
+    /// Временный пропуск на наш сервер. Срок у него — день-другой, а ссылку по нему не узнать.
+    fn pass(&self) -> Option<GuestPass> {
+        let media = self.media.lock();
+        let (server, cast) = (media.server.as_ref()?, media.cast.as_ref()?);
+        let note = media.note.as_ref().and_then(|(_, note)| note.as_ref());
+        let known = || cast.at.iter().find(|at| is_public(*at.ip())).copied();
+        let at = note.and_then(|note| note.external).or_else(known)?;
+        let day = now().unsigned_abs() / 86_400_000;
+        let (user, password) = p2c_cast::guest_login(&server.user, &server.password, day);
+        let (six, hard) = note.map(|note| (note.six, note.hard)).unwrap_or_default();
+        Some(GuestPass { user, password, at, six, hard })
     }
 
     /// Медиасервер, которым пользуемся: свой важнее того, что назначил владелец базы.
@@ -396,7 +447,7 @@ impl Online {
                 media.relay.as_ref().filter(same).cloned().unwrap_or(given)
             }),
         };
-        Plan { stun, relay, only_relay }
+        Plan { stun, relay, only_relay, guest: None }
     }
 
     /// Посредники для движка звонков и можно ли ему искать прямой путь.
@@ -492,7 +543,7 @@ impl Core {
         })
     }
 
-    async fn find_media(&self, online: &Arc<Online>) -> Duration {
+    async fn find_media(self: &Arc<Self>, online: &Arc<Online>) -> Duration {
         let Some(server) = online.media_server() else { return QUIET };
         let (since, seen, wait, old) = {
             let mut media = online.media.lock();
@@ -546,7 +597,113 @@ impl Core {
             }
         };
         media.misses = if sure { 0 } else { media.misses + 1 };
+        drop(media);
+        self.refresh_note(online);
         if sure { FRESH } else { AGAIN }
+    }
+
+    /// Перечитывает записку своего сервера, если пора: снаружи он виден иначе, чем из дома.
+    fn refresh_note(self: &Arc<Self>, online: &Arc<Online>) {
+        let mut media = online.media.lock();
+        let Some(server) = media.server.clone().filter(|_| media.wants_note()) else { return };
+        let was = media.note.take().and_then(|(_, note)| note);
+        media.note = Some((Instant::now(), was));
+        let (core, online) = (self.clone(), online.clone());
+        tokio::spawn(async move { core.read_note(&online, server).await });
+    }
+
+    async fn read_note(&self, online: &Online, server: MediaServer) {
+        let nodes: Vec<&str> = self.options.nodes.iter().map(String::as_str).collect();
+        let Ok(beacon) = Beacon::new(&server.user, &server.password) else { return };
+        let Some(note) = beacon.look(&nodes).await else { return };
+        let mut media = online.media.lock();
+        if media.server.as_ref() == Some(&server) {
+            media.note = Some((Instant::now(), Some(note)));
+        }
+    }
+
+    // ---------------------------------------------------------------- в гостях
+
+    /// Через сколько идти на сервер собеседника, если напрямую не вышло. `None` — не идти.
+    pub(crate) fn visits_in(
+        &self,
+        online: &Online,
+        device: &str,
+        doors: &Doors,
+    ) -> Option<Duration> {
+        // Кто прячет адрес, тот и чужому серверу его не покажет.
+        if !doors.is_direct() {
+            return None;
+        }
+        if doors.has_relay() {
+            // Сервер есть у обоих. Навстречу идёт кто-то один, иначе они разойдутся.
+            return online.device().is_some_and(|own| own.as_str() > device).then_some(VISIT_LATE);
+        }
+        Some(VISIT)
+    }
+
+    /// Идёт по пропуску на сервер собеседника и отдаёт соединению место там.
+    pub(crate) fn visit(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        guest: GuestPass,
+        wait: Duration,
+        detour: Detour,
+    ) {
+        if !(is_public(*guest.at.ip()) || matches!(self.options.near, Scope::Computer(_)))
+            || guest.at.port() < 1024
+        {
+            return;
+        }
+        let (core, session) = (Arc::downgrade(self), Arc::downgrade(online));
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let (Some(core), Some(online)) = (core.upgrade(), session.upgrade()) else { return };
+            if !detour.is_wanted() {
+                return;
+            }
+            let come = async {
+                let road = core.guest_road(&online, &guest).await?;
+                let (user, password) = (guest.user.clone(), guest.password.clone());
+                let place = RelayServer { address: road.door().into(), user, password };
+                anyhow::Ok((Relay::open(&place).await?, road))
+            };
+            match come.await {
+                Ok((relay, road)) => detour.open(relay, road),
+                Err(error) => tracing::info!("медиасервер собеседника: {error:#}"),
+            }
+        });
+    }
+
+    /// Дорога к одному серверу одна, сколько бы соединений её ни ждало.
+    async fn guest_road(&self, online: &Online, guest: &GuestPass) -> Result<Arc<p2c_cast::Road>> {
+        let visit = {
+            let mut visits = online.visits.lock();
+            if visits.len() > MAX_VISITS {
+                visits.retain(|_, visit| Arc::strong_count(visit) > 1);
+            }
+            visits.entry(format!("{}@{}", guest.user, guest.at)).or_default().clone()
+        };
+        let mut visit = visit.lock().await;
+        if let Some(road) = visit.road.upgrade().filter(|road| road.alive()) {
+            return Ok(road);
+        }
+        if visit.failed.is_some_and(|when| when.elapsed() < VISIT_AGAIN) {
+            bail!("недавно не ответил");
+        }
+        let GuestPass { user, password, at, six, hard } = guest.clone();
+        let far = Far { at: vec![at], external: Some(at), six, hard };
+        let (nodes, name, secret) = (self.options.nodes.clone(), user.clone(), password.clone());
+        let tell = move |call: p2c_cast::Call| {
+            let p2c_cast::Call { from, six, hard } = call;
+            knock(&nodes, &name, &secret, Knock { from, six, hard, road: true });
+        };
+        let crossing = Crossing { mirrors: self.voice.stun(online), tell: Box::new(tell) };
+        let road = p2c_cast::Road::open(&user, &password, &far, &crossing, CROSS, || {}).await;
+        visit.failed = road.is_err().then(Instant::now);
+        let road = Arc::new(road?);
+        visit.road = Arc::downgrade(&road);
+        Ok(road)
     }
 
     /// Как пробиться к медиасерверу, который стоит за роутером.
@@ -606,7 +763,8 @@ impl Core {
 
     /// Как искать дорогу к этому человеку. Все соединения начинаются отсюда.
     pub(crate) fn plan_for(&self, online: &Online, user: &str) -> Plan {
-        online.plan(self.voice.stun(online), self.shows_address(online, user))
+        let plan = online.plan(self.voice.stun(online), self.shows_address(online, user));
+        Plan { guest: online.pass(), ..plan }
     }
 
     /// То же для движка звонков: посредники и можно ли ему искать прямой путь.
@@ -657,7 +815,11 @@ impl Core {
     }
 
     /// Подключает свой медиасервер, сначала проверив, что он пускает; `None` — отключает.
-    pub async fn set_media(&self, base: &str, server: Option<MediaServer>) -> Result<()> {
+    pub async fn set_media(
+        self: &Arc<Self>,
+        base: &str,
+        server: Option<MediaServer>,
+    ) -> Result<()> {
         let online = self.online(base)?;
         let (relay, cast, road) = match &server {
             Some(server) => {
@@ -675,7 +837,9 @@ impl Core {
         };
         self.change_account(&online, |account| account.media.clone_from(&server))?;
         let (about, looked) = (server.clone(), Some(Instant::now()));
-        *online.media.lock() = Media { server, relay, cast, road, about, looked, misses: 0 };
+        *online.media.lock() =
+            Media { server, relay, cast, road, about, looked, ..Media::default() };
+        self.refresh_note(&online);
         // Прежние соединения шли по прежним правилам.
         online.mail.lock().hang_up(None);
         online.mailbox.notify_one();
@@ -686,7 +850,7 @@ impl Core {
     }
 
     /// Меняет только то, всегда ли ходить через сервер.
-    pub async fn always_media(&self, base: &str, always: bool) -> Result<()> {
+    pub async fn always_media(self: &Arc<Self>, base: &str, always: bool) -> Result<()> {
         let online = self.online(base)?;
         let server = online.media.lock().server.clone().context("Медиасервера здесь нет")?;
         self.set_media(base, Some(MediaServer { always, ..server })).await

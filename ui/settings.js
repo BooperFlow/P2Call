@@ -117,7 +117,7 @@ export async function settings(at) {
       }), about,
       mark(tr("Подавление эха"), tr("Нужно, если звук идёт из колонок"), "echo_cancellation"),
       mark(tr("Молчать между фразами"), tr("Микрофон открывается, только когда вы говорите"), "gate"),
-      mark(tr("Выравнивать громкость"), null, "auto_gain"),
+      mark(tr("Выравнивать громкость"), null, "even_volume"),
       range(tr("Усиление микрофона"), chain, "input_gain_db", { min: -20, max: 20, step: 1, unit: tr(" дБ") }));
     markPreset();
     voiceTone.fill();

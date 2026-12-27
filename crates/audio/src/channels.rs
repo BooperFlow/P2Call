@@ -111,9 +111,31 @@ impl Channels {
     }
 }
 
+/// Подписи каналов: сначала свои, потом соседей. Пусто — хватит и номера.
+pub(crate) fn labels(inputs: &[(String, usize)]) -> Vec<String> {
+    if let [(_, own)] = inputs {
+        return vec![String::new(); *own];
+    }
+    let numbered = |(name, count): &(String, usize)| {
+        let (name, count) = (name.clone(), *count);
+        (1..=count).map(move |number| match count {
+            1 => name.clone(),
+            _ => format!("{name} · {number}"),
+        })
+    };
+    inputs.iter().flat_map(numbered).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_neighbours_need_names() {
+        assert_eq!(labels(&[("Микрофон".into(), 2)]), ["", ""]);
+        let two = [("Входы 1-2".into(), 2), ("Петля".into(), 1)];
+        assert_eq!(labels(&two), ["Входы 1-2 · 1", "Входы 1-2 · 2", "Петля"]);
+    }
 
     #[test]
     fn chosen_channels_become_one_microphone() {
