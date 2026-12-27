@@ -110,7 +110,9 @@ jobs:
       - name: Пакет подключает обновления через apt и убирает их за собой
         run: .github/check-deb.sh target/debug/bundle/deb/*.deb
       - name: Обновление через apt, подмена и чужая подпись
-        run: .github/check-apt.sh
+        run: |
+          sudo apt-get install -yq apt-utils > /dev/null
+          .github/check-apt.sh
       - name: Запустить на пустом столе
         run: |
           sudo apt-get install -y xvfb dbus-x11 imagemagick > /dev/null

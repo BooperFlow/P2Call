@@ -152,6 +152,7 @@ jobs:
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
         run: |
+          sudo apt-get update -q > /dev/null && sudo apt-get install -yq apt-utils > /dev/null
           .github/apt.sh files
           # Подписано ли тем ключом, который уже стоит у людей.
           sed -n '/^Signed-By:/,$p' src-tauri/deb/p2call.sources | sed -e 1d -e 's/^ //' -e 's/^\.$//' > own.asc
