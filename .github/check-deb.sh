@@ -14,6 +14,16 @@ sudo dpkg -i "$deb"
 sudo apt-get remove -yq p2-call
 sudo dpkg -i "$deb"
 [ -e "$list" ]
-sudo apt-get remove -yq p2-call
+sudo apt-get purge -yq p2-call
+[ ! -e "$list" ] && [ ! -e /var/lib/p2call ]
+# С версии, которая ещё не умела обновляться через apt.
+mkdir -p old/DEBIAN
+printf 'Package: p2-call\nVersion: 0.12.0\nArchitecture: amd64\nMaintainer: p2call\nDescription: check\n' > old/DEBIAN/control
+dpkg-deb --root-owner-group -b old old.deb
+sudo dpkg -i old.deb
 [ ! -e "$list" ]
+sudo dpkg -i "$deb"
+[ -e "$list" ]
+sudo apt-get purge -yq p2-call
+rm -r old old.deb
 echo "Источник появляется при установке и исчезает при удалении"

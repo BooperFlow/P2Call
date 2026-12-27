@@ -1,5 +1,12 @@
 #!/bin/sh
 set -e
+list=/etc/apt/sources.list.d/p2call.sources
+gone=/var/lib/p2call/removed
 case "$1" in
-  remove|purge) rm -f /etc/apt/sources.list.d/p2call.sources ;;
+  remove)
+    rm -f "$list"
+    mkdir -p "${gone%/*}"
+    : > "$gone"
+    ;;
+  purge) rm -rf "$list" "${gone%/*}" ;;
 esac
