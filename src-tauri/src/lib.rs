@@ -3,6 +3,7 @@
 mod app;
 mod backup;
 mod carry;
+mod clip;
 mod commands;
 #[cfg(not(target_os = "android"))]
 mod crash;
@@ -64,6 +65,8 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    crash::keep_memory();
     start_logging();
     #[cfg(windows)]
     keep_com_alive();

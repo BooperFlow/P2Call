@@ -13,7 +13,8 @@
         "height": 720,
         "minWidth": 340,
         "minHeight": 460,
-        "dragDropEnabled": true
+        "dragDropEnabled": true,
+        "generalAutofillEnabled": false
       }
     ],
     "security": {

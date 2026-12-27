@@ -1,4 +1,3 @@
-import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -7,21 +6,12 @@ plugins {
     id("rust")
 }
 
-fun properties(name: String) = Properties().apply {
-    val source = file(name)
-    if (source.exists()) source.inputStream().use { load(it) }
-}
-
 // Версия одна на весь проект. Номер растёт вместе с ней, иначе Android не примет обновление.
 val appVersion = file("../../../../Cargo.toml").readLines()
     .first { it.startsWith("version = ") }
     .substringAfter('"').substringBefore('"')
 val appVersionCode = appVersion.substringBefore('-').split('.').map(String::toInt)
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
-
-// Ключ подписи живёт только у того, кто выпускает релиз: в CI файл собирается из секретов,
-// в репозиторий он не попадает (см. .gitignore).
-val signing = properties("../key.properties")
 
 android {
     compileSdk = 37
@@ -33,16 +23,6 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
-    }
-    signingConfigs {
-        if (signing.containsKey("storeFile")) {
-            create("release") {
-                storeFile = file(signing.getProperty("storeFile"))
-                storePassword = signing.getProperty("storePassword")
-                keyAlias = signing.getProperty("keyAlias")
-                keyPassword = signing.getProperty("keyPassword")
-            }
-        }
     }
     buildTypes {
         getByName("debug") {
@@ -60,7 +40,7 @@ android {
             }
         }
         getByName("release") {
-            signingConfig = signingConfigs.findByName("release")
+            // Подписывает выпуск .github/sign.sh, отдельно от сборки.
             optimization {
                enable = true
             }

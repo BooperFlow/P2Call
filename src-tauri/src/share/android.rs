@@ -107,3 +107,12 @@ impl Disk for Places {
 extern "system" fn Java_app_p2call_Files_nativeInit(env: JNIEnv, class: JClass) {
     JAVA.init(&env, class);
 }
+
+pub async fn copy(text: String, secret: bool) -> Result<()> {
+    JAVA.call(move |env, class| {
+        let text = env.new_string(text)?;
+        let args = [(&text).into(), secret.into()];
+        env.call_static_method(class, "copy", "(Ljava/lang/String;Z)V", &args)?.v()
+    })
+    .await
+}

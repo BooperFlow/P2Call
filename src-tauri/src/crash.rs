@@ -27,6 +27,17 @@ pub fn step(name: &'static str) {
     *STEP.lock() = name;
 }
 
+/// Снимок памяти после вылета система положила бы на диск, а в памяти — ключи и переписка. Для
+/// поиска ошибки хватает нашей записи.
+#[cfg(target_os = "linux")]
+pub fn keep_memory() {
+    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: система только читает переданное.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) } != 0 {
+        tracing::warn!("снимки памяти не отключились: {}", std::io::Error::last_os_error());
+    }
+}
+
 /// Начинает записывать вылеты в папку данных.
 pub fn watch(dir: &Path) {
     let place = dir.join(NAME);
@@ -129,16 +140,19 @@ mod native {
     use windows::Win32::System::Diagnostics::Debug::{
         EXCEPTION_POINTERS, RtlCaptureStackBackTrace, SetUnhandledExceptionFilter,
     };
+    use windows::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags};
     use windows::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleFileNameW, GetModuleHandleExW,
     };
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
     use windows::core::PCWSTR;
 
     use super::Line;
 
-    /// Пусть дальше с вылетом разбирается система, как обычно.
-    const CONTINUE: i32 = 0;
+    /// Закончить на этом. Иначе Windows сняла бы копию памяти, а в ней ключи и переписка, и
+    /// предложила отправить её в Microsoft.
+    const FINISH: i32 = 1;
     const ABORT: c_int = 22;
 
     unsafe extern "C" {
@@ -150,6 +164,10 @@ mod native {
         unsafe {
             SetUnhandledExceptionFilter(Some(on_crash));
             signal(ABORT, on_abort);
+            // Бывают вылеты, которые до нас не доходят: пусть хотя бы копия памяти в отчёт не войдёт.
+            if let Err(error) = WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) {
+                tracing::warn!("отчёты Windows: {error}");
+            }
         }
     }
 
@@ -171,7 +189,7 @@ mod native {
             trail(&mut line);
             line.save();
         }
-        CONTINUE
+        FINISH
     }
 
     extern "C" fn on_abort(_: c_int) {
@@ -181,6 +199,8 @@ mod native {
             trail(&mut line);
             line.save();
         }
+        // SAFETY: программа всё равно закрывается; так она минует отчёт Windows.
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), ABORT as u32) };
     }
 
     /// Откуда сюда пришли: по порядку, от места ошибки.

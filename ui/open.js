@@ -136,7 +136,7 @@ export function addFriend(given = "") {
     shown = now?.text ?? "";
     tick();
     mine.replaceChildren(...(now
-      ? [code(now.qr), h("div.code.small", now.text), left, h("div.actions", button(tr("Отозвать"), () => please("drop_link")), button(tr("Скопировать"), () => copied(now.text), "main"))]
+      ? [code(now.qr), h("div.code.small", now.text), left, h("div.actions", button(tr("Отозвать"), () => please("drop_link")), button(tr("Скопировать"), () => copied(now.text, true), "main"))]
       : [h("p.soft", tr("Одноразовая ссылка на десять минут. Отправьте её другу или покажите QR-код.")), h("div.actions", button(tr("Создать ссылку"), () => please("make_link"), "main"))]));
   });
 }

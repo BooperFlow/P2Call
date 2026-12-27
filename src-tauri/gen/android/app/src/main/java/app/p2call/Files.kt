@@ -2,9 +2,11 @@ package app.p2call
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PersistableBundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 
@@ -102,6 +104,17 @@ object Files {
                 if (it.moveToFirst() && !it.isNull(0)) it.read(0) else null
             }
         }.getOrNull()
+
+    /** Копирует текст. Код с ключами система не покажет на экране и не предложит клавиатуре. */
+    @JvmStatic
+    fun copy(text: String, secret: Boolean) {
+        val clip = ClipData.newPlainText("P2Call", text)
+        // Так же этот ключ называется и до Android 13, где для него ещё нет имени.
+        val marks = PersistableBundle()
+        marks.putBoolean("android.content.extra.IS_SENSITIVE", secret)
+        clip.description.extras = marks
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    }
 
     @JvmStatic
     private external fun nativeInit()

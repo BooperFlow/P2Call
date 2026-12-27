@@ -103,7 +103,16 @@ export function linked(text, open) {
   return [...parts, text.slice(from)];
 }
 
-export async function copy(text) {
+/** `secret` — это код с ключами, и системе не надо хранить его в журнале копирования. */
+export async function copy(text, secret = false) {
+  // В Linux пометить копию нечем, а после ожидания WebKit уже не дал бы странице копировать самой.
+  if (/Windows|Android/.test(navigator.userAgent)) {
+    try {
+      if (await window.__TAURI__.core.invoke("ask", { ask: { name: "copy", args: { text, secret } } })) return;
+    } catch (error) {
+      console.warn("clipboard:", error);
+    }
+  }
   try {
     await navigator.clipboard.writeText(text);
   } catch {

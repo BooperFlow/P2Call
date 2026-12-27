@@ -109,6 +109,11 @@ pub enum Ask {
         file: String,
         password: String,
     },
+    /// `secret` — это код, а не слова из переписки. Ответ `false` — пусть копирует сама страница.
+    Copy {
+        text: String,
+        secret: bool,
+    },
     // Вход
     SignIn {
         base: String,
@@ -627,6 +632,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::TakeKey => json!(core.take_key()?),
         Ask::SetNodes { nodes } => json!(core.set_nodes(&nodes)?),
         Ask::MakeLink => json!(core.make_link()?),
+        Ask::Copy { text, secret } => json!(crate::clip::copy(text, secret).await?),
         Ask::DropLink => json!(core.drop_link()?),
         Ask::TakeInvite => json!(app.take_invite()),
         Ask::UseLink { link } => json!(core.use_link(&link)?),

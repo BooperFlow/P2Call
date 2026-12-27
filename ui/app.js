@@ -38,8 +38,8 @@ export const app = {
   ringSound: true,
 };
 
-export async function copied(text) {
-  await copy(text);
+export async function copied(text, secret = false) {
+  await copy(text, secret);
   notice(tr("Скопировано"));
 }
 

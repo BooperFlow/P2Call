@@ -58,7 +58,7 @@ export function confirmed(title, about, yes, kind = "danger") {
 function friendCode(id) {
   const { friend_code: code } = baseOf(id);
   return code && h("div.stack", h("p.soft.small", tr("Ваш код. Отправьте его другу в другом приложении или покажите при встрече:")), h("div.code.small", code),
-    h("div.actions", button(tr("Скопировать мой код"), () => copied(code))));
+    h("div.actions", button(tr("Скопировать мой код"), () => copied(code, true))));
 }
 
 export function newPerson({ id: base }) {
@@ -121,7 +121,7 @@ export async function safety(person) {
     h("p.soft.small", base === OPEN
       ? tr("Код меняется, только если у кого-то из вас появился новый ключ, а тогда и познакомиться нужно заново.")
       : tr`Устройств у собеседника: ${devices}. Код меняется, когда у кого-то из вас добавляется или исчезает устройство.`),
-    h("div.actions", button(tr("Скопировать"), () => copied(code)),
+    h("div.actions", button(tr("Скопировать"), () => copied(code, true)),
       trust === "changed" && button(tr("Доверять без сверки"), mark(false, tr("Новый ключ принят"))),
       trust === "verified" ? button(tr("Снять отметку"), mark(false, tr("Отметка снята"))) : button(tr("Коды совпали"), mark(true, tr("Собеседник проверен")), "main")),
   ]);
@@ -163,7 +163,7 @@ function invitation(server) {
     h("div.actions", server.mine && button(tr("Сменить код"), async () => {
       const got = await please("renew_invite", { base: server.base, server: server.id });
       if (got) code.textContent = got.value;
-    }), button(tr("Скопировать"), () => copied(code.textContent), "main")));
+    }), button(tr("Скопировать"), () => copied(code.textContent, true), "main")));
   return { part, code };
 }
 
@@ -370,7 +370,7 @@ export function baseCard(id) {
     base.signed && h("form.stack", saving(name, "set_name", (value) => ({ base: id, name: value })), h("label.field", tr("Как вас зовут"), h("div.row", name, save()))),
     h("form.stack", saving(title, "rename_base", (value) => ({ base: id, title: value })), h("label.field", tr("Название базы, его видите только вы"), h("div.row", title, save()))),
     h("section", h("h3", tr("Код подключения")), h("p.soft", tr("Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт.")),
-      h("div.actions", button(tr("Скопировать код подключения"), async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value); }))),
+      h("div.actions", button(tr("Скопировать код подключения"), async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value, true); }))),
     base.signed && base.friend_code && h("section", h("h3", tr("Код друга")), friendCode(id)),
     base.signed && h("section", h("h3", tr("Ваши устройства")), h("p.soft", tr("Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится.")), own_devices, own_code),
     base.signed && h("section", h("h3", tr("Пароль")), h("p.soft", base.old_password
