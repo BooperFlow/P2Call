@@ -5,6 +5,8 @@
 mod home;
 mod relay;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -229,4 +231,112 @@ async fn one_link_leads_to_the_server_from_anywhere() {
     call(&anna, &boris, &boris_id).await;
     anna.close();
     boris.close();
+}
+
+/// Сеть, которую поднимает `tests/strict.sh` медиасервера: он за закрытым роутером, мы — за другим.
+fn strict() -> Option<(Vec<String>, MediaServer)> {
+    let node = std::env::var("P2CALL_STRICT").ok()?;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+    let link = "turn:p2call:test-password@192.0.2.1:3478";
+    Some((vec![node], MediaServer::parse(link, "", "", true).unwrap()))
+}
+
+/// Из мобильной сети домой: через сервер идёт всё, и смена сети этого не обрывает.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn home_server_is_reached_from_a_strict_network() {
+    let Some((nodes, link)) = strict() else { return };
+    let mut apps = Vec::new();
+    for name in ["Анна", "Борис"] {
+        let app = App::with(home::folder(), name, (nodes.clone(), home::port()));
+        app.core.start_open(name).unwrap();
+        app.until("связь", |view| view.online).await;
+        apps.push(app);
+    }
+    let (mut boris, mut anna) = (apps.pop().unwrap(), apps.pop().unwrap());
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+    // Второму собеседнику сервер не обязателен, если его собственная сеть не строгая.
+    let alone = std::env::var("P2CALL_ALONE").is_ok();
+    for app in [&anna, &boris].into_iter().take(if alone { 1 } else { 2 }) {
+        let start = Instant::now();
+        app.core.set_media(OPEN, Some(link.clone())).await.unwrap();
+        println!("{}: сервер нашёлся за {:?}", app.name, start.elapsed());
+    }
+    anna.say(&boris_id, "из мобильной сети").await;
+    boris.hears(&anna_id, "из мобильной сети").await;
+    call(&anna, &boris, &boris_id).await;
+    println!("звонок идёт");
+    // Сеть сменилась посреди разговора.
+    anna.core.network_changed();
+    anna.say(&boris_id, "и в другой").await;
+    boris.hears(&anna_id, "и в другой").await;
+    sleep(Duration::from_secs(12)).await;
+    assert!(talking(&anna.core.state()) && talking(&boris.core.state()), "разговор оборвался");
+    boris.say(&anna_id, "слышу").await;
+    anna.hears(&boris_id, "слышу").await;
+    anna.close();
+    boris.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_goes_along_the_road() {
+    use p2c_cast::*;
+    let Some((nodes, link)) = strict() else { return };
+    let nodes: Vec<&str> = nodes.iter().map(String::as_str).collect();
+    let beacon = Arc::new(p2c_net::Beacon::new(&link.user, &link.password).unwrap());
+    let note = beacon.look(&nodes).await.expect("записки нет");
+    assert!(note.road > 0);
+    let at = note.local.into_iter().chain(note.external).collect();
+    let far = Far { at, external: note.external, six: note.six, hard: note.hard };
+    let mirrors = ["9.9.9.1:3478", "9.9.9.2:19302"].map(|at| at.parse().unwrap()).to_vec();
+    let (node, runtime) = (nodes[0].to_owned(), tokio::runtime::Handle::current());
+    let tell = move |Call { from, six, hard }| {
+        let (node, beacon) = (node.clone(), beacon.clone());
+        println!("зовём: строгая у нас {hard}, у сервера {}, IPv6 {}", note.hard, six.is_some());
+        runtime.spawn(async move {
+            let knock = p2c_net::Knock { from, six, hard, road: true };
+            beacon.knock(&[&node], &knock).await.unwrap();
+        });
+    };
+    let crossing = Crossing { mirrors, tell: Box::new(tell) };
+    let (start, patience) = (Instant::now(), Duration::from_secs(20));
+    let road = Road::open(&link.user, &link.password, &far, &crossing, patience, || {});
+    let road = road.await.unwrap();
+    println!("дорога за {:?}", start.elapsed());
+    let (user, password) = (link.user.clone(), link.password.clone());
+    let place = Place { at: vec![road.door()], road: true, user, password };
+    let host = Host::open(place, None, |_| {}).await.unwrap();
+    let mut seen = Vec::new();
+    for number in 0..3u8 {
+        let pair = Pair::new(&[number]);
+        let (_, mut ticket) = host.admit(pair.clone());
+        ticket.through(road.door(), &road.known());
+        let count = Arc::new(AtomicUsize::new(0));
+        let sum = count.clone();
+        let reach = Reach { mirrors: Vec::new(), tell: Box::new(|_| {}) };
+        let sink = move |event| {
+            if let ViewerEvent::Picture(_) = event {
+                sum.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        seen.push((Viewer::start(ticket, pair, reach, sink).unwrap(), count));
+    }
+    sleep(Duration::from_secs(1)).await;
+    // Десять мегабит шестьдесят раз в секунду, и посреди этого дорогу приходится чинить.
+    for frame in 0..600i64 {
+        let data = vec![frame as u8; 20_000];
+        let (width, height, key) = (1920, 1080, frame % 60 == 0);
+        host.picture(Picture { width, height, key, time: frame * 16, data });
+        sleep(Duration::from_micros(16_600)).await;
+        if frame == 300 {
+            road.doubt();
+        }
+    }
+    sleep(Duration::from_secs(1)).await;
+    for (_, count) in &seen {
+        println!("кадров: {}", count.load(Ordering::Relaxed));
+        assert!(count.load(Ordering::Relaxed) > 540);
+    }
+    assert!(road.alive());
 }

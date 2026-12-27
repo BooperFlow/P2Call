@@ -152,7 +152,7 @@ async fn serve(socket: UdpSocket) {
 }
 
 fn place(at: SocketAddrV4) -> Place {
-    Place { at: vec![at], user: "p2call".to_owned(), password: PASSWORD.to_owned() }
+    Place { at: vec![at], road: false, user: "p2call".to_owned(), password: PASSWORD.to_owned() }
 }
 
 /// Кадр, содержимое которого можно проверить.
@@ -373,6 +373,48 @@ async fn unanswered_knock_tells_the_own_address() {
     let _ = timeout(Duration::from_millis(700), opening).await;
     let own = told.try_recv().expect("адрес не узнали");
     assert!(own.ip().is_loopback() && own.port() != 0);
+}
+
+/// Дорога до настоящего сервера: стрим по ней цел, а чужого она не пускает.
+#[tokio::test(flavor = "multi_thread")]
+async fn road_leads_to_the_real_server() {
+    let Ok(at) = std::env::var("P2CALL_MEDIA") else {
+        eprintln!("пропущено: нет P2CALL_MEDIA");
+        return;
+    };
+    let far = Far { at: vec![at.parse().unwrap()], ..Far::default() };
+    let crossing = Crossing { mirrors: Vec::new(), tell: Box::new(|_| {}) };
+    let wait = Duration::from_secs(3);
+    let wrong = Road::open("p2call", "no", &far, &crossing, wait, || {}).await;
+    let refused = wrong.unwrap_err().downcast_ref::<Refused>().copied();
+    let road = Road::open("p2call", PASSWORD, &far, &crossing, wait, || {}).await;
+    if refused.is_none() && road.is_err() {
+        eprintln!("пропущено: этот сервер старше 0.2.0");
+        return;
+    }
+    assert_eq!(refused, Some(Refused::Login));
+    let road = road.unwrap();
+    let place = Place { road: true, ..place(road.door()) };
+    let (send, keys) = mpsc::unbounded_channel();
+    let host = Host::open(place, None, move |event| _ = send.send(event)).await.unwrap();
+    let host = Arc::new(host);
+    assert!(!host.found().at_home());
+    let film = film(host.clone(), keys);
+    let pair = Pair::new(&[1]);
+    let mut ticket = host.admit(pair.clone()).1;
+    assert!(!ticket.at.contains(&road.door()), "вход в дорогу чужому ничего не скажет");
+    ticket.through(road.door(), &road.known());
+    let mut one = watch(&ticket, &pair);
+    look(&mut one, Duration::from_secs(1)).await;
+    let first = look(&mut one, Duration::from_secs(2)).await;
+    // Дорогу проложили заново: стрим этого не замечает.
+    road.doubt();
+    road.cross(&far, &crossing, wait).await.unwrap();
+    let then = look(&mut one, Duration::from_secs(2)).await;
+    println!("кадров до и после: {} и {}", first.pictures.len(), then.pictures.len());
+    assert!(first.pictures.len() > 90 && then.pictures.len() > 90 && then.failed.is_none());
+    assert!(road.alive() && road.busy());
+    film.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

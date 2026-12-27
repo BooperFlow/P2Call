@@ -8,7 +8,7 @@ mod realtime;
 
 use std::sync::{Arc, LazyLock};
 
-pub use beacon::{Beacon, Whereabouts};
+pub use beacon::{Beacon, Knock, Whereabouts};
 pub use client::{ApiError, Client, Session, explain, is_missing};
 pub use code::Connection;
 pub use node::{NODES, NodeNews, Nodes, node_address};

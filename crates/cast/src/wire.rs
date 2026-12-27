@@ -24,6 +24,10 @@ pub const REPORT: u8 = 13;
 pub const KEYASK: u8 = 14;
 pub const END: u8 = 15;
 pub const CALL: u8 = 16;
+pub const PUNCH: u8 = 17;
+pub const ROAD: u8 = 18;
+pub const ROADED: u8 = 19;
+pub const PASS: u8 = 20;
 
 /// Больше в один пакет не кладём: так он пройдёт и через VPN.
 pub const PIECE: usize = 1150;

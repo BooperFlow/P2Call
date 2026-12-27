@@ -58,6 +58,7 @@ struct Shared {
     guests: BTreeMap<Guest, Pair>,
     next: Guest,
     found: Found,
+    road: bool,
     /// Звук приходит кусочками по 10 мс, а сжимаем по 20.
     sound: Vec<i16>,
 }
@@ -88,6 +89,7 @@ impl Host {
             guests: BTreeMap::new(),
             next: 1,
             found,
+            road: place.road,
             sound: Vec::new(),
         }));
         let lock = Lock::new(1, &shared.lock().key);
@@ -161,10 +163,10 @@ impl Host {
         let Found { at, external, local, .. } = shared.found;
         // Домашний адрес впереди: кто рядом с сервером, тому незачем ходить через интернет.
         let mut places: Vec<_> = local.into_iter().chain(external).collect();
-        if !places.contains(&at) && !at.ip().is_loopback() {
+        if !shared.road && !places.contains(&at) && !at.ip().is_loopback() {
             places.push(at);
         }
-        if places.is_empty() || at.ip().is_loopback() {
+        if places.is_empty() || !shared.road && at.ip().is_loopback() {
             places = vec![at];
         }
         let ticket = Ticket {

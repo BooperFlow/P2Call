@@ -11,7 +11,7 @@ use crate::wire::*;
 
 const REPEAT: Duration = Duration::from_millis(250);
 /// Как часто повторять просьбу пойти навстречу.
-const AGAIN: Duration = Duration::from_secs(4);
+pub(crate) const AGAIN: Duration = Duration::from_secs(4);
 /// Ответили оба адреса — лучше домашний: до него ближе. Столько его ждём.
 const NEARER: Duration = Duration::from_millis(120);
 
@@ -20,6 +20,8 @@ const NEARER: Duration = Duration::from_millis(120);
 pub struct Place {
     /// Где его искать, начиная с лучшего.
     pub at: Vec<SocketAddrV4>,
+    /// Идём к нему по дороге: `at` — вход в неё, и другим он ничего не скажет.
+    pub road: bool,
     pub user: String,
     pub password: String,
 }

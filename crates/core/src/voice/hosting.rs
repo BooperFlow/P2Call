@@ -239,6 +239,9 @@ impl Room {
         if hidden && !ticket.only(&home.trusted_servers()) {
             bail!("чужому медиасерверу адрес не показываем");
         }
+        if let Some((door, known)) = home.media.lock().road() {
+            ticket.through(door, &known);
+        }
         let reach = Reach {
             mirrors: if hidden { Vec::new() } else { voice.stun(&home) },
             tell: {
@@ -339,6 +342,7 @@ impl Online {
     /// Адреса медиасерверов, которыми мы и так пользуемся: своего и назначенного владельцем базы.
     fn trusted_servers(&self) -> Vec<SocketAddrV4> {
         let mut known = self.cast_server().map(|server| server.at).unwrap_or_default();
+        known.extend(self.media.lock().road().into_iter().flat_map(|(_, real)| real));
         if let Some(SocketAddr::V4(at)) = self.plan(Vec::new(), true).relay.map(|r| r.address) {
             known.push(at);
         }

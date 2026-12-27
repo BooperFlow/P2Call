@@ -4,7 +4,7 @@
 //! узлах записку с нынешним адресом, а через них же его можно попросить пойти навстречу. И записку,
 //! и просьбу закрывают ключи, выведенные из ссылки на сервер: узлы видят только шифротекст.
 
-use std::net::SocketAddrV4;
+use std::net::{SocketAddrV4, SocketAddrV6};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -46,12 +46,34 @@ pub struct Whereabouts {
     pub external: Option<SocketAddrV4>,
     #[serde(default)]
     pub local: Option<SocketAddrV4>,
+    #[serde(default)]
+    pub six: Option<SocketAddrV6>,
+    /// Его сеть каждому собеседнику показывает другой порт.
+    #[serde(default)]
+    pub hard: bool,
+    /// Умеет ли он прокладывать дороги: старые версии не умеют.
+    #[serde(default)]
+    pub road: u32,
     at: i64,
 }
 
+/// Просьба к серверу пойти навстречу.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Knock {
+    /// Под какими адресами нас видно.
+    pub from: Vec<SocketAddrV4>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub six: Option<SocketAddrV6>,
+    /// Наша сеть каждому собеседнику показывает другой порт.
+    pub hard: bool,
+    /// Прокладываем дорогу, а не ищем раздачу стрима.
+    pub road: bool,
+}
+
 #[derive(Serialize)]
-struct Knock {
-    from: Vec<SocketAddrV4>,
+struct Dated<'a> {
+    #[serde(flatten)]
+    knock: &'a Knock,
     at: i64,
 }
 
@@ -110,9 +132,9 @@ impl Beacon {
     }
 
     /// Просит сервер написать на эти адреса: роутер пропустит к нему только ответ.
-    pub async fn knock(&self, nodes: &[&str], from: &[SocketAddrV4]) -> Result<()> {
+    pub async fn knock(&self, nodes: &[&str], knock: &Knock) -> Result<()> {
         let at = now_seconds();
-        let plain = serde_json::to_vec(&Knock { from: from.to_vec(), at })?;
+        let plain = serde_json::to_vec(&Dated { knock, at })?;
         let content = p2c_crypto::encode(&self.seal.seal(&self.knock, &plain)?);
         let (_, event) = sign(&self.knock, &content, at)?;
         let sending = nodes.iter().map(|node| timeout(PATIENCE, talk(node, event.clone())));
@@ -212,7 +234,8 @@ mod tests {
 
         let (node, got) = node(vec![json!(["OK", "", true, ""]).to_string()]).await;
         let own: SocketAddrV4 = "203.0.113.7:5000".parse().unwrap();
-        beacon.knock(&[&node], &[own]).await.unwrap();
+        let knock = Knock { from: vec![own], ..Knock::default() };
+        beacon.knock(&[&node], &knock).await.unwrap();
         let event = got.await.unwrap()[1].clone();
         assert_eq!(event["tags"][0][1], beacon.knock.as_str());
         let content = event["content"].as_str().unwrap();
@@ -221,6 +244,6 @@ mod tests {
         let plain: Value =
             serde_json::from_slice(&beacon.seal.open(&beacon.knock, &sealed).unwrap()).unwrap();
         assert_eq!(plain["from"][0], "203.0.113.7:5000");
-        assert!(beacon.knock(&["ws://127.0.0.1:9"], &[own]).await.is_err());
+        assert!(beacon.knock(&["ws://127.0.0.1:9"], &knock).await.is_err());
     }
 }

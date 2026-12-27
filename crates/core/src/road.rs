@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use p2c_calls::IceServer;
-use p2c_cast::{Place, Reach, Refused};
+use p2c_cast::{Crossing, Far, Place, Reach, Refused};
 use p2c_direct::{Bridge, Plan, Relay, RelayServer};
-use p2c_net::Beacon;
+use p2c_net::{Beacon, Knock, Whereabouts};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
@@ -30,6 +30,8 @@ const PORT: u16 = 3478;
 const HELLO: Duration = Duration::from_millis(1500);
 const NEAR: Duration = Duration::from_millis(400);
 const KNOCK: Duration = Duration::from_secs(10);
+/// Из строгой сети приходится перебирать порты, и это дольше.
+const CROSS: Duration = Duration::from_secs(20);
 
 /// Свой медиасервер: любой TURN, например coturn.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -77,7 +79,16 @@ impl MediaServer {
     /// где видели в прошлый раз (`seen`). Молчит — значит, адрес сменился или до него не достать
     /// изнутри своей же сети: тогда нынешние адреса, и внешний, и домашний, узнают по записке,
     /// которую сервер оставил на публичных узлах.
-    async fn settle(&self, core: &Core, online: &Online, seen: &[SocketAddrV4]) -> Result<Settled> {
+    ///
+    /// Порты на роутере закрыты или сеть мобильная — прокладывают к нему дорогу. `old` — та, что уже
+    /// была: по ней могут идти разговоры, поэтому её чинят, а не заменяют.
+    async fn settle(
+        &self,
+        core: &Core,
+        online: &Arc<Online>,
+        seen: &[SocketAddrV4],
+        old: Option<Arc<p2c_cast::Road>>,
+    ) -> Result<Settled> {
         let named = self.find().await;
         let mut refused = None;
         let mut places: Vec<SocketAddr> = named.iter().map(|relay| relay.address).collect();
@@ -88,7 +99,7 @@ impl MediaServer {
         }
         if let Some(first) = places.first() {
             match settle(&self.relay(*first), &places).await {
-                Ok(settled) => return Ok(settled),
+                Ok(settled) => return Ok(settled.keeping(old, &places).await),
                 // В чужой сети под этим адресом может оказаться другой медиасервер.
                 Err(error) if error.is::<Refused>() => refused = Some(error),
                 // Это другой TURN или до сервера не достучаться.
@@ -96,10 +107,19 @@ impl MediaServer {
                     if let Ok(relay) = &named
                         && Relay::open(relay).await.is_ok()
                     {
-                        return Ok(Settled { relay: relay.clone(), cast: None, sure: true });
+                        return Ok(Settled {
+                            relay: relay.clone(),
+                            cast: None,
+                            road: None,
+                            sure: true,
+                        });
                     }
                 }
             }
+        }
+        // Пока искали, прежняя дорога могла и ожить.
+        if let Some(road) = old.clone().filter(|road| road.alive()) {
+            return Ok(self.along(road));
         }
         let nodes: Vec<&str> = core.options.nodes.iter().map(String::as_str).collect();
         let note = match Beacon::new(&self.user, &self.password) {
@@ -109,7 +129,7 @@ impl MediaServer {
         let Some(note) = note else {
             return match refused {
                 Some(error) => Err(error),
-                None => named.map(|relay| Settled { relay, cast: None, sure: false }),
+                None => named.map(|relay| Settled { relay, cast: None, road: None, sure: false }),
             };
         };
         let places: Vec<_> = note.local.into_iter().chain(note.external).collect();
@@ -117,17 +137,63 @@ impl MediaServer {
         let relay = self.relay(note.external.unwrap_or(first).into());
         let addresses: Vec<SocketAddr> = places.iter().map(|at| (*at).into()).collect();
         match settle(&relay, &addresses).await {
-            Ok(settled) => Ok(settled),
+            Ok(settled) => Ok(settled.keeping(old, &addresses).await),
             Err(error) if error.is::<Refused>() => Err(error),
+            Err(_) if note.road > 0 => self.cross(core, online, &note, places, old).await,
             Err(_) => {
                 // Порты на роутере закрыты: сервер должен написать нам первым.
                 let place = place_of(&relay, places);
                 let reach = core.reach_server(online, &place);
                 let found = p2c_cast::ask(&place, Some(&reach), KNOCK).await?;
                 tracing::info!("медиасервер за роутером: {}", found.external.is_some());
-                Ok(Settled { relay, cast: Some(place), sure: true })
+                Ok(Settled { relay, cast: Some(place), road: None, sure: true })
             }
         }
+    }
+
+    /// Прокладывает к серверу дорогу: дальше через неё идёт всё.
+    async fn cross(
+        &self,
+        core: &Core,
+        online: &Arc<Online>,
+        note: &Whereabouts,
+        at: Vec<SocketAddrV4>,
+        old: Option<Arc<p2c_cast::Road>>,
+    ) -> Result<Settled> {
+        let far = Far { at, external: note.external, six: note.six, hard: note.hard };
+        let nodes = core.options.nodes.clone();
+        let (user, password) = (self.user.clone(), self.password.clone());
+        let tell = move |call: p2c_cast::Call| {
+            let p2c_cast::Call { from, six, hard } = call;
+            knock(&nodes, &user, &password, Knock { from, six, hard, road: true });
+        };
+        let crossing = Crossing { mirrors: core.voice.stun(online), tell: Box::new(tell) };
+        let road = match old {
+            Some(road) => {
+                road.cross(&far, &crossing, CROSS).await?;
+                road
+            }
+            None => {
+                let session = Arc::downgrade(online);
+                let lost = move || {
+                    if let Some(online) = session.upgrade() {
+                        online.media.lock().misses = 0;
+                        online.look_for_media();
+                    }
+                };
+                let (user, password) = (&self.user, &self.password);
+                let road = p2c_cast::Road::open(user, password, &far, &crossing, CROSS, lost);
+                Arc::new(road.await?)
+            }
+        };
+        Ok(self.along(road))
+    }
+
+    /// Для всех, кто пользуется сервером, он теперь на этом устройстве — у входа в дорогу.
+    fn along(&self, road: Arc<p2c_cast::Road>) -> Settled {
+        let relay = self.relay(road.door().into());
+        let cast = Place { road: true, ..place_of(&relay, vec![road.door()]) };
+        Settled { relay, cast: Some(cast), road: Some(road), sure: true }
     }
 
     async fn find(&self) -> Result<RelayServer> {
@@ -149,21 +215,54 @@ struct Settled {
     relay: RelayServer,
     /// Умеет раздавать стримы: это P2Call Media.
     cast: Option<Place>,
+    /// Дорога, если просто так до него не дойти.
+    road: Option<Arc<p2c_cast::Road>>,
     /// Он ответил, а не просто известен по ссылке.
     sure: bool,
 }
 
-fn place_of(relay: &RelayServer, at: Vec<SocketAddrV4>) -> Place {
-    Place { at, user: relay.user.clone(), password: relay.password.clone() }
+impl Settled {
+    /// Сервер ответил и так: например, мы вернулись домой. Но по прежней дороге ещё может идти
+    /// разговор, и обрывать его незачем.
+    async fn keeping(mut self, old: Option<Arc<p2c_cast::Road>>, at: &[SocketAddr]) -> Self {
+        let Some(road) = old.filter(|road| road.busy()) else { return self };
+        let mut far = Far { at: four(at), ..Far::default() };
+        far.at.extend(self.cast.iter().flat_map(|place| place.at.clone()));
+        let crossing = Crossing { mirrors: Vec::new(), tell: Box::new(|_| {}) };
+        if road.cross(&far, &crossing, HELLO).await.is_ok() {
+            self.road = Some(road);
+        }
+        self
+    }
 }
 
-/// Спрашивает P2Call Media, где он, и выбирает адрес получше: дома — домашний.
-async fn settle(relay: &RelayServer, at: &[SocketAddr]) -> Result<Settled> {
+/// Стучится к серверу через публичные узлы.
+fn knock(nodes: &[String], user: &str, password: &str, what: Knock) {
+    let (nodes, beacon) = (nodes.to_vec(), Beacon::new(user, password));
+    tokio::spawn(async move {
+        let nodes: Vec<&str> = nodes.iter().map(String::as_str).collect();
+        let sent = async { beacon?.knock(&nodes, &what).await };
+        if let Err(error) = sent.await {
+            tracing::info!("просьба к медиасерверу: {error:#}");
+        }
+    });
+}
+
+fn four(at: &[SocketAddr]) -> Vec<SocketAddrV4> {
     let four = |at: &SocketAddr| match at {
         SocketAddr::V4(at) => Some(*at),
         SocketAddr::V6(_) => None,
     };
-    let at: Vec<SocketAddrV4> = at.iter().filter_map(four).collect();
+    at.iter().filter_map(four).collect()
+}
+
+fn place_of(relay: &RelayServer, at: Vec<SocketAddrV4>) -> Place {
+    Place { at, road: false, user: relay.user.clone(), password: relay.password.clone() }
+}
+
+/// Спрашивает P2Call Media, где он, и выбирает адрес получше: дома — домашний.
+async fn settle(relay: &RelayServer, at: &[SocketAddr]) -> Result<Settled> {
+    let at = four(at);
     if at.is_empty() {
         bail!("у медиасервера нет адреса IPv4");
     }
@@ -182,7 +281,7 @@ async fn settle(relay: &RelayServer, at: &[SocketAddr]) -> Result<Settled> {
         }
     }
     let relay = RelayServer { address: best.into(), ..relay.clone() };
-    Ok(Settled { cast: Some(place_of(&relay, places)), relay, sure: true })
+    Ok(Settled { cast: Some(place_of(&relay, places)), relay, road: None, sure: true })
 }
 
 /// Что об этом показать.
@@ -201,6 +300,7 @@ pub(crate) struct Media {
     relay: Option<RelayServer>,
     /// Где он раздаёт стримы, если умеет.
     cast: Option<Place>,
+    road: Option<Arc<p2c_cast::Road>>,
     /// О каком сервере эти два поля: о своём или о назначенном владельцем базы.
     about: Option<MediaServer>,
     /// Когда узнавали адрес.
@@ -212,6 +312,25 @@ pub(crate) struct Media {
 impl Media {
     pub(crate) fn cast(&self) -> Option<Place> {
         self.cast.clone()
+    }
+
+    fn by_road(&self) -> bool {
+        self.cast.as_ref().is_some_and(|place| place.road)
+    }
+
+    /// Дорога, если ведёт к этому серверу.
+    fn road_to(&self, server: &MediaServer) -> Option<Arc<p2c_cast::Road>> {
+        let same = |about: &&MediaServer| {
+            (&about.host, &about.user, &about.password)
+                == (&server.host, &server.user, &server.password)
+        };
+        self.about.as_ref().filter(same).and(self.road.clone())
+    }
+
+    /// Вход в дорогу и настоящие адреса сервера за ней.
+    pub(crate) fn road(&self) -> Option<(SocketAddrV4, Vec<SocketAddrV4>)> {
+        // Пока сервер доступен и так, дорога лишь доживает ради начатого разговора.
+        self.road.as_ref().filter(|_| self.by_road()).map(|road| (road.door(), road.known()))
     }
 }
 
@@ -232,6 +351,9 @@ impl Online {
         // Другой TURN сам о себе не расскажет, и его адрес остаётся из ссылки.
         if media.cast.is_some() {
             media.relay.take_if(near);
+        }
+        if let Some(road) = &media.road {
+            road.doubt();
         }
         media.misses = 0;
         drop(media);
@@ -370,25 +492,33 @@ impl Core {
         })
     }
 
-    async fn find_media(&self, online: &Online) -> Duration {
+    async fn find_media(&self, online: &Arc<Online>) -> Duration {
         let Some(server) = online.media_server() else { return QUIET };
-        let (since, seen, wait) = {
+        let (since, seen, wait, old) = {
             let mut media = online.media.lock();
             if media.about.as_ref() != Some(&server) {
-                (media.relay, media.cast, media.looked, media.misses) = (None, None, None, 0);
+                *media = Media { server: media.server.take(), ..Media::default() };
                 media.about = Some(server.clone());
             }
-            let seen = media.cast.as_ref().map(|place| place.at.clone()).unwrap_or_default();
+            let seen = match (&media.road, &media.cast) {
+                (Some(road), _) => road.known(),
+                (None, Some(place)) => place.at.clone(),
+                (None, None) => Vec::new(),
+            };
             let wait = match media.misses {
                 0 => FRESH,
                 misses => (AGAIN * 2u32.pow(misses.min(6))).min(FRESH),
             };
-            (media.looked.map(|when| when.elapsed()), seen, wait)
+            (media.looked.map(|when| when.elapsed()), seen, wait, media.road.clone())
         };
         if let Some(left) = since.and_then(|since| wait.checked_sub(since)) {
             return left;
         }
-        let found = server.settle(self, online, &seen).await;
+        // Дорога цела, а посредник за ней тот же — искать нечего.
+        let found = match old {
+            Some(road) if road.alive() && online.media.lock().by_road() => Ok(server.along(road)),
+            old => server.settle(self, online, &seen, old).await,
+        };
         let mut media = online.media.lock();
         // Пока искали, сервер могли сменить.
         if media.about.as_ref() != Some(&server) {
@@ -396,10 +526,10 @@ impl Core {
         }
         media.looked = Some(Instant::now());
         let sure = match found {
-            Ok(Settled { relay, cast, sure }) => {
+            Ok(Settled { relay, cast, road, sure }) => {
                 // Где его видели, помним и тогда, когда он молчит: он может вернуться туда же.
                 if sure {
-                    media.cast = cast;
+                    (media.cast, media.road) = (cast, road);
                 }
                 let news = media.relay.replace(relay).is_none();
                 if news {
@@ -424,14 +554,7 @@ impl Core {
         let nodes = self.options.nodes.clone();
         let (user, password) = (place.user.clone(), place.password.clone());
         let tell = move |own: SocketAddrV4| {
-            let (nodes, user, password) = (nodes.clone(), user.clone(), password.clone());
-            tokio::spawn(async move {
-                let nodes: Vec<&str> = nodes.iter().map(String::as_str).collect();
-                let sent = async { Beacon::new(&user, &password)?.knock(&nodes, &[own]).await };
-                if let Err(error) = sent.await {
-                    tracing::info!("просьба к медиасерверу: {error:#}");
-                }
-            });
+            knock(&nodes, &user, &password, Knock { from: vec![own], ..Knock::default() });
         };
         Reach { mirrors: self.voice.stun(online), tell: Box::new(tell) }
     }
@@ -536,20 +659,23 @@ impl Core {
     /// Подключает свой медиасервер, сначала проверив, что он пускает; `None` — отключает.
     pub async fn set_media(&self, base: &str, server: Option<MediaServer>) -> Result<()> {
         let online = self.online(base)?;
-        let (relay, cast) = match &server {
+        let (relay, cast, road) = match &server {
             Some(server) => {
-                let settled = server.settle(self, &online, &[]).await;
-                let Settled { relay, cast, .. } = settled.context("Медиасервер не подошёл")?;
+                // Сменилась лишь настройка — дорога остаётся.
+                let old = online.media.lock().road_to(server);
+                let settled = server.settle(self, &online, &[], old).await;
+                let Settled { relay, cast, road, .. } =
+                    settled.context("Медиасервер не подошёл")?;
                 if cast.is_none() {
                     Relay::open(&relay).await.context("Медиасервер не подошёл")?;
                 }
-                (Some(relay), cast)
+                (Some(relay), cast, road)
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         self.change_account(&online, |account| account.media.clone_from(&server))?;
         let (about, looked) = (server.clone(), Some(Instant::now()));
-        *online.media.lock() = Media { server, relay, cast, about, looked, misses: 0 };
+        *online.media.lock() = Media { server, relay, cast, road, about, looked, misses: 0 };
         // Прежние соединения шли по прежним правилам.
         online.mail.lock().hang_up(None);
         online.mailbox.notify_one();

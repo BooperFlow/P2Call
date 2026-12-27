@@ -10,6 +10,7 @@ mod host;
 mod join;
 mod line;
 mod opus;
+mod road;
 mod viewer;
 mod wire;
 
@@ -18,6 +19,7 @@ mod tests;
 
 pub use host::{Guest, Host, HostEvent};
 pub use join::{Found, Place, Reach, Refused, ask};
+pub use road::{Call, Crossing, Far, Road};
 pub use viewer::{Viewer, ViewerEvent};
 
 use anyhow::Result;
@@ -54,6 +56,13 @@ impl Ticket {
     pub fn only(&mut self, known: &[std::net::SocketAddrV4]) -> bool {
         self.at.retain(|at| known.contains(at));
         !self.at.is_empty()
+    }
+
+    /// К этому серверу у нас уже есть дорога: сначала идём по ней.
+    pub fn through(&mut self, door: std::net::SocketAddrV4, known: &[std::net::SocketAddrV4]) {
+        if self.at.iter().any(|at| known.contains(at)) {
+            self.at.insert(0, door);
+        }
     }
 }
 
