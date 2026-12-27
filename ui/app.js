@@ -8,7 +8,7 @@ import { settings } from "./settings.js";
 import { appearance } from "./look.js";
 import { ask, notice, please } from "./link.js";
 import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, term, timerCard } from "./files.js";
-import { OPEN, askAboutMeets, beginning, continueInvite, invited } from "./open.js";
+import { OPEN, askAboutMeets, beginning, continueInvite, invited, scan } from "./open.js";
 import { adoptNav, buildNav, follow, goHome, membersTool, renderNav } from "./nav.js";
 import { cannotPin, closeMenu, hideWhenIdle, openMenu, volume } from "./tiles.js";
 import { ability } from "./light.js";
@@ -153,7 +153,7 @@ export function connection() {
   [key.hidden, open.hidden] = [true, true];
   const value = (part) => part.querySelector("input").value;
   return {
-    fields: [place, key, open, h("p.soft.small", tr("Сервер может быть и вашим: в Supabase или на собственном компьютере. "), link(tr("Как его поднять"), () => please("open_link", { url: OWN_SERVER })))],
+    fields: [place, app.platform === "android" && h("div.actions", button(tr("Сканировать QR-код"), () => scan((found) => { place.querySelector("input").value = found; place.querySelector("input").dispatchEvent(new Event("input")); }))), key, open, h("p.soft.small", tr("Сервер может быть и вашим: на старом телефоне, компьютере или в Supabase. "), link(tr("Как его поднять"), () => please("open_link", { url: OWN_SERVER })))],
     submit: () => (isAddress(value(place)) ? ask("add_project", { url: value(place), key: value(key) }) : ask("add_base", { code: value(place) })),
   };
 }

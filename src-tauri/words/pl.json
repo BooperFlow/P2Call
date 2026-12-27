@@ -298,6 +298,8 @@
  "Сначала поставьте пароль на запуск": "Najpierw ustaw hasło przy uruchomieniu",
  "Приложение закрыто паролем": "Aplikacja jest zamknięta hasłem",
  "Приглашение повреждено: скопируйте его целиком": "Zaproszenie jest uszkodzone: skopiuj je w całości",
-  "Такой пароль подберут первым. Возьмите несколько случайных слов": "Takie hasło zgadną jako pierwsze. Użyj kilku losowych słów",
-  "Выберите, что показывать": "Wybierz, co nadawać"
+ "Такой пароль подберут первым. Возьмите несколько случайных слов": "Takie hasło zgadną jako pierwsze. Użyj kilku losowych słów",
+ "Выберите, что показывать": "Wybierz, co nadawać",
+ "Код подключения больше не действует: попросите у владельца базы новый": "Kod połączenia już nie działa: poproś właściciela bazy o nowy",
+ "База не отвечает. Проверьте, включён ли компьютер или телефон, на котором она живёт": "Baza nie odpowiada. Sprawdź, czy komputer lub telefon, na którym działa, jest włączony"
 }

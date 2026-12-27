@@ -16,7 +16,24 @@ pub struct Connection {
     pub url: String,
     #[serde(rename = "k")]
     pub key: String,
+    /// Отпечаток сертификата. Есть только у баз из P2Call Media.
+    #[serde(rename = "c", default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<String>,
+    /// Как её назвал владелец.
+    #[serde(rename = "n", default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
+
+/// Как добраться до базы, которая живёт в P2Call Media: по той же ссылке, что и до медиасервера.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Home {
+    pub user: String,
+    pub password: String,
+    pub host: String,
+    pub print: [u8; 32],
+}
+
+const HOME: &str = "p2call://";
 
 /// Ключ не должен попасть в журнал даже случайно.
 impl std::fmt::Debug for Connection {
@@ -50,7 +67,8 @@ impl Connection {
                  перевыпустите в Supabase, а сюда вставьте публичный (publishable)"
             );
         }
-        Ok(Self { url: address.origin().ascii_serialization(), key: key.to_owned() })
+        let url = address.origin().ascii_serialization();
+        Ok(Self { url, key: key.to_owned(), print: None, title: None })
     }
 
     pub fn parse(code: &str) -> Result<Self> {
@@ -59,7 +77,44 @@ impl Connection {
         let broken = "Код подключения скопирован не полностью";
         let json = URL_SAFE_NO_PAD.decode(body).context(broken)?;
         let parts: Self = serde_json::from_slice(&json).context(broken)?;
+        if parts.url.starts_with(HOME) {
+            parts.home().context(broken)?;
+            let title = parts.title.as_deref().map(str::trim).filter(|title| {
+                !title.is_empty()
+                    && title.chars().count() <= 40
+                    && !title.contains(char::is_control)
+            });
+            return Ok(Self { title: title.map(str::to_owned), ..parts });
+        }
         Self::new(&parts.url, &parts.key)
+    }
+
+    /// Пусто, если база живёт не в P2Call Media.
+    pub fn home(&self) -> Option<Home> {
+        let (login, host) = self.url.strip_prefix(HOME)?.split_once('@')?;
+        let (user, password) = login.split_once(':')?;
+        let plain = |text: &str, signs: &str| {
+            (1..=255).contains(&text.len())
+                && text.chars().all(|one| one.is_ascii_alphanumeric() || signs.contains(one))
+        };
+        if !plain(user, "_-") || !plain(password, "_-") || !plain(host, ".-:[]") {
+            return None;
+        }
+        if !plain(&self.key, "_-") {
+            return None;
+        }
+        let print = URL_SAFE_NO_PAD.decode(self.print.as_ref()?).ok()?.try_into().ok()?;
+        let [user, password, host] = [user, password, host].map(str::to_owned);
+        Some(Home { user, password, host, print })
+    }
+
+    /// Под этим именем база известна приложению, и оно же подмешано в пароли. От адреса домашней базы
+    /// оно не зависит: адрес у неё меняется.
+    pub fn id(&self) -> String {
+        match &self.print {
+            Some(print) if self.home().is_some() => format!("p2call-{}", &print[..16]),
+            _ => self.host().to_owned(),
+        }
     }
 
     pub fn code(&self) -> String {
@@ -192,6 +247,26 @@ mod tests {
         let made = Connection::new("192.168.1.5:8000", "sb_publishable_1").unwrap();
         assert_eq!(Connection::parse(&made.code()).unwrap(), made);
         assert_eq!(made.host(), "192.168.1.5:8000");
+    }
+
+    #[test]
+    fn a_base_at_home_is_known_by_its_certificate() {
+        let code = |url: &str, print: &str, title: &str| {
+            let parts = serde_json::json!({ "u": url, "k": "key", "c": print, "n": title });
+            format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(parts.to_string()))
+        };
+        let print = URL_SAFE_NO_PAD.encode([7; 32]);
+        let made = Connection::parse(&code("p2call://u:p@1.2.3.4:3478", &print, " Дом ")).unwrap();
+        let home = made.home().unwrap();
+        assert_eq!((home.user.as_str(), home.host.as_str()), ("u", "1.2.3.4:3478"));
+        assert_eq!((home.print, made.title.as_deref()), ([7; 32], Some("Дом")));
+        assert_eq!(Connection::parse(&made.code()).unwrap(), made);
+        let moved = Connection::parse(&code("p2call://x:y@5.6.7.8:3478", &print, "")).unwrap();
+        assert_eq!((moved.id(), moved.title.as_deref()), (made.id(), None));
+        for url in ["p2call://", "p2call://u@1.2.3.4", "p2call://u:p@", "p2call://u:p@a/b"] {
+            assert!(Connection::parse(&code(url, &print, "")).is_err(), "{url}");
+        }
+        assert!(Connection::parse(&code("p2call://u:p@1.2.3.4:3478", "short", "")).is_err());
     }
 
     #[test]

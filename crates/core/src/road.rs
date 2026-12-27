@@ -25,7 +25,7 @@ const QUIET: Duration = Duration::from_secs(3600);
 /// Домашний сервер может сменить адрес, поэтому имя время от времени узнаём заново.
 const FRESH: Duration = Duration::from_secs(600);
 const AGAIN: Duration = Duration::from_secs(10);
-const PORT: u16 = 3478;
+pub(crate) const PORT: u16 = 3478;
 /// Сколько ждать ответа: от сервера, от него же в домашней сети и пока он идёт навстречу.
 const HELLO: Duration = Duration::from_millis(1500);
 const NEAR: Duration = Duration::from_millis(400);
@@ -245,7 +245,7 @@ impl Settled {
 }
 
 /// Стучится к серверу через публичные узлы.
-fn knock(nodes: &[String], user: &str, password: &str, what: Knock) {
+pub(crate) fn knock(nodes: &[String], user: &str, password: &str, what: Knock) {
     let (nodes, beacon) = (nodes.to_vec(), Beacon::new(user, password));
     tokio::spawn(async move {
         let nodes: Vec<&str> = nodes.iter().map(String::as_str).collect();

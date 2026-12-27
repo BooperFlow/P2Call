@@ -120,7 +120,7 @@ impl Core {
         let (core, store) = (Arc::downgrade(self), vault.store.clone());
         let base = base.to_owned();
         Client::new(
-            Connection::parse(&code.context(GONE)?)?,
+            self.reach(&Connection::parse(&code.context(GONE)?)?)?,
             session,
             Box::new(move |session| {
                 let lost = store.change(|saved| {
@@ -155,8 +155,16 @@ impl Core {
     /// Добавляет базу, если она отвечает и настроена. Возвращает её имя для остальных просьб.
     pub async fn add_base(self: &Arc<Self>, code: &str) -> Result<String> {
         let connection = Connection::parse(code)?;
-        let probe = Client::new(connection.clone(), None, Box::new(|_| {}))?;
-        let version = probe.version().await?;
+        let probe = Client::new(self.reach(&connection)?, None, Box::new(|_| {}))?;
+        let known = self.vault()?.store.read(|saved| saved.base(&connection.id()).is_some());
+        let version = match self.approach(&connection).await {
+            Ok(()) => probe.version().await,
+            Err(error) => Err(error),
+        };
+        if version.is_err() && !known {
+            self.leave_home(&connection.id());
+        }
+        let version = version?;
         if version != SCHEMA {
             bail!(if version > SCHEMA {
                 "Версии не совпадают: обновите приложение"
@@ -164,12 +172,12 @@ impl Core {
                 "Версии не совпадают: обновите базу на сервере"
             });
         }
-        let (id, code) = (connection.host().to_owned(), connection.code());
+        let (id, code, title) = (connection.id(), connection.code(), connection.title.clone());
         let replaced = self.vault()?.store.change(|saved| match saved.base_mut(&id) {
             // Та же база: у неё мог смениться публичный ключ.
             Some(base) => std::mem::replace(&mut base.code, code.clone()) != code,
             None => {
-                saved.bases.push(Base { id: id.clone(), title: None, code, session: None });
+                saved.bases.push(Base { id: id.clone(), title, code, session: None });
                 false
             }
         });
@@ -201,6 +209,7 @@ impl Core {
             self.sign_out(base).await?;
         }
         self.vault()?.store.change(|saved| saved.bases.retain(|known| known.id != base));
+        self.leave_home(base);
         self.touch();
         Ok(())
     }

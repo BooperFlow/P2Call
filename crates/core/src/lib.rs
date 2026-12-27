@@ -15,6 +15,7 @@ mod film;
 mod halls;
 mod helper;
 mod history;
+mod home;
 mod keys;
 mod lock;
 mod mail;

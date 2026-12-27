@@ -213,7 +213,7 @@ function packed(bytes) {
 }
 
 /** Камера телефона: кадры уходят в приложение, а оно ищет на них QR-код. */
-async function scan(done) {
+export async function scan(done) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 } } });

@@ -107,7 +107,7 @@ impl Saved {
         let (code, session) = (self.server.take(), self.session.take());
         let Some(code) = code.filter(|_| self.bases.is_empty()) else { return };
         if let Ok(connection) = Connection::parse(&code) {
-            let id = connection.host().to_owned();
+            let id = connection.id();
             self.bases.push(Base { id, title: None, code, session });
         }
     }

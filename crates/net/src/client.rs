@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::{Connection, TLS};
+use crate::{Closed, Connection, TLS};
 
 /// Писем туда не бывает: зона .invalid зарезервирована стандартом.
 const DOMAIN: &str = "p2call.invalid";
@@ -272,6 +272,10 @@ pub fn is_missing(error: &anyhow::Error) -> bool {
 }
 
 pub fn explain(error: &anyhow::Error) -> String {
+    if let Some(Closed(code)) = error.downcast_ref::<Closed>() {
+        let (code, status) = ((*code).to_owned(), 503);
+        return explain(&ApiError { status, message: code.clone(), code }.into());
+    }
     if let Some(error) = error.downcast_ref::<ApiError>() {
         let known = |text: &str| error.code == text || error.message.contains(text);
         let text = match () {
@@ -281,6 +285,12 @@ pub fn explain(error: &anyhow::Error) -> String {
             _ if known("same_password") => "Новый пароль совпадает со старым",
             _ if known("reauthentication_needed") => {
                 "Вы вошли слишком давно. Выйдите, войдите снова и смените пароль"
+            }
+            _ if known("home_refused") => {
+                "Код подключения больше не действует: попросите у владельца базы новый"
+            }
+            _ if known("home_silent") => {
+                "База не отвечает. Проверьте, включён ли компьютер или телефон, на котором она живёт"
             }
             _ if known("signup_disabled") => "Владелец сервера закрыл регистрацию",
             _ if known("over_request_rate_limit") || known("too_fast") || error.status == 429 => {

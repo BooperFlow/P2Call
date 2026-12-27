@@ -298,6 +298,8 @@
  "Сначала поставьте пароль на запуск": "Set a startup password first",
  "Приложение закрыто паролем": "The app is locked with a password",
  "Приглашение повреждено: скопируйте его целиком": "The invite is damaged: copy it in full",
-  "Такой пароль подберут первым. Возьмите несколько случайных слов": "This password would be guessed first. Use several random words",
-  "Выберите, что показывать": "Choose what to stream"
+ "Такой пароль подберут первым. Возьмите несколько случайных слов": "This password would be guessed first. Use several random words",
+ "Выберите, что показывать": "Choose what to stream",
+ "Код подключения больше не действует: попросите у владельца базы новый": "The connection code no longer works: ask the owner of the database for a new one",
+ "База не отвечает. Проверьте, включён ли компьютер или телефон, на котором она живёт": "The database does not answer. Check that the computer or phone it lives on is turned on"
 }

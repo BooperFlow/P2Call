@@ -110,4 +110,11 @@ mod tests {
         assert!(open_backup("x", b"P2CBAK").is_err() && open_backup("x", &file[..30]).is_err());
         assert!(!file.windows(8).any(|part| part == b"contacts"));
     }
+
+    /// То же число стоит в base_rules_test.go у P2Call Media: база там выдаёт временные пароли сама.
+    #[test]
+    fn the_home_base_hides_passwords_the_same_way() {
+        let keys = password_keys("верный пароль", "p2call-abc", "alice").unwrap();
+        assert_eq!(keys.login.as_str(), "P2c-1.cDVy5WDJ96HIqC//0Mdp/PmsbPysQ9mUiKQ7JLtVm9E=");
+    }
 }

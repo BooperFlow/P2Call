@@ -310,6 +310,14 @@ impl Voice {
         Ok(())
     }
 
+    /// То же, пока ни в одну базу не вошли.
+    pub(crate) fn mirrors(&self) -> Vec<SocketAddr> {
+        let known = self.servers.read();
+        let ips = known.iter().filter(|server| server.login.is_none());
+        let ips = ips.flat_map(|one| [(&one.ipv4, one.port), (&one.ipv6, one.port)]);
+        ips.filter_map(|(ip, port)| Some(SocketAddr::new(ip.parse().ok()?, port))).collect()
+    }
+
     /// Серверы, которые подскажут наш внешний адрес.
     pub(crate) fn stun(&self, online: &Online) -> Vec<SocketAddr> {
         let own = online.ice.read();

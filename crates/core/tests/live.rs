@@ -40,9 +40,23 @@ struct View {
 }
 
 fn code() -> Option<String> {
+    // База в P2Call Media: у неё код подключения уже готовый.
+    if let Ok(code) = std::env::var("P2CALL_TEST_CODE") {
+        return Some(code);
+    }
     let (url, key) =
         (std::env::var("P2CALL_TEST_URL").ok()?, std::env::var("P2CALL_TEST_KEY").ok()?);
     Some(connection_code(&url, &key).expect("адрес или ключ проверочного сервера не подходят"))
+}
+
+fn key() -> String {
+    let home = || p2c_net::Connection::parse(&code().unwrap()).unwrap().key;
+    std::env::var("P2CALL_TEST_KEY").unwrap_or_else(|_| home())
+}
+
+/// База дома у друга: вместе с ней есть и медиасервер.
+fn at_home() -> bool {
+    std::env::var("P2CALL_TEST_CODE").is_ok()
 }
 
 /// Тот же сервер под другим именем: для приложения это вторая, отдельная база.
@@ -53,7 +67,10 @@ fn second_code() -> String {
 
 impl App {
     fn open(dir: PathBuf, login: &str) -> Self {
-        let options = Options::new(dir.clone(), Guard::File);
+        let mut options = Options::new(dir.clone(), Guard::File);
+        if let Ok(node) = std::env::var("P2CALL_NODES") {
+            options.nodes = vec![node];
+        }
         Self::with(dir, login, options)
     }
 
@@ -75,7 +92,10 @@ impl App {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let dir = std::env::temp_dir().join(format!("p2call-live-{id}"));
         let lend_after = Duration::from_secs(2);
-        let options = Options { lend_after, ..Options::new(dir.clone(), Guard::File) };
+        let mut options = Options { lend_after, ..Options::new(dir.clone(), Guard::File) };
+        if let Ok(node) = std::env::var("P2CALL_NODES") {
+            options.nodes = vec![node];
+        }
         let app = Self::with(dir, &format!("{name}_{}", &id[..8]), options);
         app.core.let_strangers(true).unwrap();
         app.enter().await
@@ -549,8 +569,11 @@ async fn server_with_text_and_voice_channels() {
     let first = state.servers[0].channels.iter().find(|c| c.channel.kind == ChannelKind::Text);
     let quiet = format!("ch:{}", first.unwrap().channel.id);
     a.core.send(&a.base, &quiet, "меня не видно").await.unwrap();
-    sleep(Duration::from_secs(4)).await;
-    assert!(b.core.history(&b.base, &quiet, None).unwrap().messages.is_empty());
+    if !at_home() {
+        // У домашней базы есть медиасервер, и через него адрес никому не виден.
+        sleep(Duration::from_secs(4)).await;
+        assert!(b.core.history(&b.base, &quiet, None).unwrap().messages.is_empty());
+    }
     for app in [&a, &b, &c] {
         app.core.show_address(&app.base, &server, true).unwrap();
     }
@@ -923,8 +946,11 @@ async fn the_server_never_gets_the_password() {
         let server = p2c_net::Connection::parse(&code().unwrap()).unwrap();
         (p2c_net::Client::new(server, None, Box::new(|_| {})).unwrap(), login.to_owned())
     };
-    let (client, login) = raw(&app.login);
-    assert!(client.sign_in(&login, PASSWORD).await.is_err(), "сервер знает сам пароль");
+    if !at_home() {
+        // До домашней базы простому клиенту не дойти: дорогу прокладывает приложение.
+        let (client, login) = raw(&app.login);
+        assert!(client.sign_in(&login, PASSWORD).await.is_err(), "сервер знает сам пароль");
+    }
     assert!(enters(&app, PASSWORD, true).await.is_err(), "пароль отправили как есть");
     app.core.sign_in(&app.base, &app.login, PASSWORD, false).await.unwrap();
 
@@ -954,6 +980,9 @@ async fn the_server_never_gets_the_password() {
         bases.iter().find(|base| base.id == app.base).unwrap().old_password
     };
     assert!(!old(&app));
+    if at_home() {
+        return app.close().await; // такая база старых входов не застала
+    }
     let (client, login) = raw(&format!("old_{}", app.login));
     client.sign_up(&login, PASSWORD).await.unwrap();
     let mut before = App::open(app.dir.join("old"), &login);
@@ -1027,9 +1056,7 @@ async fn a_friend_without_an_account_learns_nothing_about_the_base() {
     // Боб знает только имя, а база по-прежнему работает.
     let seen = serde_json::to_string(&bob.state()).unwrap();
     let account = alice.id();
-    for secret in
-        [&base, &login, &account, &code().unwrap(), &std::env::var("P2CALL_TEST_KEY").unwrap()]
-    {
+    for secret in [&base, &login, &account, &code().unwrap(), &key()] {
         assert!(!seen.contains(secret.as_str()) && !link.contains(secret.as_str()));
         assert!(!node.seen.lock().text.join("").contains(secret.as_str()));
     }
@@ -1048,7 +1075,9 @@ async fn a_friend_without_an_account_learns_nothing_about_the_base() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_neighbour_carries_letters_for_those_who_missed_each_other() {
     need_server!();
-    let (a, mut b, mut c) = tokio::join!(App::new("ada"), App::new("bea"), App::new("cid"));
+    // Дома письма везут и незнакомые, а их расписка нарочно не торопится.
+    let new = async |name| if at_home() { App::helper(name).await } else { App::new(name).await };
+    let (a, mut b, mut c) = tokio::join!(new("ada"), new("bea"), new("cid"));
     let server = a.core.create_server(&a.base, "Почта").await.unwrap();
     let state = a.until("сервер", |state| !state.servers.is_empty()).await;
     let channels = &state.servers[0].channels;
@@ -1096,8 +1125,8 @@ async fn a_neighbour_carries_letters_for_those_who_missed_each_other() {
     })
     .await;
     println!("попутчик довёз за {:?}", back.elapsed());
-    // Расписка уходит следом за последним письмом.
-    sleep(Duration::from_secs(2)).await;
+    // Расписка уходит следом за последним письмом, а если его привезли незнакомые — чуть погодя.
+    sleep(Duration::from_secs(if at_home() { 8 } else { 2 })).await;
     c.core.sign_out(&c.base).await.unwrap();
 
     // Отправитель узнаёт, что письмо дошло, хотя получателя снова нет.
@@ -1114,12 +1143,14 @@ async fn a_neighbour_carries_letters_for_those_who_missed_each_other() {
 async fn strangers_of_one_base_pass_a_letter_and_learn_nothing() {
     need_server!();
     // Медиасервера в этой базе нет, поэтому человека спрашивают, и только один раз.
-    let shy = App::new("shy").await;
-    let asks = |app: &App| app.core.state().bases.iter().any(|base| base.asks_strangers);
-    shy.until("вопрос о незнакомых", |_| asks(&shy)).await;
-    shy.core.let_strangers(false).unwrap();
-    assert!(!asks(&shy));
-    shy.close().await;
+    if !at_home() {
+        let shy = App::new("shy").await;
+        let asks = |app: &App| app.core.state().bases.iter().any(|base| base.asks_strangers);
+        shy.until("вопрос о незнакомых", |_| asks(&shy)).await;
+        shy.core.let_strangers(false).unwrap();
+        assert!(!asks(&shy));
+        shy.close().await;
+    }
 
     let (a, mut b) = tokio::join!(App::helper("ann"), App::helper("ben"));
     let (c, d) = tokio::join!(App::helper("cat"), App::helper("dan"));

@@ -7,7 +7,7 @@ export default {
   "p2call1.… или https://…": "p2call1.… o https://…",
   "Публичный ключ сервера": "Chiave pubblica del server",
   "Адрес начинается с http://: пароль и список знакомых пройдут по сети без шифрования. Так можно только в своей сети, которой вы доверяете. Сообщения и звонки зашифрованы в любом случае.": "L’indirizzo inizia con http://: password ed elenco dei contatti viaggeranno senza cifratura. Fallo solo nella tua rete, se ti fidi. Messaggi e chiamate sono cifrati in ogni caso.",
-  "Сервер может быть и вашим: в Supabase или на собственном компьютере. ": "Il server può essere anche tuo: su Supabase o sul tuo computer. ",
+  "Сервер может быть и вашим: на старом телефоне, компьютере или в Supabase. ": "Il server può essere anche tuo: su un vecchio telefono, un computer o su Supabase. ",
   "Как его поднять": "Come configurarlo",
   "Логин": "Nome utente",
   "Пароль": "Password",

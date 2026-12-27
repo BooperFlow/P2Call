@@ -298,6 +298,8 @@
  "Сначала поставьте пароль на запуск": "Définissez d’abord un mot de passe au démarrage",
  "Приложение закрыто паролем": "L’application est verrouillée par un mot de passe",
  "Приглашение повреждено: скопируйте его целиком": "L’invitation est endommagée : copiez-la en entier",
-  "Такой пароль подберут первым. Возьмите несколько случайных слов": "Ce mot de passe serait deviné en premier. Prenez plusieurs mots au hasard",
-  "Выберите, что показывать": "Choisissez quoi diffuser"
+ "Такой пароль подберут первым. Возьмите несколько случайных слов": "Ce mot de passe serait deviné en premier. Prenez plusieurs mots au hasard",
+ "Выберите, что показывать": "Choisissez quoi diffuser",
+ "Код подключения больше не действует: попросите у владельца базы новый": "Le code de connexion n’est plus valable : demandez-en un nouveau au propriétaire de la base",
+ "База не отвечает. Проверьте, включён ли компьютер или телефон, на котором она живёт": "La base ne répond pas. Vérifiez que l’ordinateur ou le téléphone qui l’héberge est allumé"
 }

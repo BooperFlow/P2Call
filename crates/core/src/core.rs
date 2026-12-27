@@ -82,6 +82,8 @@ pub struct Core {
     opening: Mutex<()>,
     /// Базы, в которые выполнен вход.
     sessions: RwLock<BTreeMap<String, Arc<Online>>>,
+    /// Дороги к базам, которые живут у кого-то дома.
+    pub(crate) homes: Mutex<HashMap<String, Arc<crate::home::Place>>>,
     pub(crate) voice: Arc<Voice>,
     /// Открытый на экране разговор и его база: новое в нём сразу прочитано.
     viewing: Mutex<Option<(String, String)>>,
@@ -284,6 +286,7 @@ impl Core {
             asks_password: AtomicBool::default(),
             opening: Mutex::default(),
             sessions: RwLock::default(),
+            homes: Mutex::default(),
             voice: Voice::new(weak.clone()),
             viewing: Mutex::default(),
             guard: Watch::default(),
@@ -367,6 +370,9 @@ impl Core {
                     Ok(online) => online.client()?.call::<Value>("me", json!({})).await?,
                     Err(_) => {
                         let server = p2c_net::Connection::parse(&base.code)?;
+                        if server.home().is_some() {
+                            return Ok(()); // такая не засыпает
+                        }
                         json!(Client::new(server, None, Box::new(|_| {}))?.version().await?)
                     }
                 };
@@ -482,7 +488,7 @@ impl Core {
         client: Arc<Client>,
         user: String,
     ) -> Result<()> {
-        let account = account_name(client.server().host(), &user);
+        let account = account_name(base, &user);
         let (identity, device) = self.vault()?.store.change(|saved| {
             let account = saved.accounts.entry(account.clone()).or_default();
             account.identity().map(|identity| (identity, account.device.clone()))
@@ -709,6 +715,7 @@ impl Core {
 
     /// Сменилась сеть: восстановить связь сразу.
     pub fn network_changed(&self) {
+        self.homes_moved();
         for online in self.everywhere() {
             online.media_moved();
             online.mail.lock().hang_up(None);

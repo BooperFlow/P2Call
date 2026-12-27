@@ -298,6 +298,8 @@
  "Сначала поставьте пароль на запуск": "Leg zuerst ein Startpasswort fest",
  "Приложение закрыто паролем": "Die App ist mit einem Passwort gesperrt",
  "Приглашение повреждено: скопируйте его целиком": "Die Einladung ist beschädigt: Kopiere sie vollständig",
-  "Такой пароль подберут первым. Возьмите несколько случайных слов": "Dieses Passwort wird zuerst erraten. Nimm mehrere zufällige Wörter",
-  "Выберите, что показывать": "Wähl aus, was gezeigt werden soll"
+ "Такой пароль подберут первым. Возьмите несколько случайных слов": "Dieses Passwort wird zuerst erraten. Nimm mehrere zufällige Wörter",
+ "Выберите, что показывать": "Wähl aus, was gezeigt werden soll",
+ "Код подключения больше не действует: попросите у владельца базы новый": "Der Verbindungscode gilt nicht mehr: Bitte den Besitzer der Datenbank um einen neuen",
+ "База не отвечает. Проверьте, включён ли компьютер или телефон, на котором она живёт": "Die Datenbank antwortet nicht. Prüfe, ob der Computer oder das Handy, auf dem sie läuft, eingeschaltet ist"
 }

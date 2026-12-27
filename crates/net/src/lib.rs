@@ -5,14 +5,16 @@ mod client;
 mod code;
 mod node;
 mod realtime;
+mod tunnel;
 
 use std::sync::{Arc, LazyLock};
 
 pub use beacon::{Beacon, Knock, Whereabouts};
 pub use client::{ApiError, Client, Session, explain, is_missing};
-pub use code::Connection;
+pub use code::{Connection, Home};
 pub use node::{NODES, NodeNews, Nodes, node_address};
 pub use realtime::{News, Presence, Realtime};
+pub use tunnel::{Closed, Door, Tunnel};
 
 /// Доверяем только публичным удостоверяющим центрам, а не всему, что установлено в системе:
 /// подменить сервер через добавленный в неё сертификат не выйдет.
