@@ -73,19 +73,32 @@ impl MediaServer {
         Ok(Self { host, user: user.to_owned(), password: password.to_owned(), always })
     }
 
-    /// Сначала сервер ищут там, где сказано в ссылке. Молчит — значит, у него мог смениться адрес:
-    /// тогда новый узнают по записке, которую он оставил на публичных узлах.
-    async fn settle(&self, core: &Core, online: &Online) -> Result<Settled> {
-        let known = self.find().await;
-        if let Ok(relay) = &known {
-            match settle(relay, &[relay.address]).await {
+    /// Ссылка на сервер одна, откуда бы к нему ни шли. Сначала его ищут по адресу из ссылки и там,
+    /// где видели в прошлый раз (`seen`). Молчит — значит, адрес сменился или до него не достать
+    /// изнутри своей же сети: тогда нынешние адреса, и внешний, и домашний, узнают по записке,
+    /// которую сервер оставил на публичных узлах.
+    async fn settle(&self, core: &Core, online: &Online, seen: &[SocketAddrV4]) -> Result<Settled> {
+        let named = self.find().await;
+        let mut refused = None;
+        let mut places: Vec<SocketAddr> = named.iter().map(|relay| relay.address).collect();
+        for at in seen {
+            if !places.contains(&(*at).into()) {
+                places.push((*at).into());
+            }
+        }
+        if let Some(first) = places.first() {
+            match settle(&self.relay(*first), &places).await {
                 Ok(settled) => return Ok(settled),
-                Err(error) if error.is::<Refused>() => return Err(error),
+                // В чужой сети под этим адресом может оказаться другой медиасервер.
+                Err(error) if error.is::<Refused>() => refused = Some(error),
                 // Это другой TURN или до сервера не достучаться.
-                Err(_) if Relay::open(relay).await.is_ok() => {
-                    return Ok(Settled { relay: relay.clone(), cast: None });
+                Err(_) => {
+                    if let Ok(relay) = &named
+                        && Relay::open(relay).await.is_ok()
+                    {
+                        return Ok(Settled { relay: relay.clone(), cast: None, sure: true });
+                    }
                 }
-                Err(_) => {}
             }
         }
         let nodes: Vec<&str> = core.options.nodes.iter().map(String::as_str).collect();
@@ -94,15 +107,14 @@ impl MediaServer {
             Err(_) => None,
         };
         let Some(note) = note else {
-            return known.map(|relay| Settled { relay, cast: None });
+            return match refused {
+                Some(error) => Err(error),
+                None => named.map(|relay| Settled { relay, cast: None, sure: false }),
+            };
         };
         let places: Vec<_> = note.local.into_iter().chain(note.external).collect();
         let first = *places.first().context("Адрес медиасервера не нашёлся")?;
-        let relay = RelayServer {
-            address: note.external.unwrap_or(first).into(),
-            user: self.user.clone(),
-            password: self.password.clone(),
-        };
+        let relay = self.relay(note.external.unwrap_or(first).into());
         let addresses: Vec<SocketAddr> = places.iter().map(|at| (*at).into()).collect();
         match settle(&relay, &addresses).await {
             Ok(settled) => Ok(settled),
@@ -113,7 +125,7 @@ impl MediaServer {
                 let reach = core.reach_server(online, &place);
                 let found = p2c_cast::ask(&place, Some(&reach), KNOCK).await?;
                 tracing::info!("медиасервер за роутером: {}", found.external.is_some());
-                Ok(Settled { relay, cast: Some(place) })
+                Ok(Settled { relay, cast: Some(place), sure: true })
             }
         }
     }
@@ -124,11 +136,11 @@ impl MediaServer {
         let found: Vec<_> = found.context("Адрес медиасервера не нашёлся")??.collect();
         // Собеседники чаще доступны по IPv4, и место на сервере просим такое же.
         let address = found.iter().find(|address| address.is_ipv4()).or(found.first());
-        Ok(RelayServer {
-            address: *address.context("Адрес медиасервера не нашёлся")?,
-            user: self.user.clone(),
-            password: self.password.clone(),
-        })
+        Ok(self.relay(*address.context("Адрес медиасервера не нашёлся")?))
+    }
+
+    fn relay(&self, address: SocketAddr) -> RelayServer {
+        RelayServer { address, user: self.user.clone(), password: self.password.clone() }
     }
 }
 
@@ -137,6 +149,8 @@ struct Settled {
     relay: RelayServer,
     /// Умеет раздавать стримы: это P2Call Media.
     cast: Option<Place>,
+    /// Он ответил, а не просто известен по ссылке.
+    sure: bool,
 }
 
 fn place_of(relay: &RelayServer, at: Vec<SocketAddrV4>) -> Place {
@@ -168,7 +182,7 @@ async fn settle(relay: &RelayServer, at: &[SocketAddr]) -> Result<Settled> {
         }
     }
     let relay = RelayServer { address: best.into(), ..relay.clone() };
-    Ok(Settled { cast: Some(place_of(&relay, places)), relay })
+    Ok(Settled { cast: Some(place_of(&relay, places)), relay, sure: true })
 }
 
 /// Что об этом показать.
@@ -187,8 +201,12 @@ pub(crate) struct Media {
     relay: Option<RelayServer>,
     /// Где он раздаёт стримы, если умеет.
     cast: Option<Place>,
+    /// О каком сервере эти два поля: о своём или о назначенном владельцем базы.
+    about: Option<MediaServer>,
     /// Когда узнавали адрес.
     looked: Option<Instant>,
+    /// Сколько раз подряд он не ответил.
+    misses: u32,
 }
 
 impl Media {
@@ -202,6 +220,32 @@ impl Online {
     pub(crate) fn look_for_media(&self) {
         self.media.lock().looked = None;
         self.roads.notify_one();
+    }
+
+    /// Сеть сменилась: домашний адрес сервера снаружи не годится, а внешний может не годиться дома.
+    pub(crate) fn media_moved(&self) {
+        let mut media = self.media.lock();
+        let near = |relay: &mut RelayServer| match relay.address.ip() {
+            IpAddr::V4(ip) => ip.is_private(),
+            IpAddr::V6(_) => false,
+        };
+        // Другой TURN сам о себе не расскажет, и его адрес остаётся из ссылки.
+        if media.cast.is_some() {
+            media.relay.take_if(near);
+        }
+        media.misses = 0;
+        drop(media);
+        self.look_for_media();
+    }
+
+    /// Медиасервер, которым пользуемся: свой важнее того, что назначил владелец базы.
+    fn media_server(&self) -> Option<MediaServer> {
+        let own = self.media.lock().server.clone();
+        own.or_else(|| {
+            let RelayServer { address, user, password } =
+                self.ice.read().iter().find_map(relay_of)?;
+            Some(MediaServer { host: address.to_string(), user, password, always: false })
+        })
     }
 
     /// Есть ли посредник: свой медиасервер или тот, что назначил владелец базы.
@@ -222,7 +266,13 @@ impl Online {
         // Свой сервер важнее того, что назначил владелец базы.
         let relay = match &media.server {
             Some(_) => media.relay.clone(),
-            None => self.ice.read().iter().find_map(relay_of),
+            None => self.ice.read().iter().find_map(relay_of).map(|given| {
+                // Его могли найти и по другому адресу: например, по домашнему.
+                let same = |found: &&RelayServer| {
+                    (&found.user, &found.password) == (&given.user, &given.password)
+                };
+                media.relay.as_ref().filter(same).cloned().unwrap_or(given)
+            }),
         };
         Plan { stun, relay, only_relay }
     }
@@ -321,51 +371,52 @@ impl Core {
     }
 
     async fn find_media(&self, online: &Online) -> Duration {
-        let (server, since) = {
-            let media = online.media.lock();
-            (media.server.clone(), media.looked.map(|when| when.elapsed()))
+        let Some(server) = online.media_server() else { return QUIET };
+        let (since, seen, wait) = {
+            let mut media = online.media.lock();
+            if media.about.as_ref() != Some(&server) {
+                (media.relay, media.cast, media.looked, media.misses) = (None, None, None, 0);
+                media.about = Some(server.clone());
+            }
+            let seen = media.cast.as_ref().map(|place| place.at.clone()).unwrap_or_default();
+            let wait = match media.misses {
+                0 => FRESH,
+                misses => (AGAIN * 2u32.pow(misses.min(6))).min(FRESH),
+            };
+            (media.looked.map(|when| when.elapsed()), seen, wait)
         };
-        let Some(server) = server else { return self.look_at_given(online, since).await };
-        let fresh = if online.media.lock().relay.is_some() { FRESH } else { AGAIN };
-        if let Some(left) = since.and_then(|since| fresh.checked_sub(since)) {
+        if let Some(left) = since.and_then(|since| wait.checked_sub(since)) {
             return left;
         }
-        let found = server.settle(self, online).await;
+        let found = server.settle(self, online, &seen).await;
         let mut media = online.media.lock();
         // Пока искали, сервер могли сменить.
-        if media.server.as_ref() != Some(&server) {
+        if media.about.as_ref() != Some(&server) {
             return Duration::ZERO;
         }
         media.looked = Some(Instant::now());
-        match found {
-            Ok(Settled { relay, cast }) => {
-                media.cast = cast;
-                let news = media.relay.replace(relay).is_none();
-                drop(media);
-                if news {
-                    self.touch();
+        let sure = match found {
+            Ok(Settled { relay, cast, sure }) => {
+                // Где его видели, помним и тогда, когда он молчит: он может вернуться туда же.
+                if sure {
+                    media.cast = cast;
                 }
-                FRESH
+                let news = media.relay.replace(relay).is_none();
+                if news {
+                    drop(media);
+                    online.mailbox.notify_one();
+                    self.touch();
+                    media = online.media.lock();
+                }
+                sure
             }
             Err(error) => {
                 tracing::info!("медиасервер: {}", p2c_net::explain(&error));
-                AGAIN
+                false
             }
-        }
-    }
-
-    /// Сервер, который назначил владелец базы, тоже может раздавать стримы.
-    async fn look_at_given(&self, online: &Online, since: Option<Duration>) -> Duration {
-        let Some(relay) = online.plan(Vec::new(), true).relay else { return QUIET };
-        if let Some(left) = since.and_then(|since| FRESH.checked_sub(since)) {
-            return left;
-        }
-        let cast = settle(&relay, &[relay.address]).await.ok().and_then(|settled| settled.cast);
-        let mut media = online.media.lock();
-        if media.server.is_none() {
-            (media.cast, media.looked) = (cast, Some(Instant::now()));
-        }
-        FRESH
+        };
+        media.misses = if sure { 0 } else { media.misses + 1 };
+        if sure { FRESH } else { AGAIN }
     }
 
     /// Как пробиться к медиасерверу, который стоит за роутером.
@@ -487,8 +538,8 @@ impl Core {
         let online = self.online(base)?;
         let (relay, cast) = match &server {
             Some(server) => {
-                let settled = server.settle(self, &online).await;
-                let Settled { relay, cast } = settled.context("Медиасервер не подошёл")?;
+                let settled = server.settle(self, &online, &[]).await;
+                let Settled { relay, cast, .. } = settled.context("Медиасервер не подошёл")?;
                 if cast.is_none() {
                     Relay::open(&relay).await.context("Медиасервер не подошёл")?;
                 }
@@ -497,9 +548,8 @@ impl Core {
             None => (None, None),
         };
         self.change_account(&online, |account| account.media.clone_from(&server))?;
-        // Своего сервера больше нет — посмотрим на тот, что назначен базой.
-        let looked = server.is_some().then(Instant::now);
-        *online.media.lock() = Media { server, relay, cast, looked };
+        let (about, looked) = (server.clone(), Some(Instant::now()));
+        *online.media.lock() = Media { server, relay, cast, about, looked, misses: 0 };
         // Прежние соединения шли по прежним правилам.
         online.mail.lock().hang_up(None);
         online.mailbox.notify_one();

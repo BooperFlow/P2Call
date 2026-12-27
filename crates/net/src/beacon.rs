@@ -96,6 +96,13 @@ impl Beacon {
         }
     }
 
+    /// Для проверок: такую записку оставил бы сервер.
+    #[doc(hidden)]
+    pub fn note(&self, external: SocketAddrV4, local: SocketAddrV4) -> Result<String> {
+        let plain = json!({ "external": external, "local": local, "at": now_seconds() });
+        Ok(p2c_crypto::encode(&self.seal.seal(&self.name, plain.to_string().as_bytes())?))
+    }
+
     fn read(&self, content: &str) -> Option<Whereabouts> {
         // Подпись узла проверять незачем: печать мог поставить только тот, у кого есть ссылка.
         let sealed = p2c_crypto::decode(content).ok()?;

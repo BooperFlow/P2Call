@@ -7,8 +7,13 @@ mod relay;
 
 use std::time::Duration;
 
+use futures_util::{SinkExt, StreamExt};
 use p2c_core::*;
-use tokio::time::sleep;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::time::{Instant, sleep};
+use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
 
 use home::{App, befriend, talking};
 use relay::Relay;
@@ -158,4 +163,70 @@ async fn hidden_address_is_never_given_away() {
     }
     boris.hears(&anna_id, "меня не видно").await;
     anna.hears(&boris_id, "и сам не достучусь").await;
+}
+
+/// Публичный узел, который помнит только записку медиасервера.
+async fn board(note: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let note = note.clone();
+            tokio::spawn(async move {
+                let Ok(mut socket) = accept_async(stream).await else { return };
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let asked: Value = serde_json::from_str(&text).unwrap();
+                    if asked[0] != "REQ" {
+                        continue;
+                    }
+                    if asked[2]["authors"].is_array() {
+                        let event = json!(["EVENT", asked[1], { "content": note }]);
+                        let _ = socket.send(Message::text(event.to_string())).await;
+                    }
+                    let end = json!(["EOSE", asked[1]]).to_string();
+                    let _ = socket.send(Message::text(end)).await;
+                }
+            });
+        }
+    });
+    url
+}
+
+/// Ссылка одна на все случаи: по адресу из неё сервер не отвечает, внешний адрес изнутри не
+/// открывается, а домашний приложение находит само. И снова находит, когда сеть сменилась.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_link_leads_to_the_server_from_anywhere() {
+    let Some(real) = server(true) else { return };
+    let beacon = p2c_net::Beacon::new(&real.user, &real.password).unwrap();
+    let outside = "192.0.2.7:3478".parse().unwrap();
+    let board = board(beacon.note(outside, real.host.parse().unwrap()).unwrap()).await;
+    let relay = Relay::start().await;
+    let nodes = vec![relay.url(), board];
+    let mut apps = Vec::new();
+    for name in ["Анна", "Борис"] {
+        let app = App::with(home::folder(), name, (nodes.clone(), home::port()));
+        app.core.start_open(name).unwrap();
+        app.until("связь", |view| view.online).await;
+        apps.push(app);
+    }
+    let (mut boris, anna) = (apps.pop().unwrap(), apps.pop().unwrap());
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+
+    let link = MediaServer { host: "192.0.2.1:3478".to_owned(), ..real.clone() };
+    let start = Instant::now();
+    if let Err(error) = anna.core.set_media(OPEN, Some(link)).await {
+        assert!(std::env::var("P2CALL_MEDIA").is_err(), "сервер не нашёлся: {error:#}");
+        eprintln!("пропущено: это не P2Call Media");
+        return;
+    }
+    println!("сервер нашёлся за {:?}", start.elapsed());
+    anna.say(&boris_id, "нашлась").await;
+    boris.hears(&anna_id, "нашлась").await;
+
+    anna.core.network_changed();
+    anna.say(&boris_id, "и в другой сети").await;
+    boris.hears(&anna_id, "и в другой сети").await;
+    call(&anna, &boris, &boris_id).await;
+    anna.close();
+    boris.close();
 }

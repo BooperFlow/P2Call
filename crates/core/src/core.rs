@@ -707,6 +707,7 @@ impl Core {
     /// Сменилась сеть: восстановить связь сразу.
     pub fn network_changed(&self) {
         for online in self.everywhere() {
+            online.media_moved();
             online.mail.lock().hang_up(None);
             match &online.way {
                 Way::Base { realtime, .. } => realtime.reconnect(),
