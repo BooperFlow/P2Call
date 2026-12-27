@@ -132,6 +132,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::ask,
             commands::frame,
+            commands::packets,
             commands::photo,
             commands::face,
             commands::crest,

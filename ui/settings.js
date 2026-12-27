@@ -196,10 +196,13 @@ export async function settings() {
         range(tr("Общая громкость"), audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 })),
       part(tr("Звуки действий"), cueSettings())]],
     ["tone", "tone", tr("Эквалайзер"), [part(tr("Эквалайзер микрофона"), voiceTone.part), part(tr("Эквалайзер наушников"), heardTone.part), !android && part(tr("Каналы звуковой карты"), mixing.host)]],
-    !android && ["stream", "screen", tr("Стримы"), [part(null,
-      pick(tr("Качество"), sound.value.qualities.map((one) => [one.value, one.label]), options.quality, (value) => { options.quality = value; save(); }),
-      later(please("video_cards"), wait(tr("Чем сжимать видео")), (cards) => encoder(cards ?? [], options.encoder ?? "")),
-      flag(tr("Передавать звук компьютера"), null, options, "stream_sound"))]],
+    ["stream", "screen", tr("Стримы"), [
+      !android && part(tr("Свой стрим"),
+        pick(tr("Качество"), sound.value.qualities.map((one) => [one.value, one.label]), options.quality, (value) => { options.quality = value; save(); }),
+        later(please("video_cards"), wait(tr("Чем сжимать видео")), (cards) => encoder(cards ?? [], options.encoder ?? "")),
+        flag(tr("Передавать звук компьютера"), null, options, "stream_sound")),
+      part(tr("Чужие стримы"),
+        flag(tr("Лёгкий просмотр стримов"), tr("Видео распаковывает видеокарта, как на сайтах. Выключите, если картинка идёт с ошибками."), options, "light_streams"))]],
     ["notify", "bell", tr("Уведомления"), [
       part(tr("Сообщения"), flag(tr("Сообщать о новых сообщениях"), null, options, "notify"), flag(tr("Показывать текст сообщения"), tr("Его увидит каждый, кто смотрит на ваш экран"), options, "notify_text")),
       android

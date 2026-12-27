@@ -61,9 +61,21 @@ pub async fn wait<T>(side: &mut Side, mut check: impl FnMut(EngineEvent) -> Opti
 }
 
 pub async fn connect(a: &mut Side, b: &mut Side, link: LinkId, keys: [u8; 2], tracks: [Tracks; 2]) {
+    connect_as(a, b, link, keys, tracks, false).await;
+}
+
+/// С `packed` вторая сторона получает видео сжатым.
+pub async fn connect_as(
+    a: &mut Side,
+    b: &mut Side,
+    link: LinkId,
+    keys: [u8; 2],
+    tracks: [Tracks; 2],
+    packed: bool,
+) {
     let [ours, theirs] = tracks;
-    b.engine.open(link, &[keys[1]; 256], false, Paths::default(), theirs).await.unwrap();
-    a.engine.open(link, &[keys[0]; 256], true, Paths::default(), ours).await.unwrap();
+    b.engine.open(link, &[keys[1]; 256], false, Paths::default(), theirs, packed).await.unwrap();
+    a.engine.open(link, &[keys[0]; 256], true, Paths::default(), ours, false).await.unwrap();
 }
 
 pub async fn connected(side: &mut Side, wanted: LinkId) {

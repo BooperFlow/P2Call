@@ -31,6 +31,7 @@ use tokio::time::Instant;
 
 use crate::core::{Core, Online};
 use crate::model::*;
+use crate::packets::{self, PacketHub};
 use crate::post::flush;
 use crate::video::VideoHub;
 
@@ -46,6 +47,9 @@ pub struct Voice {
     calls: OnceLock<Arc<CallEngine>>,
     pub audio: AudioEngine,
     pub video: VideoHub,
+    packets: PacketHub,
+    /// Умеет ли страница распаковывать стримы сама.
+    light: Mutex<Light>,
     orders: mpsc::UnboundedSender<Order>,
     inbox: Mutex<Option<Inbox>>,
     /// Последнее, что известно о разговоре: для интерфейса.
@@ -54,6 +58,16 @@ pub struct Voice {
     level: Mutex<MicLevel>,
     /// Общедоступные STUN-серверы: для баз, владелец которых не задал своих.
     servers: RwLock<Vec<IceServer>>,
+}
+
+/// Что страница рассказала о своём плеере.
+#[derive(Debug, Clone, Copy, Default)]
+struct Light {
+    on: bool,
+    /// На сколько миллисекунд плеер отстаёт от звука.
+    delay: u32,
+    /// Пришло видео, которое ему не показать: до конца работы раскрываем сами.
+    unfit: bool,
 }
 
 struct Inbox {
@@ -139,6 +153,8 @@ enum Order {
     Moved,
     Volumes,
     Tick,
+    /// Странице не хватает кадров этого стрима: нужен полный.
+    Renew(LinkId),
     /// Сменили, чем сжимать видео.
     Encoder,
     /// Из этой базы вышли: всё, что с ней связано, окончено.
@@ -185,6 +201,8 @@ impl Voice {
                 calls: OnceLock::new(),
                 audio,
                 video: VideoHub::default(),
+                packets: PacketHub::default(),
+                light: Mutex::default(),
                 orders,
                 inbox: Mutex::new(Some(Inbox { orders: inbox, sound })),
                 shown: Mutex::default(),
@@ -224,6 +242,8 @@ impl Voice {
                     }
                     voice.video.store(frame);
                 }
+                EngineEvent::Packet(packet) if packet.plain => voice.packets.store(packet),
+                EngineEvent::Packet(_) => voice.light.lock().unfit = true,
                 other => drop(voice.orders.send(Order::Engine(other))),
             }
         }))?;
@@ -405,6 +425,31 @@ impl Voice {
             },
         };
         self.video.wait(source, viewer, max_width).await
+    }
+
+    /// Сжатые кадры стрима `p<номер>`, которых у страницы ещё не было.
+    pub async fn packets(&self, key: &str, viewer: &str) -> Vec<u8> {
+        let Some(link) = key.strip_prefix('p').and_then(|link| link.parse().ok()) else {
+            return Vec::new();
+        };
+        let packed = self.packets.wait(link, viewer).await;
+        if packed.is_none() {
+            let _ = self.orders.send(Order::Renew(link));
+        }
+        packets::reply(packed)
+    }
+
+    /// Страница сообщает, умеет ли она распаковывать стримы и на сколько при этом отстаёт.
+    pub fn light(&self, on: bool, delay: u32) {
+        let mut light = self.light.lock();
+        (light.on, light.delay) = (on, delay);
+    }
+
+    /// Просить ли стримы сжатыми, и если да, на сколько придержать их звук.
+    fn wants_packed(&self) -> Option<u32> {
+        let Light { on, delay, unfit } = *self.light.lock();
+        let allowed = self.core.upgrade().is_some_and(|core| core.settings().light_streams);
+        (on && !unfit && allowed).then_some(delay)
     }
 
     // ---------------------------------------------------------------- новости от приложения

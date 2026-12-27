@@ -450,7 +450,7 @@ async fn private_call_with_a_stream() {
     let file = a.dir.join("frames.yuv");
     let mut picture = vec![180u8; 1280 * 720];
     picture.resize(picture.len() * 3 / 2, 128);
-    std::fs::write(&file, picture.repeat(60)).unwrap();
+    std::fs::write(&file, picture.repeat(120)).unwrap();
     let device = format!("file:{}", file.display());
     let request = StreamRequest { device, quality: Default::default(), sound: None };
     a.core.voice().stream(Some(request)).await.unwrap();
@@ -465,6 +465,29 @@ async fn private_call_with_a_stream() {
         sleep(Duration::from_millis(50)).await;
     }
     a.until("зритель", |s| s.call.as_ref().is_some_and(|c| c.viewers == 1)).await;
+
+    // Страница научилась распаковывать стримы сама: смотрим тот же стрим сжатым, а откажется —
+    // снова обычным. Зритель при этом остаётся один.
+    let kind = |state: &View, kind: char| {
+        let call = state.call.as_ref();
+        call.and_then(|c| c.people[0].stream.clone()).filter(|key| key.starts_with(kind))
+    };
+    b.core.voice().light(true, 100);
+    let state = b.until("сжатый стрим", |state| kind(state, 'p').is_some()).await;
+    let key = kind(&state, 'p').unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    let packets = loop {
+        let packets = b.core.voice().packets(&key, "зритель").await;
+        if packets.len() > 1 {
+            break packets;
+        }
+        assert!(Instant::now() < end, "сжатых кадров нет");
+    };
+    // Первым идёт полный кадр: длина, признак, а за ними размеры, время и само видео.
+    assert_eq!((packets[4], &packets[24..29]), (1, &[0, 0, 0, 1, 0x67][..]));
+    b.core.voice().light(false, 0);
+    b.until("обычный стрим", |state| kind(state, 'v').is_some()).await;
+    a.until("зритель один", |s| s.call.as_ref().is_some_and(|c| c.viewers == 1)).await;
     a.core.voice().stream(None).await.unwrap();
     b.until("конец стрима", |s| {
         s.call.as_ref().is_some_and(|c| c.people[0].stream.is_none())

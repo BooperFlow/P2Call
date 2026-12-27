@@ -373,6 +373,11 @@ pub enum Ask {
         device: String,
         on: bool,
     },
+    /// Умеет ли страница сама распаковывать стримы и на сколько миллисекунд при этом отстаёт.
+    Light {
+        on: bool,
+        delay: u32,
+    },
     /// Что можно показать и отдаст ли система свой звук.
     Screens,
     VideoSources,
@@ -481,6 +486,7 @@ impl Ask {
                 | Self::SetLanguage { .. }
                 | Self::UnlockWith { .. }
                 | Self::Bars { .. }
+                | Self::Light { .. }
         )
     }
 }
@@ -516,6 +522,15 @@ pub async fn frame(
     // Один байт в ответ: кадр придёт или уже пришёл отдельно.
     let apart = crate::carry::carry(&window, letter, &frame).await;
     tauri::ipc::Response::new(if apart { vec![1] } else { frame })
+}
+
+/// Сжатые кадры стрима. Они малы и доходят обычным путём.
+#[tauri::command]
+pub async fn packets(key: String, viewer: String) -> tauri::ipc::Response {
+    tauri::ipc::Response::new(match uncovered().ok() {
+        Some(app) => app.core.voice().packets(&key, &viewer).await,
+        None => Vec::new(),
+    })
 }
 
 /// Аватарка человека; пустой ответ — её нет.
@@ -742,6 +757,10 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Camera { device } => json!(voice.camera(device).await?),
         Ask::Stream { request } => json!(voice.stream(request).await?),
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
+        Ask::Light { on, delay } => {
+            voice.light(on, delay);
+            done
+        }
         Ask::Screens => {
             let sound = tokio::task::spawn_blocking(p2c_core::computer_sound);
             json!({ "screens": named(json!(voice.screens().await?)), "sound": named(json!(sound.await?)) })
@@ -1027,6 +1046,7 @@ mod tests {
             include_str!("../../ui/open.js"),
             include_str!("../../ui/tiles.js"),
             include_str!("../../ui/stream.js"),
+            include_str!("../../ui/video.js"),
         ];
         let asked: Vec<_> = page.iter().flat_map(|source| asked(source)).collect();
         assert!(asked.len() > 50, "нашлось просьб: {}", asked.len());

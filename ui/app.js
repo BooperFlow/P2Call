@@ -11,7 +11,8 @@ import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, te
 import { OPEN, askAboutMeets, beginning, continueInvite, invited } from "./open.js";
 import { adoptNav, buildNav, follow, goHome, membersTool, renderNav } from "./nav.js";
 import { cannotPin, closeMenu, hideWhenIdle, openMenu, volume } from "./tiles.js";
-import { playVideo } from "./video.js";
+import { ability } from "./light.js";
+import { playVideo, screenFor } from "./video.js";
 import { locale, tr } from "./words.js";
 
 export { ask, notice, please };
@@ -864,7 +865,7 @@ function fullScreen(on, id = null) {
   }
   const { stage } = frame;
   const canvas = tiles.get(big)?.canvas;
-  const wide = !canvas || canvas.width >= canvas.height;
+  const wide = !canvas || (canvas.videoWidth ?? canvas.width) >= (canvas.videoHeight ?? canvas.height);
   please("full", { on, wide });
   stage.classList.toggle("full", on);
   if (on) {
@@ -980,7 +981,7 @@ function renderTiles(call) {
       tile.stop();
       tile.canvas?.remove();
       tile.video = want.video;
-      tile.canvas = want.video ? h("canvas") : null;
+      tile.canvas = want.video ? screenFor(want.video) : null;
       if (tile.canvas) {
         element.prepend(tile.canvas);
         tile.stop = playVideo(tile.canvas, want.video, want.pause);
@@ -1164,6 +1165,7 @@ document.addEventListener("contextmenu", (event) => {
   if (!event.target.closest("input, textarea, .messages, .code")) event.preventDefault();
 });
 
+ability().then(({ on, delay }) => please("light", { on, delay }));
 const start = await ask("start");
 adopt(start.state);
 Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });

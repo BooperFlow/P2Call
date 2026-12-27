@@ -901,4 +901,8 @@ export default {
   "Разделы настроек": "Sections des paramètres",
   "Звонки": "Appels",
   "Экран": "Écran",
+  "Свой стрим": "Votre stream",
+  "Чужие стримы": "Streams des autres",
+  "Лёгкий просмотр стримов": "Lecture allégée des streams",
+  "Видео распаковывает видеокарта, как на сайтах. Выключите, если картинка идёт с ошибками.": "La carte graphique décode la vidéo, comme sur les sites de vidéo. Désactivez cette option si l'image présente des défauts.",
 };

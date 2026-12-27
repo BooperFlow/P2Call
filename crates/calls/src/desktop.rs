@@ -227,7 +227,19 @@ impl CallEngine {
                         _ => return,
                     };
                     for frame in frames {
-                        if frame.frame_data.codec != Codec::I420 {
+                        let info = &frame.frame_data;
+                        if info.codec != Codec::I420 {
+                            if let FrameSource::Remote(link) = source {
+                                events(EngineEvent::Packet(VideoPacket {
+                                    link,
+                                    width: info.width.into(),
+                                    height: info.height.into(),
+                                    key: info.keyframe,
+                                    time: info.absolute_capture_timestamp_ms,
+                                    plain: info.codec == Codec::H264 && degrees(info.rotation) == 0,
+                                    data: frame.data,
+                                }));
+                            }
                             continue;
                         }
                         events(EngineEvent::Video(VideoFrame {
@@ -262,6 +274,7 @@ impl CallEngine {
     }
 
     /// Готовит соединение: дальше стороны обмениваются сигналами, пока не найдут друг друга.
+    /// С `packed` чужое видео придёт сжатым, и сменить это потом нельзя.
     pub async fn open(
         &self,
         link: LinkId,
@@ -269,6 +282,7 @@ impl CallEngine {
         outgoing: bool,
         paths: Paths<'_>,
         tracks: Tracks,
+        packed: bool,
     ) -> Result<()> {
         let chat = i64::from(link);
         let servers: Vec<_> =
@@ -277,13 +291,15 @@ impl CallEngine {
         let opened = async {
             Portable(self.calls.skip_exchange(chat, key, outgoing)).await?;
             self.set_tracks(link, tracks).await?;
-            let native = VideoSize { width: 0, height: 0, fps: 60 };
+            let native = external_video(VideoSize { width: 0, height: 0, fps: 60 });
+            // Без формата библиотека отдаёт чужие кадры как есть, не распаковывая.
+            let native = VideoDescription { format: native.format.filter(|_| !packed), ..native };
             let media = MediaDescription {
                 microphone: Some(external_audio(true)),
                 speaker: None,
                 // Нулевой размер — кадры приходят в исходном разрешении.
-                camera: Some(external_video(native)),
-                screen: Some(external_video(native)),
+                camera: Some(native.clone()),
+                screen: Some(native),
             };
             Portable(self.calls.set_stream_sources(chat, StreamMode::Playback, &media)).await?;
             let versions = [PROTOCOL.to_owned()];

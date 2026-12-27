@@ -4,7 +4,7 @@ import { dress } from "./design.js";
 import { h, icon, tool } from "./dom.js";
 import { ask, please } from "./link.js";
 import { cannotPin, hideWhenIdle, openMenu, volume } from "./tiles.js";
-import { playVideo } from "./video.js";
+import { playVideo, screenFor } from "./video.js";
 import { tr } from "./words.js";
 
 const tauri = window.__TAURI__;
@@ -66,7 +66,7 @@ function show(state) {
   canvas = null;
   note.hidden = Boolean(key);
   if (!key) return;
-  canvas = h("canvas");
+  canvas = screenFor(key);
   root.firstChild.prepend(canvas);
   stop = playVideo(canvas, key);
 }

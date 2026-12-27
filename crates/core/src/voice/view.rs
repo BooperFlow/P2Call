@@ -92,7 +92,9 @@ impl Room {
                 muted: line.is_some_and(|(_, link)| link.muted),
                 camera: line.filter(|(_, link)| link.video).map(|(id, _)| frames(id)),
                 live: peer.live,
-                stream: find(Kind::Watch).filter(|(_, link)| link.up()).map(|(id, _)| frames(id)),
+                stream: find(Kind::Watch)
+                    .filter(|(_, link)| link.up())
+                    .map(|(id, link)| if link.packed { format!("p{id}") } else { frames(id) }),
                 watching: peer.watch,
             }
         });

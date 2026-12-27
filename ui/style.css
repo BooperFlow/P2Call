@@ -258,8 +258,8 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; font:
 .tiles { flex: 1; min-height: 0; padding: 10px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); grid-auto-rows: minmax(130px, 1fr); overflow: auto; }
 .tile { position: relative; min-height: 130px; border-radius: 12px; overflow: hidden; background: var(--tile); display: grid; place-items: center; cursor: pointer; }
 .tile.speaking { box-shadow: inset 0 0 0 3px var(--speaking); z-index: 1; }
-.tile canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--video); }
-.tile.speaking canvas { inset: 3px; width: calc(100% - 6px); height: calc(100% - 6px); }
+.tile > :is(canvas, video) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--video); }
+.tile.speaking > :is(canvas, video) { inset: 3px; width: calc(100% - 6px); height: calc(100% - 6px); }
 .tile .face { --size: 68px; }
 .tile .note { padding: 12px 12px 40px; display: grid; gap: 10px; justify-items: center; text-align: center; font-size: 0.875rem; }
 .tile .note .button { background: var(--stage-button); color: var(--stage-button-text); font-weight: 600; }
@@ -374,7 +374,7 @@ dialog section { border-top: 1px solid var(--window-line); padding-top: 16px; di
 .stage.full.idle, .solo.idle { cursor: none; }
 .stage.full.idle .controls, .stage.full.idle .tag, .stage.full.idle .corner, .solo.idle .corner, .solo.idle .tag { opacity: 0; pointer-events: none; }
 .solo-stage { position: fixed; inset: 0; display: grid; place-items: center; background: var(--video); color: var(--stage-text); }
-.solo-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.solo-stage > :is(canvas, video) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .solo-stage .tag .icon { color: var(--speaking); }
 .solo-stage .note[hidden] { display: none; }
 .head[hidden] { display: none; }

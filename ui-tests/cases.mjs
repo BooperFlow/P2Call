@@ -369,7 +369,7 @@ export default {
     await page.open("?os=linux");
     await page.click("button[aria-label=Настройки]");
     const select = "[...document.querySelectorAll('dialog select')].find((one) => one.closest('label')?.innerText.includes('сжимать'))";
-    await page.until(`!!${select}`);
+    await page.until(`${select}?.disabled === false`);
     const names = await page.run(`[...${select}.options].map((one) => one.text)`);
     assert.ok(names.some((name) => name.includes("RTX 3060")) && names.some((name) => name.includes("Процессор")), String(names));
     await page.run(`void ((${select}.value = 'cuda:0'), ${select}.dispatchEvent(new Event('change', { bubbles: true })))`);
@@ -530,6 +530,23 @@ export default {
     await page.until("mock.shared.given > 10");
     const { given, released } = await page.run("({ ...mock.shared })");
     assert.ok(given - released <= 4, `не возвращено: ${given - released} из ${given}`);
+  },
+
+  "стрим: плеер страницы, а если он не справился — прежний способ": async (page, assert) => {
+    await page.open("?os=linux&watching");
+    await page.until("window.mock.calls.some(([n]) => n === 'light')", "страница рассказала о плеере");
+    await enter(page, "Гостиная");
+    const show = (stream) => page.run(`void mock.changeCall({ people: [mock.inCall(mock.anna, { live: true, watching: true, stream: '${stream}' })] })`);
+    await page.until("[...document.querySelectorAll('.tile button')].some((e) => e.textContent.includes('Смотреть'))");
+    await show("p1");
+    await page.until("!!document.querySelector('.tile > video')");
+    assert.ok(await page.run("(() => { const [v, t] = ['.tile > video', '.tile:has(> video)'].map((s) => document.querySelector(s).getBoundingClientRect()); return v.width === t.width && v.height === t.height; })()"), "видео во всю плитку");
+    const asked = (await page.called("light")).length;
+    await page.run("void (mock.broken = true)");
+    await page.until(`window.mock.calls.filter(([n]) => n === 'light').length > ${asked}`, "отказ от плеера", 20000);
+    assert.deepEqual((await page.called("light")).at(-1), { on: false, delay: 0 });
+    await show("v2");
+    await page.until("!!document.querySelector('.tile > canvas.live') && !document.querySelector('.tile > video')");
   },
 
   "стрим: громкость правой кнопкой, полный экран, отдельное окно": async (page, assert) => {
@@ -972,7 +989,7 @@ export default {
       assert.deepEqual(await page.run(seen), size ? [] : ["accounts"]);
       if (size) await page.shot("sections-phone");
       const all = await page.run("[...document.querySelectorAll('.sections .item')].map((one) => one.dataset.to)");
-      assert.equal(all.length, size ? 9 : 10);
+      assert.equal(all.length, 10);
       for (const id of all) {
         await page.click(`.sections [data-to=${id}]`);
         assert.deepEqual(await page.run(seen), [id]);

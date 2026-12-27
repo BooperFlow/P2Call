@@ -1,4 +1,8 @@
 // Рисует кадры I420 прямо из приложения: через WebGL, а если его нет — на обычном холсте.
+// Стримы, которые страница умеет распаковать сама, показывает light.js.
+
+import { lightScreen, playLight } from "./light.js";
+import { please } from "./link.js";
 
 const VERTEX = `
 attribute vec2 corner; varying vec2 at; uniform float turn;
@@ -145,11 +149,18 @@ async function askFrame(request) {
 
 const sleep = (time) => new Promise((resume) => setTimeout(resume, time));
 
+const isLight = (key) => key.startsWith("p");
+
+/** На чём показывать поток `key`. */
+export const screenFor = (key) => (isLight(key) ? lightScreen() : document.createElement("canvas"));
+
 /**
  * Рисует поток `key` на холсте, пока не позовут возвращённую функцию. `pause` — сколько
  * отдыхать между кадрами: своему предпросмотру все шестьдесят в секунду ни к чему.
  */
 export function playVideo(canvas, key, pause = 0) {
+  // Не справились — приложение само пришлёт этот стрим по-старому.
+  if (isLight(key)) return playLight(canvas, key, () => please("light", { on: false, delay: 0 }));
   const viewer = String(Math.random());
   let alive = true;
   let paint = null;

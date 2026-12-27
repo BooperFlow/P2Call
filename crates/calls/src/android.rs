@@ -88,6 +88,7 @@ impl CallEngine {
         outgoing: bool,
         paths: Paths<'_>,
         tracks: Tracks,
+        packed: bool,
     ) -> Result<()> {
         let (key, direct) = (key.to_vec(), paths.direct);
         let servers = serde_json::Value::from_iter(paths.servers.iter().map(|server| {
@@ -107,7 +108,7 @@ impl CallEngine {
             env.call_static_method(
                 bridge,
                 "open",
-                "(J[BZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                "(J[BZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V",
                 &[
                     jlong::from(link).into(),
                     (&key).into(),
@@ -116,6 +117,7 @@ impl CallEngine {
                     (&servers).into(),
                     (&tracks).into(),
                     (&protocol).into(),
+                    packed.into(),
                 ],
             )?
             .v()
@@ -433,6 +435,32 @@ extern "system" fn Java_app_p2call_CallBridge_nativeVideo(
             data,
         })),
         Err(error) => tracing::warn!("видео из Java: {error}"),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_app_p2call_CallBridge_nativePacket(
+    env: JNIEnv,
+    _bridge: JClass,
+    link: jlong,
+    width: jint,
+    height: jint,
+    key: jboolean,
+    plain: jboolean,
+    time: jlong,
+    data: JByteArray,
+) {
+    match env.convert_byte_array(&data) {
+        Ok(data) => emit(EngineEvent::Packet(VideoPacket {
+            link: link as LinkId,
+            width: width as u32,
+            height: height as u32,
+            key: key != 0,
+            time,
+            plain: plain != 0,
+            data,
+        })),
+        Err(error) => tracing::warn!("сжатое видео из Java: {error}"),
     }
 }
 

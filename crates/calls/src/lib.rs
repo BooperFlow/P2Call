@@ -46,6 +46,8 @@ pub enum EngineEvent {
     /// Звук собеседников: 10 мс стерео 48 кГц.
     Audio(Vec<(LinkId, Vec<i16>)>),
     Video(VideoFrame),
+    /// Сжатый кадр чужого стрима: приходит вместо [`Self::Video`], если соединение открыли с `packed`.
+    Packet(VideoPacket),
     /// Собеседник включил или выключил микрофон.
     RemoteMuted {
         link: LinkId,
@@ -89,6 +91,21 @@ pub struct VideoFrame {
     pub height: u32,
     /// Градусы по часовой стрелке.
     pub rotation: u32,
+    pub data: Vec<u8>,
+}
+
+/// Кадр в том виде, в каком он пришёл из сети.
+#[derive(Debug, Clone)]
+pub struct VideoPacket {
+    pub link: LinkId,
+    pub width: u32,
+    pub height: u32,
+    /// Раскрывается сам, без предыдущих.
+    pub key: bool,
+    /// Когда кадр сняли, в миллисекундах; важна только разница между кадрами.
+    pub time: i64,
+    /// H.264, и поворачивать картинку не надо: только такое умеет показать страница.
+    pub plain: bool,
     pub data: Vec<u8>,
 }
 

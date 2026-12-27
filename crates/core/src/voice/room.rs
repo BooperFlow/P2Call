@@ -33,6 +33,8 @@ const YIELD: Duration = Duration::from_secs(3);
 /// Как часто напоминать своим устройствам о разговоре и сколько верить их последним словам.
 const REMIND: Duration = Duration::from_secs(45);
 const REMEMBER: Duration = Duration::from_secs(100);
+/// Чаще этого смотреть стрим заново не просим.
+const RENEWAL: Duration = Duration::from_secs(3);
 /// Предложение старше этого — повтор чужой записи.
 const STALE: i64 = 15 * 60 * 1000;
 
@@ -147,6 +149,8 @@ pub(super) struct Link {
     since: Instant,
     pub muted: bool,
     pub video: bool,
+    /// Видео приходит сжатым, и раскрывает его страница.
+    pub packed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,6 +372,10 @@ impl Room {
                 self.set_muted(muted).await
             }
             Order::Camera(device) => self.set_camera(device).await,
+            Order::Renew(link) => {
+                self.renew(link).await;
+                Ok(())
+            }
             Order::Stream(Some(request)) => self.start_stream(request),
             Order::Stream(None) => {
                 self.stop_stream().await;
@@ -766,8 +774,10 @@ impl Room {
         self.next += 1;
         let device = device.to_owned();
         let since = Instant::now();
-        self.links
-            .insert(id, Link { name, device, kind, stage, since, muted: false, video: false });
+        self.links.insert(
+            id,
+            Link { name, device, kind, stage, since, muted: false, video: false, packed: false },
+        );
         id
     }
 
@@ -827,6 +837,7 @@ impl Room {
         let link = self.links.get(&id).context("соединение уже закрыто")?;
         let home = self.home()?;
         let core = self.core()?;
+        let packed = voice.wants_packed().filter(|_| link.kind == Kind::Watch);
         let (mut servers, direct) = core.detours_for(&home, &link.device);
         if direct {
             let own = home.ice.read();
@@ -835,7 +846,14 @@ impl Room {
                 .extend(open.iter().filter(|server| server.login.is_none() || server.tcp).cloned());
         }
         let paths = Paths { servers: &servers, direct };
-        self.calls.open(id, key, outgoing, paths, self.tracks(link.kind)).await
+        let tracks = self.tracks(link.kind);
+        if let Some(delay) = packed {
+            voice.audio.mixer().set_delay(id, delay);
+        }
+        if let Some(link) = self.links.get_mut(&id) {
+            link.packed = packed.is_some();
+        }
+        self.calls.open(id, key, outgoing, paths, tracks, packed.is_some()).await
     }
 
     /// Закрывает соединение; `why` — что сказать другой стороне.
@@ -850,6 +868,36 @@ impl Room {
         if let Some(voice) = self.voice.upgrade() {
             voice.audio.mixer().remove(id);
             voice.video.forget(FrameSource::Remote(id));
+            voice.packets.forget(id);
+        }
+    }
+
+    /// Начинает смотреть стрим заново: первый кадр нового соединения всегда полный.
+    async fn renew(&mut self, id: LinkId) {
+        let settled =
+            |link: &Link| link.kind == Kind::Watch && link.up() && link.since.elapsed() > RENEWAL;
+        let Some(device) =
+            self.links.get(&id).filter(|link| settled(link)).map(|link| &link.device)
+        else {
+            return;
+        };
+        let device = device.clone();
+        tracing::info!("стрим: смотрим заново");
+        self.close(id, Some(why::RETRY)).await;
+        if let Some(peer) = self.talk.as_mut().and_then(|talk| talk.peers.get_mut(&device)) {
+            peer.watch_retry = Instant::now();
+        }
+        self.start_watching();
+    }
+
+    /// Плеер страницы отказал, или человек передумал: стримы переходят на другой способ.
+    async fn match_players(&mut self) {
+        let Some(voice) = self.voice.upgrade() else { return };
+        let wanted = voice.wants_packed().is_some();
+        let other = |link: &Link| link.kind == Kind::Watch && link.packed != wanted;
+        let ids: Vec<_> = self.links.iter().filter(|(_, l)| other(l)).map(|(id, _)| *id).collect();
+        for id in ids {
+            self.renew(id).await;
         }
     }
 
@@ -1280,6 +1328,7 @@ impl Room {
                 }
                 if !active && let Some(voice) = self.voice.upgrade() {
                     voice.video.forget(FrameSource::Remote(link));
+                    voice.packets.forget(link);
                 }
             }
             EngineEvent::CaptureEnded(Capture::Camera) => {
@@ -1299,7 +1348,7 @@ impl Room {
                 Box::pin(self.handle(Order::Mute(muted))).await?;
             }
             EngineEvent::Control(CallControl::Leave) => self.leave(None).await,
-            EngineEvent::Audio(_) | EngineEvent::Video(_) => {}
+            EngineEvent::Audio(_) | EngineEvent::Video(_) | EngineEvent::Packet(_) => {}
         }
         Ok(())
     }
@@ -1689,6 +1738,7 @@ impl Room {
                 return Ok(());
             }
         }
+        self.match_players().await;
         self.start_watching();
         self.connect_peers()
     }

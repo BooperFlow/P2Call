@@ -50,8 +50,11 @@ async fn call_crosses_the_bridge() {
     let only = |servers| Paths { servers, direct: false };
     let stream = Tracks { stereo: true, video: Some(Video::Frames(SIZE)) };
     let started = Instant::now();
-    b.engine.open(STREAM, &[5; 256], false, only(&servers[1]), Tracks::default()).await.unwrap();
-    a.engine.open(STREAM, &[5; 256], true, only(&servers[0]), stream).await.unwrap();
+    b.engine
+        .open(STREAM, &[5; 256], false, only(&servers[1]), Tracks::default(), false)
+        .await
+        .unwrap();
+    a.engine.open(STREAM, &[5; 256], true, only(&servers[0]), stream, false).await.unwrap();
     connected(&mut b, STREAM).await;
     println!("через мост соединились за {:?}", started.elapsed());
     let play = [hum(a.engine.clone(), STREAM, 2), show(a.engine.clone(), STREAM)];

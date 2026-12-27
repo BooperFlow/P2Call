@@ -377,6 +377,8 @@ pub struct Settings {
     pub camera: Option<String>,
     pub quality: StreamQuality,
     pub stream_sound: bool,
+    /// Распаковывать чужие стримы видеокартой прямо на странице, если она умеет.
+    pub light_streams: bool,
     /// Чем сжимать видео: номер видеокарты, `software` или ничего — решает приложение.
     pub encoder: String,
     /// Никому не показывать свой сетевой адрес, даже знакомым.
@@ -556,6 +558,7 @@ impl Default for Settings {
             camera: None,
             quality: StreamQuality::default(),
             stream_sound: true,
+            light_streams: true,
             encoder: String::new(),
             hide_address: false,
             carry: true,

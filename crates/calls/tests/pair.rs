@@ -66,6 +66,38 @@ async fn voice_and_stream_run_side_by_side() {
     talk.iter().for_each(|task| task.abort());
 }
 
+/// Плееру страницы нужно видео как есть: сначала полный кадр с параметрами, а дальше все подряд.
+#[tokio::test(flavor = "multi_thread")]
+async fn stream_arrives_compressed_when_asked() {
+    let ([mut a, mut b], _) = sides(Duration::from_millis(30));
+    let stream = Tracks { stereo: true, video: Some(Video::Frames(SIZE)) };
+    connect_as(&mut a, &mut b, STREAM, [9, 9], [stream, Tracks::default()], true).await;
+    connected(&mut b, STREAM).await;
+    let play = [hum(a.engine.clone(), STREAM, 2), show(a.engine.clone(), STREAM)];
+    let mut last = None;
+    let mut seen = 0;
+    wait(&mut b, |event| {
+        let packet = match event {
+            EngineEvent::Packet(packet) => packet,
+            EngineEvent::Video(_) => panic!("кадр уже распакован"),
+            _ => return None,
+        };
+        assert_eq!((packet.link, packet.width, packet.height), (STREAM, 320, 180));
+        assert!(packet.plain);
+        if last.is_none() {
+            assert!(packet.key && packet.data.starts_with(&[0, 0, 0, 1, 0x67]), "нет параметров");
+        }
+        assert!(last.is_none_or(|time| packet.time > time), "кадры идут не по порядку");
+        last = Some(packet.time);
+        seen += 1;
+        (seen == 60).then_some(())
+    })
+    .await;
+    // Звук стрима при этом приходит как обычно.
+    hears(&mut b, STREAM).await;
+    play.iter().for_each(|task| task.abort());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sides_with_different_keys_never_connect() {
     let ([mut a, mut b], _) = sides(Duration::from_millis(10));

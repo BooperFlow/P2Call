@@ -21,8 +21,11 @@ async fn viewers_share_one_compression_but_never_a_foreign_picture() {
     a.engine.set_encoder(Some(PROCESSOR.to_owned()));
     let video = Tracks { stereo: true, video: Some(Video::Frames(LARGE)) };
     for link in SCREEN.into_iter().chain(CAMERA) {
-        b.engine.open(link, &[3; 256], false, Paths::default(), Tracks::default()).await.unwrap();
-        a.engine.open(link, &[3; 256], true, Paths::default(), video.clone()).await.unwrap();
+        b.engine
+            .open(link, &[3; 256], false, Paths::default(), Tracks::default(), false)
+            .await
+            .unwrap();
+        a.engine.open(link, &[3; 256], true, Paths::default(), video.clone(), false).await.unwrap();
     }
     let feeds = [(Capture::Screen, SCREEN.to_vec(), 200u8), (Capture::Camera, CAMERA.to_vec(), 60)];
     let feeds = feeds.map(|(capture, links, light)| {

@@ -83,32 +83,38 @@ object CallBridge {
             val info = frame.frame_data
             if (sound) {
                 if (info.codec == Codec.PCM) nativeAudio(link, frame.data)
-            } else if (info.codec == Codec.I420) {
-                val rotation = when (info.rotation) {
-                    VideoRotation.VIDEO_ROTATION_90 -> 90
-                    VideoRotation.VIDEO_ROTATION_180 -> 180
-                    VideoRotation.VIDEO_ROTATION_270 -> 270
-                    else -> 0
-                }
+                continue
+            }
+            val rotation = when (info.rotation) {
+                VideoRotation.VIDEO_ROTATION_90 -> 90
+                VideoRotation.VIDEO_ROTATION_180 -> 180
+                VideoRotation.VIDEO_ROTATION_270 -> 270
+                else -> 0
+            }
+            if (info.codec == Codec.I420) {
                 nativeVideo(SOURCE_REMOTE, link, info.width, info.height, rotation, frame.data)
+            } else {
+                val plain = info.codec == Codec.H264 && rotation == 0
+                val time = info.absolute_capture_timestamp_ms
+                nativePacket(link, info.width, info.height, info.keyframe, plain, time, frame.data)
             }
         }
     }
 
     // ------------------------------------------------------------------ соединения
 
-    /** `servers` — JSON-список адресов STUN и TURN. */
+    /** `servers` — JSON-список адресов STUN и TURN; с `packed` чужое видео придёт сжатым. */
     @JvmStatic
     fun open(
         link: Long, key: ByteArray, outgoing: Boolean, direct: Boolean, servers: String,
-        tracks: String, protocol: String,
+        tracks: String, protocol: String, packed: Boolean,
     ) {
         engine.createP2pCall(link)
         try {
             engine.skipExchange(link, key, outgoing)
             setTracks(link, tracks)
             // Нулевой размер — кадры приходят в исходном разрешении.
-            val picture = video(0, 0, 60)
+            val picture = video(0, 0, 60, packed)
             val media = MediaDescription(audio(2, 64_000), null, picture, picture)
             engine.setStreamSources(link, StreamMode.PLAYBACK, media)
             val list = JSONArray(servers).objects().mapIndexed { index, server ->
@@ -153,9 +159,10 @@ object CallBridge {
         MediaSource.EXTERNAL, SAMPLE_RATE, channels, "", true, bitrate, Format.PCM, null,
     )
 
-    private fun video(width: Int, height: Int, fps: Int) = VideoDescription(
-        // То же с видео: без формата она отдавала бы чужие кадры сжатыми.
-        MediaSource.EXTERNAL, width, height, fps, "", true, Format.I420, null, null, null, true,
+    private fun video(width: Int, height: Int, fps: Int, packed: Boolean = false) = VideoDescription(
+        // То же с видео: без формата она отдаёт чужие кадры сжатыми.
+        MediaSource.EXTERNAL, width, height, fps, "", true, if (packed) null else Format.I420,
+        null, null, null, true,
     )
 
     @JvmStatic
@@ -287,6 +294,12 @@ object CallBridge {
     @JvmStatic
     private external fun nativeVideo(
         source: Int, link: Long, width: Int, height: Int, rotation: Int, data: ByteArray,
+    )
+
+    @JvmStatic
+    private external fun nativePacket(
+        link: Long, width: Int, height: Int, key: Boolean, plain: Boolean, time: Long,
+        data: ByteArray,
     )
 
     @JvmStatic
