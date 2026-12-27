@@ -5,6 +5,7 @@
 //! открываем сами и ровно с той раскладкой, которая у карты.
 
 use std::ffi::{CStr, CString};
+use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc;
@@ -29,6 +30,34 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// Одно подключение на всё время работы: сервер принимает их 64 на всю систему.
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 
+/// Без файла-ключа PipeWire никого не пускает, хотя что в нём, не смотрит. Создаёт его первая же
+/// программа со звуком, а в свежей системе ею можем оказаться мы.
+pub(crate) fn make_cookie() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if pulseaudio::cookie_path_from_env().is_some() {
+        return;
+    }
+    let make = || -> Result<()> {
+        #[allow(deprecated)]
+        let home = std::env::home_dir().context("нет домашней папки")?;
+        let folder = home.join(".config/pulse");
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+        let mut key = [0; 256];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut key)?;
+        let mut file = std::fs::OpenOptions::new();
+        // Успели раньше нас — и хорошо.
+        file.write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(folder.join("cookie"))?
+            .write_all(&key)?;
+        Ok(())
+    };
+    if let Err(error) = make() {
+        tracing::info!("ключ звукового сервера: {error:#}");
+    }
+}
+
 /// `None` — такого сервера в системе нет.
 pub(crate) fn client() -> Option<Client> {
     let mut kept = CLIENT.lock();
@@ -36,6 +65,7 @@ pub(crate) fn client() -> Option<Client> {
         return Some(client.clone());
     }
     pulseaudio::socket_path_from_env()?;
+    make_cookie();
     let (sender, answer) = mpsc::channel();
     // Зависший сервер не должен повесить и нас. По имени система помнит громкость программы.
     thread::spawn(move || drop(sender.send(Client::from_env(c"P2Call"))));

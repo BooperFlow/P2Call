@@ -94,6 +94,7 @@ impl Drop for AppSound {
 
 fn connect() -> Result<UnixStream> {
     let path = pulseaudio::socket_path_from_env().context("звуковой сервер не найден")?;
+    crate::pulse::make_cookie();
     UnixStream::connect(path).context("звуковой сервер не отвечает")
 }
 
