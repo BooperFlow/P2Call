@@ -6,6 +6,17 @@ use anyhow::{Context, Result};
 use jni::objects::{GlobalRef, JClass};
 use jni::{JNIEnv, JavaVM};
 
+/// Вход для вызовов из Java. Их потоки ничего не знают о среде tokio, а ошибка, которая вышла бы
+/// обратно в Java, закрыла бы приложение целиком.
+pub fn enter(what: &str, work: impl FnOnce()) {
+    let _runtime = tauri::async_runtime::handle().inner().enter();
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        let text = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
+        let text = text.or_else(|| panic.downcast_ref::<String>().cloned());
+        tracing::error!("{what}: {}", text.unwrap_or_default());
+    }
+}
+
 pub struct Bridge {
     name: &'static str,
     java: OnceLock<(JavaVM, GlobalRef)>,

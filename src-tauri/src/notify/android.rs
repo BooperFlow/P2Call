@@ -7,7 +7,7 @@ use jni::sys::{jboolean, jint};
 
 use super::Note;
 use crate::app::{App, Choice};
-use crate::java::Bridge;
+use crate::java::{Bridge, enter};
 
 static JAVA: Bridge = Bridge::new("уведомления Android");
 
@@ -106,7 +106,7 @@ extern "system" fn Java_app_p2call_Notifier_nativeInvite(
     link: JString,
 ) {
     if let (Some(app), Ok(link)) = (App::get(), env.get_string(&link)) {
-        app.invited(link.into());
+        enter("приглашение", || app.invited(link.into()));
     }
 }
 
@@ -137,14 +137,14 @@ extern "system" fn Java_app_p2call_Notifier_nativeVisible(
     visible: jboolean,
 ) {
     if let Some(app) = App::get() {
-        app.seen(visible != 0);
+        enter("окно", || app.seen(visible != 0));
     }
 }
 
 #[unsafe(no_mangle)]
 extern "system" fn Java_app_p2call_Notifier_nativeNetwork(_env: JNIEnv, _class: JClass) {
     if let Some(app) = App::get() {
-        app.core.network_changed();
+        enter("смена сети", || app.core.network_changed());
     }
 }
 
@@ -162,5 +162,5 @@ extern "system" fn Java_app_p2call_Notifier_nativeChosen(
         2 => Choice::Decline,
         _ => Choice::Open,
     };
-    app.chosen(key, choice);
+    enter("выбор в уведомлении", || app.chosen(key, choice));
 }

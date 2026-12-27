@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
@@ -62,6 +63,8 @@ impl Drop for Open {
 /// Пока жив этот объект, приложение слышит соседей. Само по себе оно при этом молчит.
 pub struct Near {
     scope: Scope,
+    /// О смене сети сообщает и чужой поток, а сокеты живут только здесь.
+    runtime: Handle,
     news: News,
     heap: Arc<Mutex<Heap>>,
     open: Mutex<Option<Open>>,
@@ -83,6 +86,7 @@ impl Near {
         let (news, heard) = mpsc::channel(256);
         let near = Arc::new(Self {
             scope,
+            runtime: Handle::current(),
             news,
             heap: Arc::default(),
             open: Mutex::default(),
@@ -100,8 +104,9 @@ impl Near {
         (near, heard)
     }
 
-    /// Открывает сокеты заново, если сети сменились.
+    /// Открывает сокеты заново, если сети сменились. Звать можно из любого потока.
     pub fn refresh(&self) {
+        let _runtime = self.runtime.enter();
         let networks = self.networks();
         let mut open = self.open.lock();
         if open.as_ref().is_some_and(|open| open.networks == networks) {
@@ -368,5 +373,28 @@ mod tests {
             heap.add(other, bad, later);
             assert!(heap.unfinished.len() <= MAX_UNFINISHED);
         });
+    }
+
+    /// На Android о смене сети сообщает поток Java, и среды tokio на нём нет. Раньше это роняло
+    /// приложение, как только телефон переходил из Wi-Fi в мобильную сеть или обратно.
+    #[tokio::test]
+    async fn networks_change_on_a_foreign_thread() {
+        let scope = Scope::Computer(port());
+        let (near, mut heard) = Near::start(scope);
+        for _ in 0..3 {
+            if let Some(open) = &mut *near.open.lock() {
+                open.networks.clear();
+            }
+            let moved = near.clone();
+            std::thread::spawn(move || moved.refresh())
+                .join()
+                .expect("смена сети роняет программу");
+            assert!(near.is_ready());
+        }
+        let (other, _) = Near::start(scope);
+        other.send(b"still here", None).unwrap();
+        let wait = tokio::time::timeout(Duration::from_secs(5), heard.recv());
+        let (_, said) = wait.await.unwrap().unwrap();
+        assert_eq!(said, b"still here");
     }
 }
