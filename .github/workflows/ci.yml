@@ -119,9 +119,15 @@ jobs:
           RUST_LOG: p2c_core=debug
       - name: Каналы звуковых карт и звук одной программы
         run: |
-          sudo apt-get install -yq --no-install-recommends pipewire pipewire-bin pipewire-pulse wireplumber > /dev/null
-          .github/sound-cards.sh cargo test -p p2c-audio --test cards
-          .github/sound-cards.sh cargo test -p p2c-audio --lib app_sound
+          # Звуковой сервер в Ubuntu старый и поддельных карт не соединяет, поэтому берём Debian.
+          tests() { cargo test -p p2c-audio "$@" --no-run --message-format=json | jq -r 'select(.executable != null).executable'; }
+          cards="$(tests --test cards)" sound="$(tests --lib)"
+          docker run --rm -v "$PWD:$PWD:ro" -w "$PWD" debian:trixie-slim timeout 420 sh -ec '
+            apt-get update > /dev/null
+            apt-get install -yq --no-install-recommends pipewire pipewire-bin pipewire-pulse wireplumber libasound2t64 libpulse0 libdbus-1-3 > /dev/null 2>&1
+            .github/sound-cards.sh "$1"
+            .github/sound-cards.sh "$2" app_sound
+          ' - "$cards" "$sound"
       - run: cargo build -p p2call --features custom-protocol
       - run: .github/setup-tools.sh
       # Сборщик пакетов предъявляет свои требования, и узнавать о них на выпуске поздно.
