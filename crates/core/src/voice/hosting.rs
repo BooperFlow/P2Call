@@ -191,10 +191,7 @@ impl Room {
     pub(super) fn can_sit(&self, device: &str) -> bool {
         let Some(voice) = self.voice.upgrade() else { return false };
         let peer = self.talk.as_ref().and_then(|talk| talk.peers.get(device));
-        SHARES
-            && self.channel()
-            && peer.is_some_and(|peer| !peer.narrow)
-            && voice.wants_packed().is_some()
+        self.channel() && peer.is_some_and(|peer| !peer.narrow) && voice.wants_packed().is_some()
     }
 
     /// Отвечает зрителю билетом. `None` — через сервер ему нельзя.
