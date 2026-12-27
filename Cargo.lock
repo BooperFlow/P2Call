@@ -166,6 +166,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc"
 
 [[package]]
+name = "arrayref"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3543,7 +3549,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-audio"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3565,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-calls"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3586,8 +3592,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2c-cast"
+version = "0.15.0"
+dependencies = [
+ "anyhow",
+ "hmac",
+ "p2c-crypto",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "tokio",
+ "tracing",
+ "unsafe-libopus",
+]
+
+[[package]]
 name = "p2c-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3595,6 +3618,7 @@ dependencies = [
  "imagesize",
  "p2c-audio",
  "p2c-calls",
+ "p2c-cast",
  "p2c-crypto",
  "p2c-direct",
  "p2c-net",
@@ -3615,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-crypto"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3630,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-direct"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "hmac",
@@ -3647,11 +3671,12 @@ dependencies = [
 
 [[package]]
 name = "p2c-net"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "futures-util",
+ "hkdf",
  "httpdate",
  "k256",
  "p2c-crypto",
@@ -3670,7 +3695,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-shared"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3678,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "p2call"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6266,6 +6291,17 @@ checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
 dependencies = [
  "crypto-common",
  "ctutils",
+]
+
+[[package]]
+name = "unsafe-libopus"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c757408e7256c910343c7b215c8c8b878948630eecc774baabcca0972376eb73"
+dependencies = [
+ "arrayref",
+ "num-complex",
+ "num-traits",
 ]
 
 [[package]]

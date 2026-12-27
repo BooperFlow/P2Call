@@ -942,7 +942,8 @@ function renderTiles(call) {
     const viewers = call.viewers === 0 ? tr("никто не смотрит") : tr`зрителей: ${call.viewers}`;
     const { sending } = call;
     const speed = sending && tr`${sending.height}p, ${sending.fps} к/с`;
-    wanted.push({ id: "my-screen", video: "screen", pause: 25, note: [tr("Показываем ваш экран…")], tag: [[tr("Ваш стрим"), viewers, speed].filter(Boolean).join(", ")],
+    const hosted = sending?.hosted && tr("через медиасервер");
+    wanted.push({ id: "my-screen", video: "screen", pause: 25, note: [tr("Показываем ваш экран…")], tag: [[tr("Ваш стрим"), viewers, speed, hosted].filter(Boolean).join(", ")],
       menu: (event) => openMenu(event, tr("Ваш стрим"), [["full", leaveFull ? tr("Выйти из полного экрана") : tr("На весь экран"), () => fullScreen(!leaveFull, "my-screen")], ["close", tr("Остановить стрим"), () => please("stream", { request: null })]]) });
   }
   for (const one of call.people) {

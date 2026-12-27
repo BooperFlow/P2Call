@@ -9,6 +9,7 @@ license.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hkdf = "0.13"
 httpdate = "1"
 k256 = { version = "0.14", default-features = false, features = ["alloc", "schnorr"] }
 p2c-crypto.workspace = true

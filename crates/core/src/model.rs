@@ -439,6 +439,8 @@ pub struct Sending {
     pub hardware: bool,
     /// Один раз на всех зрителей.
     pub shared: bool,
+    /// Зрителям его раздаёт медиасервер.
+    pub hosted: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

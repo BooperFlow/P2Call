@@ -21,6 +21,9 @@ pub use backend::platform;
 /// Обработчик событий; вызывается из потоков WebRTC и не должен надолго блокироваться.
 pub type EventHandler = Box<dyn Fn(EngineEvent) + Send + Sync>;
 
+/// Куда ещё отдавать готовые кадры стрима, кроме прямых соединений.
+pub type Outlet = dyn Fn(VideoPacket) + Send + Sync;
+
 /// Одно прямое соединение. Номера выбирает приложение; ноль не используется.
 pub type LinkId = u32;
 

@@ -20,9 +20,8 @@ impl Room {
             let voices = up(Kind::Voice);
             let mut targets = voice.targets.write();
             targets.voice = voices.iter().map(|(id, _)| *id).collect();
-            targets.stream = up(Kind::Show).into_iter().map(|(id, _)| id).collect();
-            targets.screen =
-                if self.shared() { vec![p2c_calls::SHARED] } else { targets.stream.clone() };
+            targets.stream = self.directly(Kind::Show);
+            targets.screen = self.screens();
             targets.speakers = voices.into_iter().collect();
         }
 

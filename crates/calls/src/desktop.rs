@@ -357,11 +357,12 @@ impl CallEngine {
     }
 
     pub async fn set_tracks(&self, link: LinkId, tracks: Tracks) -> Result<()> {
+        let lean = link == SHARED && self.press.is_lean();
         let media = MediaDescription {
             // Звук зрители получают прямо от приложения.
             microphone: (link != SHARED).then(|| external_audio(tracks.stereo)),
             speaker: None,
-            camera: tracks.video.as_ref().map(|video| self.describe_video(video)),
+            camera: tracks.video.as_ref().map(|video| self.describe_video(video, lean)),
             screen: None,
         };
         let shared = tracks.video == Some(Video::Shared);
@@ -375,13 +376,14 @@ impl CallEngine {
         Ok(())
     }
 
-    fn describe_video(&self, video: &Video) -> VideoDescription {
+    fn describe_video(&self, video: &Video, lean: bool) -> VideoDescription {
+        let room = |size, fitted| if lean { size } else { with_room(size, fitted) };
         let video = match video {
-            Video::Frames(size) => external_video(with_room(*size, false)),
+            Video::Frames(size) => external_video(room(*size, false)),
             Video::Shared => press::shared_video(),
             Video::Screen(input) => captured_video(
                 Capture::Screen,
-                &VideoInput { size: with_room(input.size, true), ..input.clone() },
+                &VideoInput { size: room(input.size, true), ..input.clone() },
             ),
         };
         VideoDescription { encoder: self.encoder.read().clone(), ..video }

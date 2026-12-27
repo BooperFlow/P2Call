@@ -48,6 +48,10 @@ struct State {
     renewal: Option<JoinHandle<()>>,
     /// Кадр потерялся до отправки: дальше только с полного.
     torn: bool,
+    /// Куда ещё отдавать готовые кадры, кроме зрителей с прямым соединением.
+    outlet: Option<Arc<Outlet>>,
+    /// Канал узок: сжимаем сильнее.
+    lean: bool,
 }
 
 impl Press {
@@ -74,6 +78,10 @@ impl Press {
 
     pub(super) fn leave(&self, link: LinkId) {
         self.0.lock().viewers.remove(&link);
+    }
+
+    pub(super) fn is_lean(&self) -> bool {
+        self.0.lock().lean
     }
 
     pub(super) fn fail(&self) {
@@ -114,7 +122,7 @@ impl CallEngine {
             state.out = Some(out);
             state.torn = true;
         }
-        let video = self.describe_video(&video);
+        let video = self.describe_video(&video, self.press.is_lean());
         let started =
             self.connect_inside(&mut steps, SHARED.into(), TRAY, video, Some(whole(true))).await;
         if started.is_err() {
@@ -125,6 +133,23 @@ impl CallEngine {
         let renewal = tokio::spawn(renew(Arc::downgrade(self)));
         self.press.0.lock().renewal = Some(renewal);
         Ok(())
+    }
+
+    /// Отдаёт готовые кадры общего сжатия ещё и сюда. Звать `outlet` будут по порядку, и держать его
+    /// нельзя.
+    pub fn set_outlet(&self, outlet: Option<Box<Outlet>>) {
+        let mut state = self.press.0.lock();
+        (state.outlet, state.lean) = (outlet.map(Arc::from), false);
+    }
+
+    /// Сжимать ли сильнее обычного. Действует с ближайшей смены дорожек у [`SHARED`].
+    pub fn set_lean(&self, lean: bool) {
+        self.press.0.lock().lean = lean;
+    }
+
+    /// Просит у общего сжатия полный кадр.
+    pub fn want_key(&self) {
+        WANTED.store(true, Ordering::Relaxed);
     }
 
     pub async fn stop_sharing(&self) {
@@ -148,6 +173,10 @@ impl CallEngine {
 async fn hand_out(engine: Weak<CallEngine>, press: Press, mut packets: mpsc::Receiver<Frame>) {
     while let Some(packet) = packets.recv().await {
         let Some(engine) = engine.upgrade() else { return };
+        let outlet = press.0.lock().outlet.clone();
+        if let Some(outlet) = outlet {
+            outlet(ready(&packet));
+        }
         let links = press.receivers(packet.frame_data.keyframe);
         let send = |link: LinkId| {
             let send = engine.calls.send_external_frame(
@@ -160,6 +189,19 @@ async fn hand_out(engine: Weak<CallEngine>, press: Press, mut packets: mpsc::Rec
         };
         // Порядок кадров важен, поэтому следующий ждёт, пока этот не примут все.
         futures_util::future::join_all(links.into_iter().map(send)).await;
+    }
+}
+
+fn ready(packet: &Frame) -> VideoPacket {
+    let info = &packet.frame_data;
+    VideoPacket {
+        link: SHARED,
+        width: info.width.into(),
+        height: info.height.into(),
+        key: info.keyframe,
+        time: info.absolute_capture_timestamp_ms,
+        plain: true,
+        data: packet.data.clone(),
     }
 }
 

@@ -256,8 +256,13 @@ impl Nodes {
     }
 }
 
+pub(crate) fn now_seconds() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    now.as_secs() as i64
+}
+
 /// Событие, подписанное ключом, который тут же забывается.
-fn sign(tag: &str, content: &str, at: i64) -> Result<(String, String)> {
+pub(crate) fn sign(tag: &str, content: &str, at: i64) -> Result<(String, String)> {
     let key = loop {
         // Негодное число выпадает реже, чем раз в 2^127.
         if let Ok(key) = SigningKey::from_slice(&p2c_crypto::random::<32>()?) {
@@ -278,7 +283,7 @@ fn sign(tag: &str, content: &str, at: i64) -> Result<(String, String)> {
     Ok((id, json!(["EVENT", event]).to_string()))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

@@ -5,12 +5,13 @@
 //! сервера, движка и человека не перемешиваются.
 
 mod gear;
+mod hosting;
 mod room;
 mod share;
 mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -22,6 +23,7 @@ use p2c_calls::{
     CallControl, CallEngine, Capture, EngineEvent, FrameSource, IceServer, LinkId, SCREEN_FRAMES,
     VideoFrame, VideoInput, VideoSize,
 };
+use p2c_cast::{Host, HostEvent};
 use p2c_crypto::{Offer, PublicKey, Received};
 use p2c_shared::{AudioSettings, MicLevel, StreamQuality, VideoCard, VideoSource, VideoSources};
 use parking_lot::{Mutex, RwLock};
@@ -56,6 +58,8 @@ pub struct Voice {
     /// Последнее, что известно о разговоре: для интерфейса.
     shown: Mutex<Shown>,
     targets: RwLock<Targets>,
+    /// Раздача своего стрима: ей нужен его звук.
+    host: Mutex<Option<Arc<Host>>>,
     level: Mutex<MicLevel>,
     /// Общедоступные STUN-серверы: для баз, владелец которых не задал своих.
     servers: RwLock<Vec<IceServer>>,
@@ -144,6 +148,13 @@ enum Order {
     Captured(Capture, u64, Result<()>),
     /// То же про общее сжатие стрима.
     Shared(u64, Result<()>),
+    /// То же про раздачу через медиасервер.
+    Hosted(u64, Result<Host>),
+    HostTrouble(u64, HostEvent),
+    /// Стрим через медиасервер до нас не доходит, и почему.
+    Unseated(LinkId, &'static str),
+    /// Наш адрес: сервер стримера за роутером и должен написать нам первым.
+    Reach(LinkId, SocketAddrV4),
     Signal {
         online: Arc<Online>,
         user: String,
@@ -212,6 +223,7 @@ impl Voice {
                 inbox: Mutex::new(Some(Inbox { orders: inbox, sound })),
                 shown: Mutex::default(),
                 targets: RwLock::default(),
+                host: Mutex::default(),
                 level: Mutex::default(),
                 servers: RwLock::default(),
             }
@@ -533,6 +545,7 @@ pub(crate) fn set_servers(core: &Arc<Core>, online: &Arc<Online>, list: Vec<Valu
         if !online.ice_known.swap(true, Ordering::Relaxed) {
             // С медиасервером помощников можно искать и не спрашивая.
             online.relays.notify_one();
+            online.roads.notify_one();
             core.touch();
         }
     });
@@ -573,6 +586,11 @@ async fn send_sound(
 ) {
     while let Some((track, samples)) = sound.recv().await {
         let Some(voice) = voice.upgrade() else { return };
+        if track == Track::System
+            && let Some(host) = &*voice.host.lock()
+        {
+            host.sound(&samples);
+        }
         let links = {
             let targets = voice.targets.read();
             if track == Track::Voice { targets.voice.clone() } else { targets.stream.clone() }

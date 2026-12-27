@@ -1,0 +1,350 @@
+//! Стримы через свой медиасервер: стример отдаёт одну копию, а сервер раздаёт её зрителям.
+//!
+//! Так идут стримы в каналах, где зрителей бывает много. В личном разговоре стрим по-прежнему идёт
+//! напрямую. Стример решает это, отвечая зрителю: вместо обычного соединения он присылает билет,
+//! запечатанный ключом их разговора. Старая версия, телефон или человек, который прячет адрес,
+//! о билете не просят, и стрим они получают как раньше.
+
+use std::net::SocketAddrV4;
+
+use p2c_calls::{ConnectionState, SHARED, SHARES, VideoPacket};
+use p2c_cast::ViewerEvent;
+use p2c_cast::{Guest, Host, HostEvent, Pair, Picture, Place as Server, Reach, Ticket, Viewer};
+use serde_json::json;
+
+use super::room::{Kind, Link, Place, Room, Stage, why};
+use super::share::Sharing;
+use super::*;
+use crate::post::{Post, post};
+
+/// Сервер пропал или не ответил: когда пробовать снова.
+const LATER: Duration = Duration::from_secs(60);
+const SOON: Duration = Duration::from_secs(5);
+/// Столько зрителей пускаем через сервер.
+pub(super) const MAX_GUESTS: usize = 100;
+/// Меньше придерживать звук нельзя: он идёт по сети неровно.
+const SMOOTH: u32 = 60;
+
+#[derive(Default)]
+pub(super) enum Hosting {
+    #[default]
+    Off,
+    /// Соединяемся с сервером; число — которая это попытка.
+    Starting(u64),
+    On(u64, Arc<Host>),
+    Later(Instant),
+    /// Канал до сервера узок: до конца стрима обходимся без него.
+    Broken,
+}
+
+/// Место на раздаче.
+pub(super) enum Seat {
+    /// Зритель нашего стрима.
+    Guest(Guest, Pair),
+    /// Мы смотрим чужой.
+    Own(Viewer, Pair),
+}
+
+impl Link {
+    pub(super) fn is_guest(&self) -> bool {
+        matches!(self.seat, Some(Seat::Guest(..)))
+    }
+}
+
+impl Room {
+    fn channel(&self) -> bool {
+        matches!(&self.talk, Some(talk) if matches!(talk.place, Place::Channel { .. }))
+    }
+
+    pub(super) fn guests(&self) -> usize {
+        self.links.values().filter(|link| link.is_guest()).count()
+    }
+
+    /// Начинает раздачу, если есть через что и уже пора.
+    pub(super) fn try_hosting(&mut self) {
+        let ready = match self.hosting {
+            Hosting::Off => true,
+            Hosting::Later(when) => Instant::now() >= when,
+            _ => false,
+        };
+        if !SHARES || !ready || self.stream.is_none() || !self.channel() {
+            return;
+        }
+        if self.sharing == Sharing::Broken {
+            self.hosting = Hosting::Broken;
+            return;
+        }
+        let Some((voice, core, home)) = self
+            .voice
+            .upgrade()
+            .and_then(|voice| Some((voice.clone(), voice.core.upgrade()?, self.home().ok()?)))
+        else {
+            return;
+        };
+        let Some(server) = home.cast_server() else {
+            // Сервер мог проснуться только что: поищем его один раз за стрим.
+            if matches!(self.hosting, Hosting::Off) && home.has_relay() {
+                home.look_for_media();
+            }
+            self.hosting = Hosting::Later(Instant::now() + SOON);
+            return;
+        };
+        self.attempts += 1;
+        let attempt = self.attempts;
+        self.hosting = Hosting::Starting(attempt);
+        let reach = core.reach_server(&home, &server);
+        let (weak, calls) = (Arc::downgrade(&voice), self.calls.clone());
+        tokio::spawn(async move {
+            let (events, keys) = (weak.clone(), calls);
+            let host = Host::open(server, Some(reach), move |event| match event {
+                HostEvent::KeyWanted => keys.want_key(),
+                trouble => {
+                    if let Some(voice) = events.upgrade() {
+                        voice.tell(Order::HostTrouble(attempt, trouble));
+                    }
+                }
+            });
+            let host = host.await;
+            if let Some(voice) = weak.upgrade() {
+                voice.tell(Order::Hosted(attempt, host));
+            }
+        });
+    }
+
+    pub(super) async fn hosted(&mut self, attempt: u64, host: Result<Host>) {
+        if !matches!(self.hosting, Hosting::Starting(known) if known == attempt) {
+            // Стрим закончился, пока мы соединялись.
+            return;
+        }
+        let host = match host {
+            Ok(host) => Arc::new(host),
+            Err(error) => {
+                tracing::info!("стрим через медиасервер: {error:#}");
+                self.hosting = Hosting::Later(Instant::now() + LATER);
+                if let Ok(home) = self.home() {
+                    // Сервер мог переехать.
+                    home.look_for_media();
+                }
+                return;
+            }
+        };
+        tracing::info!("стрим: раздаёт медиасервер, дома: {}", host.found().at_home());
+        self.hosting = Hosting::On(attempt, host.clone());
+        let outlet = host.clone();
+        self.calls.set_outlet(Some(Box::new(move |packet: VideoPacket| {
+            let VideoPacket { width, height, key, time, data, .. } = packet;
+            outlet.picture(Picture { width, height, key, time, data });
+        })));
+        if let Some(voice) = self.voice.upgrade() {
+            *voice.host.lock() = Some(host);
+        }
+        // Кто успел прийти раньше, пусть попросит стрим заново: теперь ему ответят билетом.
+        let early = |link: &Link| link.kind == Kind::Show && link.able && link.seat.is_none();
+        self.send_back(early).await;
+    }
+
+    async fn send_back(&mut self, who: impl Fn(&Link) -> bool) {
+        let ids: Vec<_> =
+            self.links.iter().filter(|(_, link)| who(link)).map(|(id, _)| *id).collect();
+        for id in ids {
+            self.close(id, Some(why::RETRY)).await;
+        }
+    }
+
+    pub(super) async fn host_trouble(&mut self, attempt: u64, trouble: HostEvent) {
+        if !matches!(self.hosting, Hosting::On(known, _) if known == attempt) {
+            return;
+        }
+        tracing::info!("стрим через медиасервер: {trouble:?}, зрителей {}", self.guests());
+        match trouble {
+            HostEvent::Narrow if self.guests() > 1 && !self.lean => {
+                self.lean = true;
+                self.calls.set_lean(true);
+                self.update_shared().await;
+            }
+            HostEvent::Narrow => self.end_hosting(Hosting::Broken).await,
+            HostEvent::Gone => {
+                self.end_hosting(Hosting::Later(Instant::now() + LATER)).await;
+                if let Ok(home) = self.home() {
+                    home.look_for_media();
+                }
+            }
+            HostEvent::KeyWanted => {}
+        }
+    }
+
+    /// Прекращает раздачу. Её зрители попросят стрим заново и получат его напрямую.
+    pub(super) async fn end_hosting(&mut self, next: Hosting) {
+        self.lean = false;
+        let was = std::mem::replace(&mut self.hosting, next);
+        if !matches!(was, Hosting::On(..)) {
+            return;
+        }
+        self.calls.set_outlet(None);
+        if let Some(voice) = self.voice.upgrade() {
+            *voice.host.lock() = None;
+        }
+        self.send_back(Link::is_guest).await;
+    }
+
+    /// Просить ли у этого человека стрим через сервер.
+    pub(super) fn can_sit(&self, device: &str) -> bool {
+        let Some(voice) = self.voice.upgrade() else { return false };
+        let peer = self.talk.as_ref().and_then(|talk| talk.peers.get(device));
+        SHARES
+            && self.channel()
+            && peer.is_some_and(|peer| !peer.narrow)
+            && voice.wants_packed().is_some()
+    }
+
+    /// Отвечает зрителю билетом. `None` — через сервер ему нельзя.
+    pub(super) fn seat(&mut self, device: &str, name: &str, key: &[u8]) -> Option<(Seat, String)> {
+        let Hosting::On(_, host) = &self.hosting else { return None };
+        if self.guests() >= MAX_GUESTS || !host.alive() {
+            return None;
+        }
+        let core = self.core().ok()?;
+        let talk = self.talk.as_ref()?;
+        let user = &talk.peers.get(device)?.user;
+        // Домашний сервер выдал бы наш адрес тому, от кого мы его прячем.
+        if host.found().at_home() && !core.shows_address(&talk.online, user) {
+            return None;
+        }
+        let pair = Pair::new(key);
+        let (guest, ticket) = host.admit(pair.clone());
+        match pair.seal(&format!("ticket/{name}"), &ticket) {
+            Ok(sealed) => Some((Seat::Guest(guest, pair), sealed)),
+            Err(error) => {
+                tracing::warn!("билет на стрим: {error:#}");
+                host.dismiss(guest);
+                None
+            }
+        }
+    }
+
+    pub(super) fn dismiss(&self, seat: &Seat) {
+        if let (Seat::Guest(guest, _), Hosting::On(_, host)) = (seat, &self.hosting) {
+            host.dismiss(*guest);
+        }
+    }
+
+    /// Нам прислали билет.
+    pub(super) fn sit(&mut self, id: LinkId, key: &[u8], sealed: &str) -> Result<()> {
+        let voice = self.voice.upgrade().context("приложение закрывается")?;
+        let (core, home) = (self.core()?, self.home()?);
+        let link = self.links.get_mut(&id).context("соединение уже закрыто")?;
+        let peer = self.talk.as_ref().and_then(|talk| talk.peers.get(&link.device));
+        let hidden = peer.is_none_or(|peer| core.plan_for(&home, &peer.user).only_relay);
+        let pair = Pair::new(key);
+        let mut ticket: Ticket = pair.open(&format!("ticket/{}", link.name), sealed)?;
+        // Сервер стримера увидел бы наш адрес, а стоять он может у стримера дома. От кого мы
+        // прячемся, у того смотрим только через сервер, которому доверяем и сами.
+        if hidden && !ticket.only(&home.trusted_servers()) {
+            bail!("чужому медиасерверу адрес не показываем");
+        }
+        let reach = Reach {
+            mirrors: if hidden { Vec::new() } else { voice.stun(&home) },
+            tell: {
+                let (voice, link) = (self.voice.clone(), id);
+                Box::new(move |at| {
+                    if let Some(voice) = voice.upgrade() {
+                        voice.tell(Order::Reach(link, at));
+                    }
+                })
+            },
+        };
+        let delay = voice.wants_packed().unwrap_or(0).max(SMOOTH);
+        voice.audio.mixer().set_delay(id, delay);
+        let weak = self.voice.clone();
+        let viewer = Viewer::start(ticket, pair.clone(), reach, move |event| {
+            let Some(voice) = weak.upgrade() else { return };
+            match event {
+                ViewerEvent::Picture(Picture { width, height, key, time, data }) => {
+                    let plain = true;
+                    let packet = VideoPacket { link: id, width, height, key, time, plain, data };
+                    voice.packets.store(packet);
+                }
+                ViewerEvent::Sound(samples) => voice.audio.mixer().push(id, &samples),
+                ViewerEvent::Up => {
+                    let state = ConnectionState::Connected;
+                    voice.tell(Order::Engine(EngineEvent::Connection { link: id, state }));
+                }
+                ViewerEvent::Failed(why) => voice.tell(Order::Unseated(id, why)),
+            }
+        })?;
+        (link.packed, link.seat) = (true, Some(Seat::Own(viewer, pair)));
+        Ok(())
+    }
+
+    /// Через сервер не вышло: просим стрим напрямую.
+    pub(super) async fn unseated(&mut self, id: LinkId, why: &str) {
+        let Some(link) = self.links.get(&id) else { return };
+        tracing::info!("стрим через медиасервер: {why}, смотрим напрямую");
+        let device = link.device.clone();
+        self.close(id, Some(why::RETRY)).await;
+        if let Some(peer) = self.talk.as_mut().and_then(|talk| talk.peers.get_mut(&device)) {
+            peer.narrow = true;
+            peer.watch_retry = Instant::now();
+        }
+        self.start_watching();
+    }
+
+    /// Сервер за роутером: просим стримера, чтобы сервер написал нам первым.
+    pub(super) fn ask_reach(&self, id: LinkId, at: SocketAddrV4) -> Result<()> {
+        let Some(link) = self.links.get(&id) else { return Ok(()) };
+        let Some(Seat::Own(_, pair)) = &link.seat else { return Ok(()) };
+        let sealed = pair.seal(&format!("reach/{}", link.name), &vec![at])?;
+        let body = json!({ "t": "reach", "link": link.name, "box": sealed });
+        post(&self.home()?, &link.device, Post::Other(body));
+        Ok(())
+    }
+
+    pub(super) fn on_reach(&self, id: LinkId, sealed: &str) -> Result<()> {
+        let Some(link) = self.links.get(&id) else { return Ok(()) };
+        if let (Some(Seat::Guest(_, pair)), Hosting::On(_, host)) = (&link.seat, &self.hosting) {
+            host.call(pair.open(&format!("reach/{}", link.name), sealed)?);
+        }
+        Ok(())
+    }
+
+    /// Зритель через сервер исчез вместе с разговором: сам он об этом уже не скажет.
+    pub(super) async fn check_guests(&mut self) {
+        let talking: HashSet<String> = self
+            .up(Kind::Voice)
+            .iter()
+            .filter_map(|id| Some(self.links.get(id)?.device.clone()))
+            .collect();
+        self.send_back(|link| link.is_guest() && !talking.contains(&link.device)).await;
+    }
+
+    /// Соединения, которым кадры и звук отдаёт движок звонков.
+    pub(super) fn directly(&self, kind: Kind) -> Vec<LinkId> {
+        let links = self.links.iter().filter(|(_, l)| l.kind == kind && l.up() && l.seat.is_none());
+        links.map(|(id, _)| *id).collect()
+    }
+
+    /// Кому отдавать кадры экрана.
+    pub(super) fn screens(&self) -> Vec<LinkId> {
+        if self.shared() { vec![SHARED] } else { self.directly(Kind::Show) }
+    }
+
+    /// Соединение готово к новым дорожкам: оно открыто и ведёт его движок.
+    pub(super) fn takes_tracks(link: &Link) -> bool {
+        link.seat.is_none() && !matches!(link.stage, Stage::Offered { .. })
+    }
+}
+
+impl Online {
+    fn cast_server(&self) -> Option<Server> {
+        self.media.lock().cast()
+    }
+
+    /// Адреса медиасерверов, которыми мы и так пользуемся: своего и назначенного владельцем базы.
+    fn trusted_servers(&self) -> Vec<SocketAddrV4> {
+        let mut known = self.cast_server().map(|server| server.at).unwrap_or_default();
+        if let Some(SocketAddr::V4(at)) = self.plan(Vec::new(), true).relay.map(|r| r.address) {
+            known.push(at);
+        }
+        known
+    }
+}

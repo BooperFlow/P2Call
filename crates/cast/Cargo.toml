@@ -1,0 +1,20 @@
+[package]
+name = "p2c-cast"
+description = "Стримы через свой медиасервер: одна копия туда, а он раздаёт её всем зрителям"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+p2c-crypto.workspace = true
+anyhow.workspace = true
+hmac = "0.13"
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+socket2 = "0.6"
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+# Настоящая libopus, переведённая на Rust: собирается везде без компилятора C.
+unsafe-libopus = "0.2"

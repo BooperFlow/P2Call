@@ -126,6 +126,7 @@ export default {
   "Вы": "Vous",
   "Выбрать камеру": "Choisir la caméra",
   "никто не смотрит": "personne ne regarde",
+  "через медиасервер": "via le serveur multimédia",
   "зрителей: {0}": "spectateurs : {0}",
   "{0}p, {1} к/с": "{0}p, {1} i/s",
   "Показываем ваш экран…": "Partage de votre écran…",

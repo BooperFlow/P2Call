@@ -1137,3 +1137,87 @@ async fn strangers_of_one_base_pass_a_letter_and_learn_nothing() {
     b.until("снова на связи", |state| state.online).await;
     tokio::join!(a.close(), b.close(), c.close(), d.close());
 }
+
+/// Стрим в канале раздаёт медиасервер, в личном разговоре он идёт напрямую, а пропал сервер —
+/// зрители досматривают напрямую. Сервер настоящий: `P2CALL_MEDIA=адрес:порт`, логин и пароль —
+/// `p2call` и `test-password`; `P2CALL_MEDIA_STOP` — команда, которая его выключает.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_media_server_hosts_a_stream() {
+    need_server!();
+    let Ok(place) = std::env::var("P2CALL_MEDIA") else {
+        eprintln!("пропущено: нет P2CALL_MEDIA");
+        return;
+    };
+    let (a, b, c) = tokio::join!(App::new("ann"), App::new("ben"), App::new("cat"));
+    let media = MediaServer::parse(&format!("turn:p2call:test-password@{place}"), "", "", false);
+    a.core.set_media(&a.base, Some(media.unwrap())).await.unwrap();
+
+    let server = a.core.create_server(&a.base, "Кино").await.unwrap();
+    let state = a.until("сервер", |state| !state.servers.is_empty()).await;
+    let mut channels = state.servers[0].channels.iter().map(|view| &view.channel);
+    let voice = channels.find(|channel| channel.kind == ChannelKind::Voice).unwrap().id.clone();
+    for app in [&b, &c] {
+        app.core.join_server(&app.base, &state.servers[0].invite).await.unwrap();
+    }
+    let three = |state: &View| state.servers.first().is_some_and(|s| s.here.len() == 3);
+    tokio::join!(a.until("все", three), b.until("все", three), c.until("все", three));
+    for app in [&a, &b, &c] {
+        app.core.show_address(&app.base, &server, true).unwrap();
+        // Страница умеет распаковывать стримы сама.
+        app.core.voice().light(true, 60);
+        app.core.voice().join(&app.base, &server, &voice).await.unwrap();
+    }
+    let full = |state: &View| talking(state) && state.call.as_ref().unwrap().people.len() == 2;
+    tokio::join!(a.until("трое", full), b.until("трое", full), c.until("трое", full));
+
+    let file = a.dir.join("frames.yuv");
+    std::fs::File::create(&file).unwrap().set_len(1280 * 720 * 3 / 2 * 30 * 60).unwrap();
+    let device = format!("file:{}", file.display());
+    let request = StreamRequest { device, quality: Default::default(), sound: None };
+    a.core.voice().stream(Some(request)).await.unwrap();
+    for app in [&b, &c] {
+        let live = |state: &View| {
+            let people = state.call.iter().flat_map(|call| &call.people);
+            people.into_iter().find(|person| person.live).map(|person| person.device.clone())
+        };
+        let state = app.until("стрим в канале", |state| live(state).is_some()).await;
+        app.core.voice().watch(&live(&state).unwrap(), true).await.unwrap();
+    }
+    let hosted = |on: bool| {
+        move |state: &View| {
+            let Some(call) = &state.call else { return false };
+            call.viewers == 2 && call.sending.as_ref().is_some_and(|sending| sending.hosted == on)
+        }
+    };
+    a.until("раздаёт сервер", hosted(true)).await;
+    let watches = async |app: &App| {
+        let key = |state: &View| {
+            let people = state.call.iter().flat_map(|call| &call.people);
+            people.into_iter().find_map(|person| person.stream.clone())
+        };
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut packets = 0;
+        while packets < 20 {
+            assert!(Instant::now() < end, "{}: пришло пачек: {packets}", app.login);
+            let Some(key) = key(&app.state()) else {
+                sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            let wait = app.core.voice().packets(&key, "зритель");
+            let got = tokio::time::timeout(Duration::from_secs(2), wait).await;
+            packets += usize::from(got.is_ok_and(|got| got.len() > 1));
+        }
+    };
+    tokio::join!(watches(&b), watches(&c));
+
+    if let Ok(stop) = std::env::var("P2CALL_MEDIA_STOP") {
+        let done = std::process::Command::new("sh").args(["-c", &stop]).status().unwrap();
+        assert!(done.success(), "сервер не выключился");
+        a.until("дальше напрямую", hosted(false)).await;
+        tokio::join!(watches(&b), watches(&c));
+    }
+    for app in [a, b, c] {
+        app.core.voice().hang_up().await;
+        app.close().await;
+    }
+}

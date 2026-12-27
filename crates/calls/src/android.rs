@@ -184,6 +184,12 @@ impl CallEngine {
 
     pub async fn stop_sharing(&self) {}
 
+    pub fn set_outlet(&self, _outlet: Option<Box<Outlet>>) {}
+
+    pub fn set_lean(&self, _lean: bool) {}
+
+    pub fn want_key(&self) {}
+
     pub async fn send_video(&self, link: LinkId, frame: &VideoFrame, time_ms: i64) -> Result<()> {
         let VideoFrame { width, height, rotation, .. } = *frame;
         let data = frame.data.clone();

@@ -4,7 +4,7 @@ members = ["crates/*", "src-tauri"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.90"
 license = "GPL-3.0-only"
@@ -14,6 +14,7 @@ repository = "https://github.com/BooperFlow/P2Call"
 p2c-shared = { path = "crates/shared" }
 p2c-audio = { path = "crates/audio" }
 p2c-calls = { path = "crates/calls" }
+p2c-cast = { path = "crates/cast" }
 p2c-core = { path = "crates/core" }
 p2c-crypto = { path = "crates/crypto" }
 p2c-direct = { path = "crates/direct" }
@@ -39,6 +40,7 @@ debug = "line-tables-only"
 p2c-audio.opt-level = 2
 # Файлы идут через шифр целиком: без оптимизаций он медленнее сети.
 p2c-crypto.opt-level = 3
+unsafe-libopus.opt-level = 3
 chacha20.opt-level = 3
 poly1305.opt-level = 3
 chacha20poly1305.opt-level = 3
@@ -65,6 +67,7 @@ strip = "symbols"
 [profile.release.package]
 p2c-audio.opt-level = 3
 p2c-crypto.opt-level = 3
+unsafe-libopus.opt-level = 3
 chacha20.opt-level = 3
 poly1305.opt-level = 3
 chacha20poly1305.opt-level = 3

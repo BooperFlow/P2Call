@@ -8,6 +8,7 @@ use p2c_calls::{SHARED, SHARES, Video};
 use tokio::time::Instant;
 
 use super::Order;
+use super::hosting::Hosting;
 use super::room::{Kind, Room};
 
 /// Со скольких зрителей общее сжатие выгоднее отдельного.
@@ -34,10 +35,12 @@ enum Step {
 }
 
 impl Sharing {
-    fn look(&mut self, now: Instant, viewers: usize) -> Option<Step> {
+    /// `guests` — сколько из них смотрит через медиасервер: ему нужна готовая копия и ради одного.
+    fn look(&mut self, now: Instant, viewers: usize, guests: usize) -> Option<Step> {
+        let enough = viewers >= CROWD || guests > 0;
         match self {
-            Self::Off if viewers >= CROWD => Some(Step::Start),
-            Self::On(alone) if viewers >= CROWD => {
+            Self::Off if enough => Some(Step::Start),
+            Self::On(alone) if enough => {
                 *alone = None;
                 None
             }
@@ -60,7 +63,7 @@ impl Room {
         if !SHARES || self.stream.is_none() {
             return;
         }
-        match self.sharing.look(Instant::now(), self.up(Kind::Show).len()) {
+        match self.sharing.look(Instant::now(), self.up(Kind::Show).len(), self.guests()) {
             Some(Step::Start) => {
                 let Some(video) = self.own_video() else { return };
                 self.attempts += 1;
@@ -97,6 +100,8 @@ impl Room {
             Err(error) => {
                 tracing::warn!("общее сжатие стрима: {error:#}");
                 self.sharing = Sharing::Broken;
+                // Медиасерверу без него отдавать нечего.
+                self.end_hosting(Hosting::Broken).await;
             }
         }
     }
@@ -104,7 +109,11 @@ impl Room {
     /// Возвращает каждому зрителю отдельное сжатие.
     pub(super) async fn separate(&mut self, next: Sharing) {
         let shared = self.shared();
+        let broken = next == Sharing::Broken;
         self.sharing = next;
+        if broken {
+            self.end_hosting(Hosting::Broken).await;
+        }
         if shared {
             self.update_tracks(Kind::Show).await;
             self.calls.stop_sharing().await;
@@ -133,19 +142,24 @@ mod tests {
         let start = Instant::now();
         let after = |seconds| start + Duration::from_secs(seconds);
         let mut sharing = Sharing::Off;
-        assert_eq!(sharing.look(start, 0), None);
-        assert_eq!(sharing.look(start, 1), None);
-        assert_eq!(sharing.look(start, 2), Some(Step::Start));
+        assert_eq!(sharing.look(start, 0, 0), None);
+        assert_eq!(sharing.look(start, 1, 0), None);
+        assert_eq!(sharing.look(start, 2, 0), Some(Step::Start));
         sharing = Sharing::Starting(1);
-        assert_eq!(sharing.look(start, 3), None);
+        assert_eq!(sharing.look(start, 3, 0), None);
         sharing = Sharing::On(None);
-        assert_eq!(sharing.look(start, 1), None);
+        assert_eq!(sharing.look(start, 1, 0), None);
         // Зритель переподключился: отсчёт начинается заново.
-        assert_eq!(sharing.look(after(15), 2), None);
-        assert_eq!(sharing.look(after(16), 1), None);
-        assert_eq!(sharing.look(after(35), 1), None);
-        assert_eq!(sharing.look(after(36), 1), Some(Step::Stop));
+        assert_eq!(sharing.look(after(15), 2, 0), None);
+        assert_eq!(sharing.look(after(16), 1, 0), None);
+        assert_eq!(sharing.look(after(35), 1, 0), None);
+        assert_eq!(sharing.look(after(36), 1, 0), Some(Step::Stop));
         sharing = Sharing::Broken;
-        assert_eq!(sharing.look(after(40), 5), None);
+        assert_eq!(sharing.look(after(40), 5, 0), None);
+        // Через медиасервер довольно и одного зрителя.
+        sharing = Sharing::Off;
+        assert_eq!(sharing.look(after(41), 1, 1), Some(Step::Start));
+        sharing = Sharing::On(None);
+        assert_eq!(sharing.look(after(99), 1, 1), None);
     }
 }
