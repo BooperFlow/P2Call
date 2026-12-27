@@ -31,6 +31,8 @@ tracing = "0.1"
 [patch.crates-io]
 # Причина — в vendor/ntgcalls-sys/README.md.
 ntgcalls-sys = { path = "vendor/ntgcalls-sys" }
+# Причина — в vendor/zbus/README.md.
+zbus = { path = "vendor/zbus" }
 
 [profile.dev]
 debug = "line-tables-only"
