@@ -388,6 +388,7 @@ export default {
       if (os === "android") continue;
       const selects = "[...document.querySelectorAll('dialog select')]";
       assert.equal(await page.run(`${selects}.filter((one) => one.textContent === 'Ищем…' && one.disabled).length`), 3);
+      await page.click(".sections [data-to=mic]");
       await page.shot("settings-waiting");
       await page.run("void window.mock.wake()");
       await page.until(`${selects}.some((one) => one.textContent.includes('Микрофон USB')) && ${selects}.some((one) => one.textContent.includes('RTX 3060'))`);
@@ -404,6 +405,7 @@ export default {
     await page.run("void document.querySelector('dialog').close()");
     await page.run("void (window.mock.crashes = '1766750000 P2Call 0.9.2 [просмотр стрима] C0000005 ntdll.dll+1f2a3 <p2call.exe+12\\n')");
     await page.click("button[aria-label='Настройки']");
+    await page.click(".sections [data-to=app]");
     await page.click("dialog summary", "Показать запись");
     const text = await page.text("dialog .code");
     assert.ok(text.includes("[просмотр стрима] C0000005 ntdll.dll+1f2a3") && text.includes("2025") && !text.includes("1766750000"), text);
@@ -685,6 +687,7 @@ export default {
     await page.open();
     await page.click(".bar button[aria-label='Настройки']");
     await page.until("!!document.querySelector('dialog .choice')");
+    await page.click(".sections [data-to=mic]");
     await page.shot("settings");
     assert.equal(await page.run("document.querySelector('.choice[aria-pressed=true]').textContent.includes('Чистый голос')"), true);
     await page.click("dialog .choice", "Шумное место");
@@ -814,6 +817,7 @@ export default {
     for (const [os, size] of [["linux", undefined], ["android", phone]]) {
       await page.open(`?os=${os}`, size);
       await page.click("button[aria-label='Настройки']");
+      await page.click(".sections [data-to=sound]");
       await page.click("dialog label.check", "Кто-то вошёл в разговор или вышел");
       await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
       const range = "[...document.querySelectorAll('dialog label.field')].find((e) => e.textContent.includes('Громкость звуков')).querySelector('input')";
@@ -902,7 +906,7 @@ export default {
     await page.open("?password&stage=main");
     await page.click("button[aria-label=Настройки]");
     await page.until("[...document.querySelectorAll('dialog button')].some((one) => one.textContent === 'Закрыть сейчас')");
-    await page.run("void [...document.querySelectorAll('dialog h3')].find((one) => one.textContent === 'Безопасность').scrollIntoView()");
+    await page.click(".sections .item", "Безопасность");
     await page.shot("settings-lock");
     await page.click("dialog button", "Закрыть сейчас");
     await page.until("document.querySelector('h1')?.textContent === 'Приложение закрыто паролем'");
@@ -926,15 +930,75 @@ export default {
     await page.shot("strangers");
     await page.click(".stranger button", "Передавать");
     await page.until("window.mock.calls.some(([n, args]) => n === 'let_strangers' && args.on === true)");
-    await page.run("void mock.changeBase({ asks_strangers: false })");
     await page.until("!document.querySelector('.stranger')");
     await page.click("button[aria-label=Настройки]");
     const flag = "[...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('И через незнакомых'))";
     await page.until(`Boolean(${flag})`);
+    await page.click(".sections .item", "Связь");
+    assert.equal(await page.run(`${flag}.querySelector('input').checked`), true, "ответ виден и в настройках");
     await page.run(`void ${flag}.querySelector('input').click()`);
-    await page.until("window.mock.calls.some(([n, args]) => n === 'set_settings' && args.settings.strangers === true)");
+    await page.until("window.mock.calls.some(([n, args]) => n === 'set_settings' && args.settings.strangers === false)");
+    // Без общей доставки незнакомые помощники ни к чему.
+    await page.click("dialog label.check", "Доставлять сообщения через других");
+    await page.until(`${flag}.querySelector('input').disabled`);
+    await page.click("dialog label.check", "Доставлять сообщения через других");
+    await page.until(`!${flag}.querySelector('input').disabled`);
     await page.run(`void ${flag}.scrollIntoView({ block: 'center' })`);
     await page.shot("strangers-flag");
+    // «Нет» убирает вопрос так же сразу; не сохранилось — вопрос возвращается.
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      await page.run("void mock.changeBase({ asks_strangers: true })");
+      await page.until("!!document.querySelector('.stranger')");
+      if (size) await page.shot("strangers-phone");
+      await page.run("void (mock.fail = 'let_strangers')");
+      await page.click(".stranger button", "Нет");
+      await page.until("window.mock.calls.some(([n]) => n === 'let_strangers') && document.querySelector('.stranger')?.checkVisibility()", "вопрос вернулся");
+      await page.run("void (mock.fail = null)");
+      await page.click(".stranger button", "Нет");
+      await page.until("!document.querySelector('.stranger')");
+      assert.equal((await page.called("let_strangers")).at(-1).on, false);
+    }
+  },
+
+  "настройки: разделы вместо списка в списке": async (page, assert) => {
+    const seen = "[...document.querySelectorAll('dialog .page')].filter((one) => one.checkVisibility()).map((one) => one.dataset.page)";
+    // Внутри раздела ничего не прокручивается само по себе.
+    const nested = "[...document.querySelectorAll('.page *')].filter((one) => one.checkVisibility() && /auto|scroll/.test(getComputedStyle(one).overflowY)).length";
+    for (const [os, size] of [["windows", undefined], ["linux", undefined], ["android", phone]]) {
+      await page.open(`?os=${os}&bases=2`, size);
+      await page.click("button[aria-label='Настройки']");
+      await page.until("!!document.querySelector('dialog .sections')");
+      assert.deepEqual(await page.run(seen), size ? [] : ["accounts"]);
+      if (size) await page.shot("sections-phone");
+      const all = await page.run("[...document.querySelectorAll('.sections .item')].map((one) => one.dataset.to)");
+      assert.equal(all.length, size ? 9 : 10);
+      for (const id of all) {
+        await page.click(`.sections [data-to=${id}]`);
+        assert.deepEqual(await page.run(seen), [id]);
+        assert.equal(await page.run(nested), 0, `${id}: список в списке`);
+        assert.ok(await page.run(inside), id);
+        assert.deepEqual(await page.run(spill), [], id);
+        await page.shot(`section-${os}-${id}`);
+        if (!size) continue;
+        assert.equal(await page.text("dialog .top h2"), await page.run(`document.querySelector('.pages [data-page=${id}] h2').textContent`));
+        // Кнопка телефона и кнопка сверху возвращают к списку, а не закрывают настройки.
+        if (id === "mic") await page.click("dialog button[aria-label='Назад']");
+        else await page.run("void window.dispatchEvent(new Event('p2call-back', { cancelable: true }))");
+        assert.deepEqual(await page.run(seen), []);
+      }
+      if (size) {
+        await page.run("void window.dispatchEvent(new Event('p2call-back', { cancelable: true }))");
+        await page.until("!document.querySelector('dialog')");
+        continue;
+      }
+      // Открываются там, где остановились.
+      await page.click(".sections [data-to=notify]");
+      await page.run("void document.querySelector('dialog').close()");
+      await page.click("button[aria-label='Настройки']");
+      await page.until("!!document.querySelector('dialog .sections')");
+      assert.deepEqual(await page.run(seen), ["notify"]);
+    }
   },
 
   "код друга: свой показан, чужой принимается, а адрес прячется от всех сразу": async (page, assert) => {
@@ -947,7 +1011,7 @@ export default {
     await page.until("window.mock.calls.some(([n, args]) => n === 'add_contact' && args.login.startsWith('anna#'))");
     await page.open();
     await page.click("button[aria-label=Настройки]");
-    await page.until("[...document.querySelectorAll('dialog label')].some((one) => one.textContent.includes('Никому не показывать'))");
+    await page.click(".sections [data-to=network]");
     await page.run("void [...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('Никому не показывать')).querySelector('input').click()");
     await page.until("window.mock.calls.some(([n, args]) => n === 'set_settings' && args.settings.hide_address === true)");
     await page.run("void [...document.querySelectorAll('dialog label')].find((one) => one.textContent.includes('Доставлять сообщения через других')).querySelector('input').click()");
@@ -1719,9 +1783,9 @@ export default {
   "звук: эквалайзер и каналы звуковой карты": async (page, assert) => {
     for (const size of [undefined, phone]) {
       await page.open("", size);
-      await page.run("void import('./dialogs.js').then(({ settings }) => settings())");
+      await page.run("void import('./settings.js').then(({ settings }) => settings())");
       const audio = async () => (await page.called("set_settings")).at(-1).settings.audio;
-      await page.click("dialog summary", "Эквалайзер микрофона");
+      await page.click(".sections [data-to=tone]");
       await page.click("[aria-label='Эквалайзер микрофона'] .button", "Разборчивее");
       await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
       assert.deepEqual((await audio()).processing.equalizer, [-6, -4, -2, -1, 0, 1, 3, 4, 2, 0]);
@@ -1730,8 +1794,6 @@ export default {
       assert.equal((await audio()).processing.equalizer[5], -7);
       assert.deepEqual((await audio()).output_equalizer, Array(10).fill(0), "наушники не тронуты");
       await page.shot(size ? "equalizer-phone" : "equalizer");
-      await page.click("dialog summary", "Эквалайзер микрофона");
-      await page.click("dialog summary", "Каналы звуковой карты");
       await page.until("document.querySelectorAll('.channel').length === 4", "каналы");
       await page.run("void document.querySelectorAll('.channel input[type=checkbox]')[0].click()");
       await page.until("window.mock.calls.filter(([n]) => n === 'set_settings').length === 3");
@@ -1875,9 +1937,12 @@ export default {
       await page.shot(`lang-${lang}${size ? "-phone" : ""}`);
       await page.click(`button[aria-label='${settings}']`);
       await page.until("document.querySelector('dialog[open] select')");
-      await page.run("document.querySelectorAll('dialog details').forEach((one) => (one.open = true))");
-      await check("настройки");
-      await page.shot(`lang-${lang}-settings${size ? "-phone" : ""}`);
+      if (size) await check("разделы настроек");
+      for (const id of await page.run("[...document.querySelectorAll('.sections .item')].map((one) => one.dataset.to)")) {
+        await page.click(`.sections [data-to=${id}]`);
+        await check(`настройки, ${id}`);
+        if (id === "network" || id === "tone") await page.shot(`lang-${lang}-${id}${size ? "-phone" : ""}`);
+      }
     }
   }])),
 

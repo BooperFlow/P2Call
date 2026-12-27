@@ -10,6 +10,7 @@ mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -463,8 +464,8 @@ impl Voice {
 }
 
 /// Свои STUN- и TURN-серверы владельца базы. Пропуск к ним годится только для её разговоров.
-pub(crate) fn set_servers(online: &Arc<Online>, list: Vec<Value>) {
-    let online = Arc::downgrade(online);
+pub(crate) fn set_servers(core: &Arc<Core>, online: &Arc<Online>, list: Vec<Value>) {
+    let (core, online) = (Arc::downgrade(core), Arc::downgrade(online));
     tokio::spawn(async move {
         let mut servers = Vec::new();
         for entry in list {
@@ -475,10 +476,14 @@ pub(crate) fn set_servers(online: &Arc<Online>, list: Vec<Value>) {
             let found = resolve(vec![host]).await.into_iter();
             servers.extend(found.map(|server| IceServer { login: login.clone(), tcp, ..server }));
         }
-        if let Some(online) = online.upgrade()
-            && !servers.is_empty()
-        {
+        let (Some(core), Some(online)) = (core.upgrade(), online.upgrade()) else { return };
+        if !servers.is_empty() {
             *online.ice.write() = servers;
+        }
+        if !online.ice_known.swap(true, Ordering::Relaxed) {
+            // С медиасервером помощников можно искать и не спрашивая.
+            online.relays.notify_one();
+            core.touch();
         }
     });
 }

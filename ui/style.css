@@ -117,6 +117,12 @@ input::placeholder, textarea::placeholder { color: var(--input-hint); opacity: 1
 input[type="range"] { width: 100%; }
 label.check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
 label.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; }
+label.check .switch { appearance: none; position: relative; width: 38px; height: 22px; margin: 0; border-radius: 11px; border: 1px solid var(--soft); background: transparent; cursor: pointer; }
+.switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--soft); }
+label.check .switch:checked { border-color: var(--marks); background: var(--marks); }
+.switch:checked::before { transform: translateX(16px); background: var(--window); }
+.switch:disabled { cursor: default; }
+label.check:has(.switch:disabled) { opacity: 0.55; cursor: default; }
 
 /* Вход */
 .gate { height: 100%; overflow: auto; display: grid; place-items: center; padding: 24px 18px; }
@@ -314,7 +320,7 @@ dialog .top { display: flex; align-items: center; justify-content: space-between
 dialog section { border-top: 1px solid var(--window-line); padding-top: 16px; display: flex; flex-direction: column; gap: 12px; }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .code { font: 0.9375rem/1.7 ui-monospace, "Cascadia Mono", monospace; letter-spacing: 0.03em; padding: 12px; border-radius: 10px; background: var(--code); user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
-.choices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 240px; overflow: auto; }
+.choices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .choice { min-height: 44px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--choice-line); background: var(--choice); color: var(--choice-text); }
 .choice:hover { background: var(--choice-hover); }
 .choice[aria-pressed="true"], .choice[aria-checked="true"] { border-color: var(--choice-on); box-shadow: inset 0 0 0 1px var(--choice-on); }
@@ -522,3 +528,34 @@ dialog .face.large { --size: 64px; }
 .brush-box { position: fixed; z-index: 79; pointer-events: none; border: 2px solid var(--brush-main); border-radius: 6px; box-shadow: 0 0 0 2px var(--brush); }
 .brushing, .brushing * { cursor: crosshair !important; }
 .brushing .brush, .brushing .brush * { cursor: default !important; }
+
+/* Настройки: разделы слева, выбранный — справа */
+dialog.roomy { width: min(880px, calc(100vw - 24px)); height: min(680px, calc(100dvh - 32px)); overflow: hidden; }
+.roomy .inner { height: 100%; padding: 14px 0 0; gap: 10px; }
+.roomy .top { padding: 0 14px 0 20px; justify-content: flex-start; }
+.roomy .top h2 { flex: 1; min-width: 0; }
+.roomy .return, .roomy .sections .item .icon:last-child { display: none; }
+.settings { flex: 1; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); border-top: 1px solid var(--window-line); }
+.sections { overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--window-line); }
+.sections .item { flex: none; min-height: 42px; padding: 5px 12px; }
+.pages { overflow: auto; overscroll-behavior: contain; padding: 18px 22px 24px; }
+.page { display: flex; flex-direction: column; gap: 20px; }
+.page[hidden] { display: none; }
+.page > section:first-of-type, .page > .stack:first-of-type { border-top: 0; padding-top: 0; }
+/* Кнопка «Начать стрим» видна, сколько бы окон ни нашлось. */
+.many { max-height: 240px; overflow: auto; }
+.pair { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+@media (max-width: 720px) {
+  dialog.roomy { width: 100vw; height: 100dvh; max-width: none; max-height: none; border: 0; border-radius: 0; }
+  .roomy .top { padding: 0 10px 0 16px; }
+  .roomy.deeper .top { padding-left: 6px; }
+  .roomy.deeper .return { display: grid; }
+  .settings { display: block; overflow: auto; overscroll-behavior: contain; }
+  .sections { border: 0; padding: 8px; }
+  .sections .item { min-height: 50px; gap: 14px; background: transparent; box-shadow: none; color: var(--item-text); }
+  .roomy .sections .item .icon:last-child { display: block; transform: scaleX(-1); opacity: 0.6; }
+  .roomy.deeper .sections, .roomy:not(.deeper) .pages, .page > h2 { display: none; }
+  .pages { overflow: visible; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+}
+/* Обычная кнопка в полосе с вопросом того же цвета, что и сама полоса. */
+.stranger .button:not(.main) { box-shadow: inset 0 0 0 1px var(--soft); }

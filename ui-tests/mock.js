@@ -140,6 +140,7 @@
     try_cue: () => null,
     crashes: () => window.mock.crashes ?? "",
     view: ({ base: home, chat }) => { const own = state.bases.find((one) => one.id === home); const known = own?.chats.find((one) => `dm:${one.id}` === chat) ?? own?.servers.flatMap((server) => server.channels).find((one) => `ch:${one.id}` === chat); if (known?.unread) { known.unread = 0; change({}); } },
+    let_strangers: ({ on }) => { settings = { ...settings, strangers: on }; change({ bases: state.bases.map((one) => ({ ...one, asks_strangers: false })) }); },
     set_settings: (args) => { settings = args.settings; },
     mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: [0.05, 0.8, 0.3, 0] }),
     set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),
@@ -294,6 +295,7 @@
         const { name, args: inner = {} } = args.ask ?? {};
         // Просьба записывается сразу, а ответ, как и в жизни, приходит чуть позже.
         if (name) window.mock.calls.push([name, inner]);
+        if (name && name === window.mock.fail) throw "Не вышло";
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
         if (command === "photo" || command === "face" || command === "crest") return picture();
         if (command === "wall") return scenery();

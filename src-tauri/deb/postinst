@@ -1,0 +1,10 @@
+#!/bin/sh
+# Подключает источник обновлений один раз: кто его удалил, у того он сам не появится.
+set -e
+list=/etc/apt/sources.list.d/p2call.sources
+if [ "$1" = configure ] && [ -d "${list%/*}" ] && [ ! -e "$list" ]; then
+  # 0.13.0 — первая версия, которая умеет обновляться через apt.
+  if [ -z "$2" ] || dpkg --compare-versions "$2" lt 0.13.0; then
+    install -m 644 /usr/share/p2call/p2call.sources "$list"
+  fi
+fi

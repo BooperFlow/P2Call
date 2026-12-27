@@ -1031,6 +1031,14 @@ async fn a_neighbour_carries_letters_for_those_who_missed_each_other() {
 #[tokio::test(flavor = "multi_thread")]
 async fn strangers_of_one_base_pass_a_letter_and_learn_nothing() {
     need_server!();
+    // Медиасервера в этой базе нет, поэтому человека спрашивают, и только один раз.
+    let shy = App::new("shy").await;
+    let asks = |app: &App| app.core.state().bases.iter().any(|base| base.asks_strangers);
+    shy.until("вопрос о незнакомых", |_| asks(&shy)).await;
+    shy.core.let_strangers(false).unwrap();
+    assert!(!asks(&shy));
+    shy.close().await;
+
     let (a, mut b) = tokio::join!(App::helper("ann"), App::helper("ben"));
     let (c, d) = tokio::join!(App::helper("cat"), App::helper("dan"));
     let (to_a, to_b) = (format!("dm:{}", a.id()), format!("dm:{}", b.id()));

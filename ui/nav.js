@@ -182,7 +182,12 @@ function drawBase(base) {
     h("p", tr("Пароль этого аккаунта мог увидеть владелец базы. Смените его: новый не покинет устройство.")),
     h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/later` }, onclick: (event) => { later.add(base.id); event.target.closest(".stranger").remove(); } }, tr("Позже")),
       h("button.button.main", { type: "button", data: { key: `${base.id}/password` }, onclick: () => newPassword(base.id) }, tr("Сменить пароль"))));
-  const answer = (on) => () => please("let_strangers", { on });
+  // Полоса уходит сразу; если ответ не сохранился, вопрос вернётся.
+  const answer = (on) => async (event) => {
+    const box = event.target.closest(".stranger");
+    box.hidden = true;
+    if (!(await please("let_strangers", { on }))) box.hidden = false;
+  };
   // Одна просьба за раз.
   const helping = base.asks_strangers && !stranger && !leaked && h("section.stranger",
     h("p", tr("Передавать сообщения через незнакомых участников базы? Так они доходят, даже если общих друзей нет. Помощники увидят ваш IP-адрес, но не имя и не логин.")),

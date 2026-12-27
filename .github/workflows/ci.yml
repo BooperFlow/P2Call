@@ -107,6 +107,10 @@ jobs:
       - run: .github/setup-tools.sh
       # Сборщик пакетов предъявляет свои требования, и узнавать о них на выпуске поздно.
       - run: cargo tauri bundle --debug --bundles deb,rpm
+      - name: Пакет подключает обновления через apt и убирает их за собой
+        run: .github/check-deb.sh target/debug/bundle/deb/*.deb
+      - name: Обновление через apt, подмена и чужая подпись
+        run: .github/check-apt.sh
       - name: Запустить на пустом столе
         run: |
           sudo apt-get install -y xvfb dbus-x11 imagemagick > /dev/null

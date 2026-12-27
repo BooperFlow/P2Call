@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -102,6 +103,12 @@ impl Online {
     /// Есть ли посредник: свой медиасервер или тот, что назначил владелец базы.
     pub(crate) fn has_relay(&self) -> bool {
         self.plan(Vec::new(), true).relay.is_some()
+    }
+
+    /// Медиасервера точно нет, а не просто ещё не нашли.
+    pub(crate) fn lacks_relay(&self) -> bool {
+        let own = self.media.lock().server.is_some();
+        self.ice_known.load(Ordering::Relaxed) && !own && !self.has_relay()
     }
 
     /// Как искать дорогу; `open` — можно ли собеседнику видеть наш адрес.

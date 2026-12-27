@@ -35,7 +35,12 @@
     "shortDescription": "P2P-звонки и стримы со сквозным шифрованием",
     "licenseFile": "../LICENSE",
     "linux": {
-      "deb": { "depends": ["libasound2t64 | libasound2"] },
+      "deb": {
+        "depends": ["libasound2t64 | libasound2"],
+        "files": { "/usr/share/p2call/p2call.sources": "deb/p2call.sources" },
+        "postInstallScript": "deb/postinst",
+        "postRemoveScript": "deb/postrm"
+      },
       "rpm": { "depends": ["alsa-lib"] }
     },
     "windows": {

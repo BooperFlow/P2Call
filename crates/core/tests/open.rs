@@ -256,3 +256,18 @@ async fn both_get_new_addresses_and_keep_in_touch() {
     anna.core.voice().hang_up().await;
     boris.until_state("конец", |state, _| state.call.is_none()).await;
 }
+
+/// Экран узнаёт об ответе сразу: иначе вопрос висел бы, будто кнопка не нажалась.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_about_strangers_reaches_the_screen() {
+    let mut anna = App::new("Анна", &[]).await;
+    for on in [true, false] {
+        // Ждём, пока уляжется всё прежнее.
+        while tokio::time::timeout(Duration::from_secs(1), anna.events.recv()).await.is_ok() {}
+        anna.core.let_strangers(on).unwrap();
+        assert_eq!(anna.core.settings().strangers, Some(on));
+        let news = tokio::time::timeout(Duration::from_secs(2), anna.events.recv()).await;
+        assert!(matches!(news, Ok(Some(Event::State(_)))), "экран не узнал об ответе");
+    }
+    anna.close();
+}

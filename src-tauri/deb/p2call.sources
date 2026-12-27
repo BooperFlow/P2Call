@@ -1,0 +1,15 @@
+# Обновления P2Call. Чтобы отказаться от них, удалите этот файл: сам он не вернётся.
+Types: deb
+URIs: https://github.com/BooperFlow/P2Call/releases/latest/download/
+Suites: ./
+Architectures: amd64
+Signed-By:
+ -----BEGIN PGP PUBLIC KEY BLOCK-----
+ .
+ mDMEazBhHRYJKwYBBAHaRw8BAQdAM2jLf5ZyGfsH6aMuTLRds5sTse3F0KiqxwsJ
+ UapcXEK0ClAyQ2FsbCBBUFSIkAQTFgoAOBYhBIJCF871F7THyvHP20hOAB9uKSL6
+ BQJrMGEdAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEEhOAB9uKSL6q8wB
+ ALW3B5c0j5cdojvWRTxSDrotEIc1xpQJU7RJshVuJYpPAQC5ixpQ+GK2EhtX3Cqe
+ E6/pAT2xNJLmU88U1F9OXin1AQ==
+ =2NlG
+ -----END PGP PUBLIC KEY BLOCK-----

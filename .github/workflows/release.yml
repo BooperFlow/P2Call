@@ -135,9 +135,38 @@ jobs:
           path: out
           if-no-files-found: error
 
+  apt:
+    name: Источник для apt
+    needs: desktop
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-Linux
+          path: files
+      - name: Список пакетов и подпись
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          .github/apt.sh files
+          # Подписано ли тем ключом, который уже стоит у людей.
+          sed -n '/^Signed-By:/,$p' src-tauri/deb/p2call.sources | sed -e 1d -e 's/^ //' -e 's/^\.$//' > own.asc
+          gpg --dearmor < own.asc > own.gpg
+          gpgv --keyring ./own.gpg files/InRelease
+          mkdir apt && cp files/Packages files/InRelease src-tauri/deb/p2call.sources apt/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apt
+          path: apt
+          if-no-files-found: error
+
   publish:
     name: Публикация
-    needs: [desktop, android]
+    needs: [desktop, android, apt]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -152,6 +181,13 @@ jobs:
           merge-multiple: true
       - name: Внутри файлов нет чужих ключей и адресов
         run: .github/check-files.sh files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apt
+          path: files
+      - name: Список для apt говорит о том же пакете
+        run: |
+          grep -qx "SHA256: $(sha256sum files/*.deb | cut -d' ' -f1)" files/Packages
       - name: Описание для автообновления и контрольные суммы
         run: |
           python3 .github/manifest.py files

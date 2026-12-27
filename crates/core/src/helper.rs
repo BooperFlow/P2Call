@@ -163,7 +163,7 @@ impl Core {
             && settings.strangers.is_none()
             && !settings.hide_address
             && online.open().is_none()
-            && !online.has_relay()
+            && online.lacks_relay()
     }
 
     pub(crate) fn helper_rule_changed(&self, online: &Online) {

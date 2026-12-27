@@ -125,6 +125,8 @@ pub(crate) struct Online {
     pub helpers: Mutex<crate::helper::Helpers>,
     /// Пора поискать помощников.
     pub relays: Arc<Notify>,
+    /// Уже известно, есть ли у базы медиасервер.
+    pub ice_known: AtomicBool,
     /// Пора разобрать очередь писем.
     pub mailbox: Arc<Notify>,
     /// Фото и файлы, которые сейчас в пути.
@@ -173,6 +175,7 @@ impl Online {
             carry: Mutex::default(),
             helpers: Mutex::default(),
             relays: Arc::default(),
+            ice_known: AtomicBool::default(),
             mailbox: Arc::default(),
             shelf: Mutex::default(),
             lorry: Arc::default(),
@@ -696,7 +699,7 @@ impl Core {
         }
         let Ok(client) = online.client() else { return };
         match client.call::<Vec<Value>>("ice_servers", json!({})).await {
-            Ok(servers) => crate::voice::set_servers(online, servers),
+            Ok(servers) => crate::voice::set_servers(self, online, servers),
             Err(error) => tracing::info!("STUN-серверы: {}", p2c_net::explain(&error)),
         }
     }
@@ -846,6 +849,9 @@ impl Core {
         }
         if turned {
             self.address_rule_changed();
+        }
+        if meshed {
+            // Вопрос о незнакомых помощниках должен исчезнуть сразу.
             self.touch();
         }
         Ok(())
