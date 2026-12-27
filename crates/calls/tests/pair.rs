@@ -93,6 +93,18 @@ async fn stream_arrives_compressed_when_asked() {
         (seen == 60).then_some(())
     })
     .await;
+    // Просят полный кадр — он приходит сразу, хотя своего пришлось бы ждать больше минуты, и
+    // соединение не рвётся.
+    while b.events.try_recv().is_ok() {}
+    let asked = Instant::now();
+    b.engine.refresh(STREAM, true).await.unwrap();
+    wait(&mut b, |event| match event {
+        EngineEvent::Packet(packet) => packet.key.then_some(()),
+        EngineEvent::RemoteVideo { .. } | EngineEvent::Connection { .. } => panic!("{event:?}"),
+        _ => None,
+    })
+    .await;
+    println!("полный кадр через {:?}", asked.elapsed());
     // Звук стрима при этом приходит как обычно.
     hears(&mut b, STREAM).await;
     play.iter().for_each(|task| task.abort());

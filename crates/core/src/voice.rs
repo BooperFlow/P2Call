@@ -6,6 +6,7 @@
 
 mod gear;
 mod room;
+mod share;
 mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -90,6 +91,8 @@ struct Shown {
 struct Targets {
     voice: Vec<LinkId>,
     stream: Vec<LinkId>,
+    /// Куда идут кадры экрана: зрителям или на общее сжатие.
+    screen: Vec<LinkId>,
     /// Соединения, где слышен голос человека.
     speakers: HashMap<LinkId, String>,
 }
@@ -139,6 +142,8 @@ enum Order {
     /// Человек ответил на просьбу системы: захват начался или нет.
     /// Захват запустился или нет; число — которая это была попытка.
     Captured(Capture, u64, Result<()>),
+    /// То же про общее сжатие стрима.
+    Shared(u64, Result<()>),
     Signal {
         online: Arc<Online>,
         user: String,
@@ -591,7 +596,7 @@ async fn send_frames(
         let Some(voice) = voice.upgrade() else { return };
         let links = {
             let targets = voice.targets.read();
-            if capture == Capture::Camera { targets.voice.clone() } else { targets.stream.clone() }
+            if capture == Capture::Camera { targets.voice.clone() } else { targets.screen.clone() }
         };
         drop(voice);
         let time = start.elapsed().as_millis() as i64;

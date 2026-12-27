@@ -14,6 +14,7 @@ tracing.workspace = true
 [target.'cfg(not(target_os = "android"))'.dependencies]
 ntgcalls = "=4.0.0-rc03"
 ntgcalls-sys = "=4.0.0-rc03"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 log = "0.4"
 parking_lot.workspace = true
 

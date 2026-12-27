@@ -437,6 +437,8 @@ pub struct Sending {
     pub fps: u32,
     /// Сжимает видеокарта, а не процессор.
     pub hardware: bool,
+    /// Один раз на всех зрителей.
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

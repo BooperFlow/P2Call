@@ -381,13 +381,11 @@ async fn own_messages_reach_all_own_devices() {
     a.core.send(&a.base, &to_b, "ещё одно").await.unwrap();
     sleep(Duration::from_secs(2)).await;
     let mut phone = App { base: a.base.clone(), ..App::open(dir, &a.login) };
-    phone.message(&to_b, is("ещё одно")).await;
+    // Смотрим историю, а не события: письмо могла принять и прошлая копия, пока закрывалась.
     let got = |chat: &str| phone.core.history(&phone.base, chat, None).unwrap().messages;
-    phone
-        .until("заметка", |_| {
-            got(&place).iter().any(|m| is("заметка себе")(&m.body))
-        })
-        .await;
+    let has = |chat: &str, text: &'static str| got(chat).iter().any(|m| is(text)(&m.body));
+    phone.until("ещё одно", |_| has(&to_b, "ещё одно")).await;
+    phone.until("заметка", |_| has(&place, "заметка себе")).await;
     assert_eq!(got(&to_b).len(), 5);
     b.core.sign_in(&b.base, &b.login, PASSWORD, false).await.unwrap();
     b.message(&to_a, is("ещё одно")).await;
@@ -638,9 +636,51 @@ async fn server_with_text_and_voice_channels() {
         |state: &View| state.servers[0].channels.iter().any(|channel| channel.people.len() == 3);
     a.until("трое в списке", seen).await;
 
+    // Двоим зрителям стрим сжимают один раз, и кадры доходят до обоих. Ушёл один — второй смотрит
+    // дальше. Кадры из файла, а он весь из дыр и места не занимает.
+    let file = a.dir.join("frames.yuv");
+    std::fs::File::create(&file).unwrap().set_len(1280 * 720 * 3 / 2 * 30 * 60).unwrap();
+    let device = format!("file:{}", file.display());
+    let request = StreamRequest { device, quality: Default::default(), sound: None };
+    a.core.voice().stream(Some(request)).await.unwrap();
+    let live = |state: &View| {
+        let people = state.call.iter().flat_map(|call| &call.people);
+        people.into_iter().find(|person| person.live).map(|person| person.device.clone())
+    };
+    for app in [&b, &c] {
+        let state = app.until("стрим в канале", |state| live(state).is_some()).await;
+        app.core.voice().watch(&live(&state).unwrap(), true).await.unwrap();
+    }
+    let common = |s: &View| {
+        let call = s.call.as_ref();
+        call.is_some_and(|c| c.viewers == 2 && c.sending.as_ref().is_some_and(|s| s.shared))
+    };
+    a.until("одно сжатие на двоих", common).await;
+    let watches = async |app: &App| {
+        let key = |state: &View| {
+            let people = state.call.iter().flat_map(|call| &call.people);
+            people.into_iter().find_map(|person| person.stream.clone())
+        };
+        let state = app.until("стрим открылся", |state| key(state).is_some()).await;
+        let key = key(&state).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut frames = 0;
+        while frames < 30 {
+            assert!(Instant::now() < end, "{}: пришло кадров: {frames}", app.login);
+            if app.core.voice().frame(&key, "зритель", 4000).await.is_empty() {
+                sleep(Duration::from_millis(50)).await;
+            } else {
+                frames += 1;
+            }
+        }
+    };
+    tokio::join!(watches(&b), watches(&c));
+
     c.core.voice().hang_up().await;
     let pair = |state: &View| talking(state) && state.call.as_ref().unwrap().people.len() == 1;
     tokio::join!(a.until("двое", pair), b.until("двое", pair));
+    watches(&b).await;
+    a.core.voice().stream(None).await.unwrap();
 
     // Выгнанный сразу теряет и сервер, и разговор.
     let b_id = b.id();

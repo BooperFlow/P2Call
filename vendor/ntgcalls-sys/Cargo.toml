@@ -11,5 +11,6 @@ publish = false
 name = "ntgcalls_sys"
 
 [build-dependencies]
+sha2 = "0.11"
 ureq = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }

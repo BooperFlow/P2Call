@@ -540,6 +540,16 @@ export default {
     await page.until("[...document.querySelectorAll('.tile button')].some((e) => e.textContent.includes('Смотреть'))");
     await show("p1");
     await page.until("!!document.querySelector('.tile > video')");
+    // Окно свернули: стрим не распаковывают, а вернулись — он идёт дальше.
+    const packets = () => page.run("window.mock.packets");
+    const hide = (hidden) => page.run(`void Object.defineProperty(document, "hidden", { configurable: true, value: ${hidden} })`);
+    await hide(true);
+    await new Promise((resume) => setTimeout(resume, 600));
+    const before = await packets();
+    await new Promise((resume) => setTimeout(resume, 600));
+    assert.equal(await packets(), before, "скрытое окно просит кадры");
+    await hide(false);
+    await page.until(`window.mock.packets > ${before}`);
     assert.ok(await page.run("(() => { const [v, t] = ['.tile > video', '.tile:has(> video)'].map((s) => document.querySelector(s).getBoundingClientRect()); return v.width === t.width && v.height === t.height; })()"), "видео во всю плитку");
     const asked = (await page.called("light")).length;
     await page.run("void (mock.broken = true)");

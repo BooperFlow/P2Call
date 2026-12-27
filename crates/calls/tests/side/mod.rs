@@ -145,6 +145,40 @@ pub fn show(engine: Arc<CallEngine>, link: LinkId) -> tokio::task::JoinHandle<()
     })
 }
 
+pub const LARGE: VideoSize = VideoSize { width: 1280, height: 720, fps: 30 };
+
+/// Крупная картинка, где внизу едет полоса. С `noisy` в ней столько мелочей, что узкому каналу её
+/// не передать.
+pub fn film(engine: Arc<CallEngine>, link: LinkId, noisy: bool) -> tokio::task::JoinHandle<()> {
+    let (width, height) = (LARGE.width as usize, LARGE.height as usize);
+    tokio::spawn(async move {
+        let mut tick = interval(Duration::from_millis(33));
+        let (start, mut seed) = (Instant::now(), 1u32);
+        let mut number = 0;
+        loop {
+            tick.tick().await;
+            number += 1;
+            let mut data = vec![200; width * height];
+            for row in 500..height - 20 {
+                let line = &mut data[row * width..][..width];
+                if noisy {
+                    for point in line {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        *point = 100 + (seed >> 26) as u8;
+                    }
+                } else {
+                    line[number * 16 % (width - 64)..][..64].fill(60);
+                }
+            }
+            data.resize(data.len() * 3 / 2, 128);
+            let source = FrameSource::Own(Capture::Screen);
+            let (width, height) = (width as u32, height as u32);
+            let frame = VideoFrame { source, width, height, rotation: 0, data };
+            let _ = engine.send_video(link, &frame, start.elapsed().as_millis() as i64).await;
+        }
+    })
+}
+
 pub async fn sees(side: &mut Side, wanted: LinkId) {
     let frame = wait(side, |event| match event {
         EngineEvent::Video(frame) if frame.source == FrameSource::Remote(wanted) => Some(frame),

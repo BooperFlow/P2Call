@@ -155,7 +155,7 @@ function filmPlayer(video, failed) {
   };
 }
 
-/** Кадры из ответа приложения; `null` — часть их пропала, и надо ждать нового соединения. */
+/** Кадры из ответа приложения; `null` — часть их пропала, и надо ждать полного. */
 export function parsePackets(answer) {
   if (answer.byteLength === 1) return null;
   const view = new DataView(answer);
@@ -202,22 +202,28 @@ export function playLight(screen, key, refuse) {
     player ??= (chromium ? framePlayer : filmPlayer)(screen, failed);
     player.take({ ...packet, ...repack(packet.data) });
   };
-  /** Кадры только что пришли: видно ли их. Пока окно скрыто, плеер вправе и не рисовать. */
+  /** Кадры только что пришли: видно ли их. */
   const watch = () => {
     if (!player) return;
     const [shown, now] = [player.shown(), performance.now()];
-    if (document.hidden || shown !== progress.shown) progress = { shown, at: now };
+    if (shown !== progress.shown) progress = { shown, at: now };
     else if (now - progress.at > BLIND) failed(new Error("no picture"), true);
   };
   const play = async () => {
     restart();
     while (alive) {
       try {
+        if (document.hidden) {
+          // Картинку никто не видит: видеокарта отдыхает, а потом начнём с полного кадра.
+          if (player) restart();
+          await sleep(300);
+          continue;
+        }
         // Приложение отвечает, как только появятся новые кадры, поэтому спрашивать чаще незачем.
         const answer = await window.__TAURI__.core.invoke("packets", { key, viewer });
         if (!alive) break;
         const packets = parsePackets(answer instanceof ArrayBuffer ? answer : new Uint8Array(answer).buffer);
-        // Соединение вот-вот начнётся заново, и у стрима будет другой ключ.
+        // Приложение уже просит полный кадр.
         if (!packets) await sleep(300);
         else if (!packets.length) await sleep(40);
         else {

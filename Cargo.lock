@@ -3075,6 +3075,7 @@ dependencies = [
 name = "ntgcalls-sys"
 version = "4.0.0-rc03"
 dependencies = [
+ "sha2",
  "ureq",
  "zip",
 ]
@@ -3567,6 +3568,7 @@ name = "p2c-calls"
 version = "0.13.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "jni 0.21.1",
  "libc",
  "log",

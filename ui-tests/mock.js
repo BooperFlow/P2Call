@@ -307,6 +307,7 @@
         await new Promise((resume) => setTimeout(resume, command === "frame" ? 30 : 5));
         if (command === "photo" || command === "face" || command === "crest") return picture();
         if (command === "wall") return scenery();
+        if (command === "packets") window.mock.packets = (window.mock.packets ?? 0) + 1;
         if (command === "packets") return window.mock.broken ? brokenPacket() : new ArrayBuffer(0);
         if (command === "frame") {
           if (!shared || !args.letter) return frame(320, 180);

@@ -10,6 +10,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::gear::{Gear, Turn};
+use super::share::Sharing;
 use super::*;
 use crate::core::{dm, now};
 use crate::history::{Body, Message};
@@ -35,12 +36,15 @@ const REMIND: Duration = Duration::from_secs(45);
 const REMEMBER: Duration = Duration::from_secs(100);
 /// Чаще этого смотреть стрим заново не просим.
 const RENEWAL: Duration = Duration::from_secs(3);
+/// Сколько раз подряд просить полный кадр, прежде чем соединиться заново, и когда счёт забыть.
+const ASKED: u8 = 3;
+const FORGIVEN: Duration = Duration::from_secs(15);
 /// Предложение старше этого — повтор чужой записи.
 const STALE: i64 = 15 * 60 * 1000;
 
 pub(super) struct Room {
     pub voice: Weak<Voice>,
-    calls: Arc<CallEngine>,
+    pub calls: Arc<CallEngine>,
     pub talk: Option<Talk>,
     pub incoming: Option<Incoming>,
     /// Разговоры на других своих устройствах: не больше одного на базу.
@@ -66,9 +70,10 @@ pub(super) struct Room {
     /// Чем сжимать видео, если выбрал человек, и что решило приложение, если нет.
     encoder: String,
     gear: Gear,
+    pub sharing: Sharing,
     /// Захват запускается: система ещё может спрашивать разрешение.
     starting: HashMap<Capture, (u64, StreamRequest)>,
-    attempts: u64,
+    pub attempts: u64,
     #[cfg(target_os = "android")]
     pub phone: watch::Sender<Option<String>>,
 }
@@ -147,10 +152,19 @@ pub(super) struct Link {
     pub kind: Kind,
     pub stage: Stage,
     since: Instant,
+    /// Сколько раз подряд просили полный кадр.
+    asked: u8,
     pub muted: bool,
     pub video: bool,
     /// Видео приходит сжатым, и раскрывает его страница.
     pub packed: bool,
+}
+
+impl Link {
+    /// Стрим смотрят уже достаточно долго, чтобы его трогать.
+    fn settled(&self) -> bool {
+        self.kind == Kind::Watch && self.up() && self.since.elapsed() > RENEWAL
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +250,7 @@ pub(super) async fn run(
         stream: None,
         encoder: String::new(),
         gear: Gear::default(),
+        sharing: Sharing::default(),
         starting: HashMap::new(),
         attempts: 0,
         #[cfg(target_os = "android")]
@@ -373,7 +388,7 @@ impl Room {
             }
             Order::Camera(device) => self.set_camera(device).await,
             Order::Renew(link) => {
-                self.renew(link).await;
+                self.refresh(link).await;
                 Ok(())
             }
             Order::Stream(Some(request)) => self.start_stream(request),
@@ -384,6 +399,10 @@ impl Room {
             Order::Watch { device, on } => self.watch(&device, on).await,
             Order::Captured(capture, attempt, result) => {
                 self.captured(capture, attempt, result).await
+            }
+            Order::Shared(attempt, result) => {
+                self.started_sharing(attempt, result).await;
+                Ok(())
             }
             Order::Signal { online, user, device, key, body } => {
                 self.on_signal(online, user, device, key, body).await
@@ -773,11 +792,18 @@ impl Room {
         let id = self.next;
         self.next += 1;
         let device = device.to_owned();
-        let since = Instant::now();
-        self.links.insert(
-            id,
-            Link { name, device, kind, stage, since, muted: false, video: false, packed: false },
-        );
+        let link = Link {
+            name,
+            device,
+            kind,
+            stage,
+            since: Instant::now(),
+            asked: 0,
+            muted: false,
+            video: false,
+            packed: false,
+        };
+        self.links.insert(id, link);
         id
     }
 
@@ -821,13 +847,15 @@ impl Room {
     fn tracks(&self, kind: Kind) -> Tracks {
         let video = match kind {
             Kind::Voice => self.camera.as_ref().map(|_| Video::Frames(CAMERA)),
-            Kind::Show => self.stream.as_ref().map(|request| {
-                let input = screen_input(request);
-                if SCREEN_FRAMES { Video::Frames(input.size) } else { Video::Screen(input) }
-            }),
+            Kind::Show => self.show_video(),
             Kind::Watch => None,
         };
         Tracks { stereo: kind == Kind::Show, video }
+    }
+
+    pub(super) fn own_video(&self) -> Option<Video> {
+        let input = screen_input(self.stream.as_ref()?);
+        Some(if SCREEN_FRAMES { Video::Frames(input.size) } else { Video::Screen(input) })
     }
 
     async fn open(&mut self, id: LinkId, key: &CallKey, outgoing: bool) -> Result<()> {
@@ -872,16 +900,23 @@ impl Room {
         }
     }
 
+    /// Странице не хватает кадров. Обычно довольно попросить полный, а не помогло — начинаем заново.
+    async fn refresh(&mut self, id: LinkId) {
+        let Some(link) = self.links.get_mut(&id) else { return };
+        if !link.settled() {
+            return;
+        }
+        let asked = if link.since.elapsed() > FORGIVEN { 1 } else { link.asked + 1 };
+        (link.since, link.asked) = (Instant::now(), asked);
+        if asked >= ASKED || self.calls.refresh(id, link.packed).await.is_err() {
+            self.renew(id).await;
+        }
+    }
+
     /// Начинает смотреть стрим заново: первый кадр нового соединения всегда полный.
     async fn renew(&mut self, id: LinkId) {
-        let settled =
-            |link: &Link| link.kind == Kind::Watch && link.up() && link.since.elapsed() > RENEWAL;
-        let Some(device) =
-            self.links.get(&id).filter(|link| settled(link)).map(|link| &link.device)
-        else {
-            return;
-        };
-        let device = device.clone();
+        let Some(link) = self.links.get(&id) else { return };
+        let device = link.device.clone();
         tracing::info!("стрим: смотрим заново");
         self.close(id, Some(why::RETRY)).await;
         if let Some(peer) = self.talk.as_mut().and_then(|talk| talk.peers.get_mut(&device)) {
@@ -894,7 +929,7 @@ impl Room {
     async fn match_players(&mut self) {
         let Some(voice) = self.voice.upgrade() else { return };
         let wanted = voice.wants_packed().is_some();
-        let other = |link: &Link| link.kind == Kind::Watch && link.packed != wanted;
+        let other = |link: &Link| link.settled() && link.packed != wanted;
         let ids: Vec<_> = self.links.iter().filter(|(_, l)| other(l)).map(|(id, _)| *id).collect();
         for id in ids {
             self.renew(id).await;
@@ -1343,6 +1378,11 @@ impl Room {
                     self.notice(false, "Показ экрана остановлен");
                 }
             }
+            EngineEvent::SharingFailed => {
+                if self.shared() {
+                    self.separate(Sharing::Broken).await;
+                }
+            }
             EngineEvent::Control(CallControl::ToggleMute) => {
                 let muted = !self.muted;
                 Box::pin(self.handle(Order::Mute(muted))).await?;
@@ -1393,7 +1433,7 @@ impl Room {
         Ok(())
     }
 
-    fn up(&self, kind: Kind) -> Vec<LinkId> {
+    pub(super) fn up(&self, kind: Kind) -> Vec<LinkId> {
         let links = self.links.iter().filter(|(_, link)| link.kind == kind && link.up());
         links.map(|(id, _)| *id).collect()
     }
@@ -1459,7 +1499,10 @@ impl Room {
         Ok(())
     }
 
-    async fn update_tracks(&self, kind: Kind) {
+    pub(super) async fn update_tracks(&self, kind: Kind) {
+        if kind == Kind::Show {
+            self.update_shared().await;
+        }
         for id in self.links.iter().filter(|(_, l)| l.kind == kind).map(|(id, _)| *id) {
             if matches!(self.links[&id].stage, Stage::Offered { .. }) {
                 continue;
@@ -1551,6 +1594,7 @@ impl Room {
         for id in viewers.map(|(id, _)| *id).collect::<Vec<_>>() {
             self.close(id, Some(why::STOP)).await;
         }
+        self.separate(Sharing::Off).await;
         self.calls.stop_capture(Capture::Screen).await;
         if let Some(voice) = self.voice.upgrade() {
             voice.audio.set_system_capture(None);
@@ -1701,6 +1745,7 @@ impl Room {
         }
         self.elsewhere.retain(|away| away.heard.elapsed() <= REMEMBER);
         self.watch_encoder().await;
+        self.match_viewers().await;
         let Some(talk) = &self.talk else { return Ok(()) };
         let ringing = matches!(talk.place, Place::Dm { answered: false, .. });
         if ringing && talk.started.elapsed() > RINGING {
@@ -1749,7 +1794,8 @@ impl Room {
             return None;
         }
         let p2c_calls::Sending { width, height, fps, hardware } = self.calls.sending()?;
-        Some(Sending { width, height, fps: fps.round() as u32, hardware })
+        let fps = fps.round() as u32;
+        Some(Sending { width, height, fps, hardware, shared: self.shared() })
     }
 }
 

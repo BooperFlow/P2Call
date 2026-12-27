@@ -22,10 +22,15 @@ use tokio::time::timeout;
 use crate::windows_screen::ScreenCapture;
 use crate::*;
 
+#[path = "press.rs"]
+mod press;
+use press::Press;
+
 pub struct CallEngine {
     calls: NTgCalls,
     /// Чем сжимать видео: номер видеокарты, [`PROCESSOR`] или ничего — тогда решает библиотека.
     encoder: parking_lot::RwLock<Option<String>>,
+    press: Press,
     /// Когда приложение отдавало кадры своего экрана: последнее время кадра и моменты за [`PACE`].
     pace: parking_lot::Mutex<(i64, VecDeque<Instant>)>,
     /// Что происходит с захватом, пока он запускается. Запускается он по одному.
@@ -65,6 +70,9 @@ fn capture_id(capture: Capture) -> i64 {
 /// Кому принадлежит событие библиотеки.
 enum Owner {
     Link(LinkId),
+    /// Общее сжатие: сторона, что сжимает, и её напарник, что забирает готовое.
+    Press,
+    Tray,
     Own(Capture),
     Partner(Capture),
 }
@@ -75,6 +83,8 @@ fn owner(chat: i64) -> Owner {
         1 => Owner::Own(Capture::Screen),
         2 => Owner::Partner(Capture::Camera),
         3 => Owner::Partner(Capture::Screen),
+        press::TRAY_OFFSET => Owner::Tray,
+        _ if chat == i64::from(SHARED) => Owner::Press,
         _ => Owner::Link(chat as LinkId),
     }
 }
@@ -100,6 +110,9 @@ unsafe extern "C" fn log_line(message: sys::ntg_log_message, _: *mut c_void) {
         reports.retain(|(at, _)| at.elapsed() < REPORT_LIFE);
         reports.push((Instant::now(), report));
     }
+    if file.starts_with("passthrough_video_encoder") {
+        press::hear(&words);
+    }
     log::log!(target: "ntgcalls", level, "{file}:{} {words}", message.line);
 }
 
@@ -115,6 +128,10 @@ fn parse_report(line: &str) -> Option<Sending> {
     let (width, height) = words.next()?.split_once('x')?;
     let fps = words.nth(1)?.parse().ok()?;
     let encoder = line.split_once("encoder ")?.1;
+    // Готовые кадры зрителю просто пересылают, а сжимали их не для него.
+    if encoder.starts_with("passthrough") {
+        return None;
+    }
     Some(Sending {
         width: width.parse().ok()?,
         height: height.parse().ok()?,
@@ -156,14 +173,18 @@ impl CallEngine {
         crate::encoder::improve();
         let handler = Arc::new(handler);
         let (steps, capture) = mpsc::unbounded_channel();
+        let press = Press::default();
         let mut calls = NTgCalls::new();
 
-        let (events, step) = (handler.clone(), steps.clone());
+        let (events, step, broken) = (handler.clone(), steps.clone(), press.clone());
         calls.on_connection_change(move |chat, info| {
             use ntgcalls::ConnectionState::*;
             let Owner::Link(link) = owner(chat) else {
                 if info.state == Connected {
                     let _ = step.send(CaptureStep::Connected(chat));
+                } else if chat == i64::from(SHARED) && matches!(info.state, Failed | Timeout) {
+                    broken.fail();
+                    events(EngineEvent::SharingFailed);
                 }
                 return;
             };
@@ -198,9 +219,15 @@ impl CallEngine {
             });
         });
 
-        let events = handler.clone();
+        let (events, tray) = (handler.clone(), press.clone());
         calls.on_frames(move |chat, mode, device, frames| {
             let owner = owner(chat);
+            if let Owner::Tray = owner {
+                if mode == StreamMode::Playback && device == StreamDevice::Camera {
+                    tray.collect(frames);
+                }
+                return;
+            }
             match (owner, device) {
                 (Owner::Link(link), StreamDevice::Microphone | StreamDevice::Speaker) => {
                     if mode == StreamMode::Playback {
@@ -264,6 +291,7 @@ impl CallEngine {
         Ok(Self {
             calls,
             encoder: Default::default(),
+            press,
             pace: Default::default(),
             capture: Mutex::new(capture),
             #[cfg(windows)]
@@ -291,16 +319,7 @@ impl CallEngine {
         let opened = async {
             Portable(self.calls.skip_exchange(chat, key, outgoing)).await?;
             self.set_tracks(link, tracks).await?;
-            let native = external_video(VideoSize { width: 0, height: 0, fps: 60 });
-            // Без формата библиотека отдаёт чужие кадры как есть, не распаковывая.
-            let native = VideoDescription { format: native.format.filter(|_| !packed), ..native };
-            let media = MediaDescription {
-                microphone: Some(external_audio(true)),
-                speaker: None,
-                // Нулевой размер — кадры приходят в исходном разрешении.
-                camera: Some(native.clone()),
-                screen: Some(native),
-            };
+            let media = everything(packed);
             Portable(self.calls.set_stream_sources(chat, StreamMode::Playback, &media)).await?;
             let versions = [PROTOCOL.to_owned()];
             Portable(self.calls.connect_p2p(chat, &servers, &versions, paths.direct, None)).await?;
@@ -313,33 +332,59 @@ impl CallEngine {
         opened
     }
 
+    /// Просит у собеседника полный кадр видео: сторона отписывается и подписывается снова, а новому
+    /// подписчику видео всегда начинают с полного. Соединение и звук при этом не прерываются.
+    pub async fn refresh(&self, link: LinkId, packed: bool) -> Result<()> {
+        self.resubscribe(link.into(), everything(packed)).await
+    }
+
+    async fn resubscribe(&self, chat: i64, media: MediaDescription) -> Result<()> {
+        let deaf = MediaDescription { camera: None, screen: None, ..media.clone() };
+        for media in [deaf, media] {
+            Portable(self.calls.set_stream_sources(chat, StreamMode::Playback, &media)).await?;
+        }
+        Ok(())
+    }
+
     pub async fn signal(&self, link: LinkId, data: &[u8]) -> Result<()> {
         Ok(Portable(self.calls.send_signaling_data(link.into(), data)).await?)
     }
 
     pub async fn close(&self, link: LinkId) {
+        self.press.leave(link);
         // Соединения могло уже и не быть.
         let _ = Portable(self.calls.stop(link.into())).await;
     }
 
     pub async fn set_tracks(&self, link: LinkId, tracks: Tracks) -> Result<()> {
         let media = MediaDescription {
-            microphone: Some(external_audio(tracks.stereo)),
+            // Звук зрители получают прямо от приложения.
+            microphone: (link != SHARED).then(|| external_audio(tracks.stereo)),
             speaker: None,
-            camera: tracks.video.as_ref().map(|video| VideoDescription {
-                encoder: self.encoder.read().clone(),
-                ..match video {
-                    Video::Frames(size) => external_video(with_room(*size, false)),
-                    Video::Screen(input) => captured_video(
-                        Capture::Screen,
-                        &VideoInput { size: with_room(input.size, true), ..input.clone() },
-                    ),
-                }
-            }),
+            camera: tracks.video.as_ref().map(|video| self.describe_video(video)),
             screen: None,
         };
-        Ok(Portable(self.calls.set_stream_sources(link.into(), StreamMode::Capture, &media))
-            .await?)
+        let shared = tracks.video == Some(Video::Shared);
+        if !shared {
+            self.press.leave(link);
+        }
+        Portable(self.calls.set_stream_sources(link.into(), StreamMode::Capture, &media)).await?;
+        if shared {
+            self.press.join(link);
+        }
+        Ok(())
+    }
+
+    fn describe_video(&self, video: &Video) -> VideoDescription {
+        let video = match video {
+            Video::Frames(size) => external_video(with_room(*size, false)),
+            Video::Shared => press::shared_video(),
+            Video::Screen(input) => captured_video(
+                Capture::Screen,
+                &VideoInput { size: with_room(input.size, true), ..input.clone() },
+            ),
+        };
+        VideoDescription { encoder: self.encoder.read().clone(), ..video }
     }
 
     /// Чем сжимать видео. Действует на соединения, которым после этого зададут дорожки.
@@ -386,7 +431,6 @@ impl CallEngine {
             codec: Codec::I420,
             keyframe: false,
         };
-        crate::encoder::announce(frame, time_ms);
         if frame.source == FrameSource::Own(Capture::Screen) {
             self.count_frame(time_ms);
         }
@@ -429,23 +473,29 @@ impl CallEngine {
                 captured_video(capture, &VideoInput { size: PREVIEW, ..input.clone() })
             }
         };
-        // Кадры отдельной дорожки для экрана библиотека не показала бы, поэтому дорожка одна.
-        let picture = |camera| MediaDescription {
-            microphone: None,
-            speaker: None,
-            camera: Some(camera),
-            screen: None,
-        };
-        let media = picture(video);
+        let preview = external_video(VideoSize { width: 0, height: 0, ..PREVIEW });
+        let preview = (capture == Capture::Screen).then_some(preview);
+        self.connect_inside(steps, chat, partner, video, preview).await
+    }
+
+    /// Соединяет две стороны внутри этой же программы: одна берёт `video`, другая его принимает.
+    async fn connect_inside(
+        &self,
+        steps: &mut mpsc::UnboundedReceiver<CaptureStep>,
+        chat: i64,
+        partner: i64,
+        video: VideoDescription,
+        received: Option<VideoDescription>,
+    ) -> Result<()> {
         // Ключ нужен только протоколу: наружу этот разговор не выходит и секретов в нём нет.
         for (chat, outgoing) in [(partner, false), (chat, true)] {
             Portable(self.calls.create_p2p_call(chat)).await?;
             Portable(self.calls.skip_exchange(chat, &[1; 256], outgoing)).await?;
         }
-        Portable(self.calls.set_stream_sources(chat, StreamMode::Capture, &media)).await?;
-        if capture == Capture::Screen {
-            let preview = picture(external_video(VideoSize { width: 0, height: 0, ..PREVIEW }));
-            Portable(self.calls.set_stream_sources(partner, StreamMode::Playback, &preview))
+        Portable(self.calls.set_stream_sources(chat, StreamMode::Capture, &picture(video))).await?;
+        if let Some(received) = received {
+            let received = picture(received);
+            Portable(self.calls.set_stream_sources(partner, StreamMode::Playback, &received))
                 .await?;
         }
         for chat in [partner, chat] {
@@ -474,7 +524,9 @@ impl CallEngine {
         let fresh = reports.iter().filter(|(at, _)| at.elapsed() < REPORT_LIFE);
         // Мелкое видео — это камера.
         let stream = fresh.map(|(_, one)| one).filter(|one| one.width.max(one.height) > 640);
-        stream.min_by(|a, b| a.fps.total_cmp(&b.fps)).cloned()
+        let slower = |a: &&Sending, b: &&Sending| a.fps.total_cmp(&b.fps);
+        // Общее сжатие идёт быстрее всех, а отдельно сжимают только тем, у кого узкий канал.
+        if self.press.works() { stream.max_by(slower) } else { stream.min_by(slower) }.cloned()
     }
 
     /// Один кадр уходит нескольким зрителям, а считать его надо один раз.
@@ -515,9 +567,9 @@ impl CallEngine {
         Ok(cards)
     }
 
-    /// Для проверок: сколько крупных и мелких кадров сжал процессор и сколько отдал готовыми.
-    pub fn compressed() -> (u64, u64) {
-        crate::encoder::counters()
+    /// Для проверок: сколько кадров сжал процессор.
+    pub fn compressed() -> u64 {
+        crate::encoder::COMPRESSED.load(Ordering::Relaxed)
     }
 
     #[cfg(windows)]
@@ -630,6 +682,27 @@ fn rtc_server(id: u64, server: &IceServer) -> RTCServer {
         tcp: server.tcp,
         peer_tag: None,
     }
+}
+
+/// Чужое видео в исходном размере. Сжатым библиотека отдаёт его, если не назвать формат.
+fn whole(packed: bool) -> VideoDescription {
+    let native = external_video(VideoSize { width: 0, height: 0, fps: 60 });
+    VideoDescription { format: native.format.filter(|_| !packed), ..native }
+}
+
+/// Всё, что присылает собеседник.
+fn everything(packed: bool) -> MediaDescription {
+    MediaDescription {
+        microphone: Some(external_audio(true)),
+        speaker: None,
+        camera: Some(whole(packed)),
+        screen: Some(whole(packed)),
+    }
+}
+
+/// Кадры отдельной дорожки для экрана библиотека не показала бы, поэтому дорожка всегда одна.
+fn picture(camera: VideoDescription) -> MediaDescription {
+    MediaDescription { microphone: None, speaker: None, camera: Some(camera), screen: None }
 }
 
 fn external_audio(stereo: bool) -> AudioDescription {

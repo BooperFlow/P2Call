@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use sha2::{Digest, Sha256};
+
 fn shared_name() -> Option<&'static str> {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -16,6 +18,17 @@ fn shared_name() -> Option<&'static str> {
         ("macos", _, _) => Some("macos-arm64"),
         ("windows", "x86_64", _) => Some("windows-x86_64"),
         _ => None,
+    }
+}
+
+/// P2Call: архивы выпуска v4.0.0-rc03. Они же названы в подписанном описании его сборки
+/// (ntgcalls.intoto.jsonl): подменить библиотеку незаметно не выйдет.
+fn checksum(name: &str) -> &'static str {
+    match name {
+        "linux-x86_64" => "0e0be2642d291d7f60127dcd544e02de3aa73102c973cd1fecc131309ef1b3c6",
+        "linux-arm64" => "99ae665c9ed814fc033bb90357e0f348111149caac2f0a5274bc59cfea6c4f8f",
+        "windows-x86_64" => "0a3e6d747005e4602a70c1e85be636b17af6de2ad27041875594dc43d0c91a31",
+        _ => panic!("no known checksum for {name}"),
     }
 }
 
@@ -35,6 +48,8 @@ fn download_lib(out: &PathBuf) -> PathBuf {
             .limit(u64::MAX)
             .read_to_vec()
             .expect("read release body");
+        let sum: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(sum, checksum(name), "{url} is not the file we trust");
         let reader = std::io::Cursor::new(bytes);
         let mut zip = zip::ZipArchive::new(reader).expect("open zip");
         fs::create_dir_all(&dir).unwrap();

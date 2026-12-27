@@ -7,18 +7,14 @@
 //!
 //! Прежде чем что-то менять, сверяем устройство параметров по их известным значениям. Не сошлось —
 //! всё остаётся как было: стрим работает, только медленнее.
-//!
-//! Там же, на входе в кодировщик, живёт и второе: один сжатый кадр на всех зрителей, см. [`shared`].
 
 use std::ffi::{c_int, c_void};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::{ptr, thread};
 
-mod shared;
-
-use shared::LARGE;
-pub(crate) use shared::{announce, counters};
-
+/// Мелкой картинке хватает и одного ядра.
+const LARGE: i64 = 1000 * 700;
 const LAYERS: usize = 4;
 /// Больше потоков OpenH264 не берёт.
 const THREADS: usize = 4;
@@ -100,11 +96,11 @@ struct Methods {
     initialize: *const c_void,
     initialize_ext: Initialize,
     defaults: unsafe extern "C" fn(*mut c_void, *mut Params) -> c_int,
-    uninitialize: unsafe extern "C" fn(*mut c_void) -> c_int,
-    encode: unsafe extern "C" fn(*mut c_void, *const shared::Picture, *mut shared::Output) -> c_int,
+    uninitialize: *const c_void,
+    encode: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void) -> c_int,
     parameter_sets: *const c_void,
-    force_intra: unsafe extern "C" fn(*mut c_void, bool, c_int) -> c_int,
-    set_option: unsafe extern "C" fn(*mut c_void, c_int, *mut c_void) -> c_int,
+    force_intra: *const c_void,
+    set_option: *const c_void,
     get_option: *const c_void,
 }
 
@@ -115,7 +111,10 @@ unsafe impl Sync for Methods {}
 /// Какой таблица была до нас.
 static ORIGINAL: OnceLock<Methods> = OnceLock::new();
 
-/// Включает сжатие на всех ядрах и одно на всех зрителей; повторные вызовы ничего не делают.
+/// Сколько кадров сжато с начала работы.
+pub(crate) static COMPRESSED: AtomicU64 = AtomicU64::new(0);
+
+/// Включает сжатие на всех ядрах; повторные вызовы ничего не делают.
 pub(crate) fn improve() {
     // SAFETY: таблица методов живёт всё время работы программы, а менять её пока некому
     // помешать: кодировщики появляются только вместе с разговорами, то есть позже.
@@ -139,14 +138,7 @@ unsafe fn install(create: Create) -> bool {
         if !known || ORIGINAL.set(methods).is_err() {
             return false;
         }
-        let ours = Methods {
-            initialize_ext: split_and_initialize,
-            uninitialize: shared::uninitialize,
-            encode: shared::encode,
-            force_intra: shared::force_intra,
-            set_option: shared::set_option,
-            ..methods
-        };
+        let ours = Methods { initialize_ext: split_and_initialize, encode: count, ..methods };
         memory::write(table, ours)
     }
 }
@@ -188,12 +180,13 @@ unsafe extern "C" fn split_and_initialize(encoder: *mut c_void, params: *mut Par
         // Тесно в канале — пусть картинка мутнеет, но кадры не пропадают.
         asked.skip = false;
     }
-    let result = unsafe { (original.initialize_ext)(encoder, params) };
-    if result == 0 {
-        // SAFETY: параметры только что принял сам кодировщик.
-        unsafe { shared::seat(encoder, params, ours) };
-    }
-    result
+    unsafe { (original.initialize_ext)(encoder, params) }
+}
+
+unsafe extern "C" fn count(encoder: *mut c_void, frame: *const c_void, out: *mut c_void) -> c_int {
+    COMPRESSED.fetch_add(1, Relaxed);
+    let Some(original) = ORIGINAL.get() else { return 1 };
+    unsafe { (original.encode)(encoder, frame, out) }
 }
 
 mod memory {

@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
@@ -66,6 +66,8 @@ fn describe_tracks(tracks: &Tracks) -> String {
     let size = tracks.video.as_ref().map(|video| match video {
         Video::Frames(size) => *size,
         Video::Screen(input) => input.size,
+        // Общего сжатия на телефоне нет.
+        Video::Shared => VideoSize { width: 1280, height: 720, fps: 30 },
     });
     json!({
         "channels": if tracks.stereo { 2 } else { 1 },
@@ -169,6 +171,18 @@ impl CallEngine {
     pub async fn send_audio(&self, link: LinkId, samples: &[i16]) -> Result<()> {
         self.bytes("sendAudio", link, pcm_to_bytes(samples)).await
     }
+
+    /// На телефоне за полным кадром соединяются заново.
+    pub async fn refresh(&self, _link: LinkId, _packed: bool) -> Result<()> {
+        bail!("нужно новое соединение")
+    }
+
+    /// Общее сжатие есть только на компьютере, см. [`SHARES`].
+    pub async fn share(self: &std::sync::Arc<Self>, _video: Video) -> Result<()> {
+        bail!("на телефоне каждому зрителю сжимают отдельно")
+    }
+
+    pub async fn stop_sharing(&self) {}
 
     pub async fn send_video(&self, link: LinkId, frame: &VideoFrame, time_ms: i64) -> Result<()> {
         let VideoFrame { width, height, rotation, .. } = *frame;
