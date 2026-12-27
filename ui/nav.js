@@ -1,6 +1,6 @@
 // Всё, что слева: полоса разделов, список выбранного раздела и быстрый поиск.
 
-import { h, icon, tool } from "./dom.js";
+import { appear, h, icon, tool } from "./dom.js";
 import { crest, face } from "./faces.js";
 import { baseCard, newBase, newChannel, newPassword, newPerson, inviteCard, newServer, personCard, serverCard, signIn, lockForm } from "./dialogs.js";
 import { ask, please } from "./link.js";
@@ -41,8 +41,11 @@ function pin(chat) {
 /** `closed` — свёрнута ли строка, пока её не трогали. */
 const isFolded = (key, closed = false) => nav.folded.has(key) !== closed;
 function fold(key) {
+  const before = new Set([...document.querySelectorAll(".list .item[data-key]")].map((row) => row.dataset.key));
   if (!nav.folded.delete(key)) nav.folded.add(key);
   keep();
+  // Мягко появляются только те строки, которых не было.
+  document.querySelectorAll(".list .item[data-key]").forEach((row) => before.has(row.dataset.key) || appear(row, { y: -4 }));
 }
 
 // ------------------------------------------------------------------ разделы
@@ -76,6 +79,7 @@ function goTo(next) {
   // На телефоне человек пришёл к списку, а не в разговор.
   if (chat && !matchMedia("(max-width: 720px)").matches) openChat(chat);
   else renderNav();
+  appear(parts.list, { x: -6, y: 0 });
 }
 
 /** «Назад» на телефоне: из сервера — к личным. */
@@ -197,14 +201,14 @@ function drawBase(base) {
   return [stranger, leaked, helping,
     folding(`${base.id}/people`, tr("Личные"), free.map(friend), { amount: free.length || null, tools: tool("plus", tr("Написать человеку"), () => newPerson(base)) }),
     !base.chats.length && h("p.hint", tr("Добавьте человека по логину, чтобы написать ему или позвонить.")),
-    !base.servers.length && h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/server` }, onclick: () => newServer(base) }, icon("plus"), tr("Создать сервер или войти")))].filter(Boolean);
+    !base.servers.length && h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/server` }, onclick: () => newServer(base) }, icon("plus"), h("span.grow.cut", tr("Создать сервер или войти"))))].filter(Boolean);
 }
 
 function drawHome() {
   const { state } = app;
   const drawn = state.bases.map((base) => {
     const inside = () => (base.open ? drawOpen(base, { item, folding, many: many(), people: base.chats.filter((chat) => !isPinned(dm(chat))).map(friend) }) : base.signed ? drawBase(base)
-      : [h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/enter` }, onclick: () => signIn(base) }, icon("people"), tr("Войти в аккаунт")))]);
+      : [h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/enter` }, onclick: () => signIn(base) }, icon("people"), h("span.grow.cut", tr("Войти в аккаунт"))))]);
     if (!many()) return inside();
     const key = `base/${base.id}`;
     const folded = isFolded(key);
@@ -219,8 +223,8 @@ function drawHome() {
     h("div.actions", h("button.button", { type: "button", data: { key: "key/later" }, onclick: () => { later.add("key"); renderNav(); } }, tr("Позже")),
       h("button.button.main", { type: "button", data: { key: "key/lock" }, onclick: () => lockForm() }, tr("Поставить пароль на запуск"))));
   return [bare, pinned(), ...drawn.flat(), h("section.group",
-    !baseOf(OPEN) && h("button.item", { type: "button", data: { key: "open" }, onclick: begin }, icon("people"), tr("Друзья без аккаунта")),
-    h("button.item", { type: "button", data: { key: "base" }, onclick: newBase }, icon("plus"), state.bases.some((base) => !base.open) ? tr("Подключить ещё одну базу") : tr("Подключить базу")))].filter(Boolean);
+    !baseOf(OPEN) && h("button.item", { type: "button", data: { key: "open" }, onclick: begin }, icon("people"), h("span.grow.cut", tr("Друзья без аккаунта"))),
+    h("button.item", { type: "button", data: { key: "base" }, onclick: newBase }, icon("plus"), h("span.grow.cut", tr("Подключить базу"))))].filter(Boolean);
 }
 
 // ------------------------------------------------------------------ сервер
@@ -282,7 +286,7 @@ function drawServer(server) {
     channels("text", tr("Текстовые каналы")),
     channels("voice", tr("Голосовые каналы")),
     !server.channels.length && server.guard !== "lost" && h("p.hint", server.mine ? tr("Каналов пока нет. Создайте первый.") : tr("Каналов пока нет.")),
-    server.mine && !server.channels.length && h("button.item", { type: "button", data: { key: `${name}/new` }, onclick: () => newChannel(server) }, icon("plus"), tr("Новый канал")),
+    server.mine && !server.channels.length && h("button.item", { type: "button", data: { key: `${name}/new` }, onclick: () => newChannel(server) }, icon("plus"), h("span.grow.cut", tr("Новый канал"))),
     ...(beside(server) ? [] : members(server)),
   ].filter(Boolean);
 }
@@ -312,26 +316,27 @@ function drawRail() {
     !baseOf(OPEN) && ["people", tr("Друзья без аккаунта"), begin],
     ["base", tr("Подключить базу"), newBase],
   ]);
-  return [
-    spot(HOME, tr("Личные"), sum(chats), () => goTo(HOME), icon("chat"), "home"),
+  // «Личные» стоят в шапке, на одной линии с поиском, и не уезжают вместе с серверами.
+  return [[spot(HOME, tr("Личные"), sum(chats), () => goTo(HOME), icon("chat"), "home")], [
     ...calling.map((chat) => spot(dm(chat), chat.name, chat.unread, () => openChat(dm(chat)), face(chat), "person")),
     ...groups,
     h("button.spot.add", { type: "button", data: { key: "rail/add" }, title: tr("Добавить"), "aria-label": tr("Добавить сервер или базу"), onclick: adding }, icon("plus")),
-  ];
+  ]];
 }
 
 // ------------------------------------------------------------------ рисование
 
 export function buildNav() {
   parts = {
-    rail: h("nav.rail", { "aria-label": tr("Разделы") }),
+    home: h("div.rail-top"),
+    spots: h("div.rail-list"),
     top: h("header.nav-top"),
     list: h("nav.list", { "aria-label": tr("Разговоры") }),
   };
   parts.amount = h("span.soft");
   parts.members = h("div.list");
   parts.beside = h("aside.beside", { "aria-label": tr("Участники") }, h("header", h("h3", tr("Участники")), parts.amount), parts.members);
-  parts.root = h("div.nav", parts.rail, h("div.column", parts.top, parts.list));
+  parts.root = h("div.nav", h("nav.rail", { "aria-label": tr("Разделы") }, parts.home, parts.spots), h("div.column", parts.top, parts.list));
   return [parts.root, parts.beside];
 }
 
@@ -348,7 +353,9 @@ export function renderNav() {
   if (!parts || app.state.stage !== "main") return;
   const server = current();
   if (!server) section = HOME;
-  refill(parts.rail, drawRail());
+  const [home, spots] = drawRail();
+  refill(parts.home, home);
+  refill(parts.spots, spots);
   const search = h("button.find", { type: "button", data: { key: "find" }, onclick: () => switcher() }, icon("find"), h("span.grow.cut", tr("Найти")), app.platform !== "android" && h("kbd", "Ctrl K"));
   refill(parts.top, server
     ? [h("button.fold.server", { type: "button", data: { key: "server" }, "aria-haspopup": "menu", onclick: (event) => serverMenu(event, server) }, h("span.grow.cut", server.name), icon("down")), badge(server.base), tool("invite", tr("Пригласить людей"), () => inviteCard(server)), tool("find", tr("Найти"), () => switcher())].filter(Boolean)

@@ -214,12 +214,16 @@ impl AudioEngine {
         self.update(|w| w.mic_test = active);
     }
 
-    /// Каналы открытого микрофона; `None` — он закрыт или каналов не различить.
+    /// Каналы микрофона; `None` — их не различить. О закрытом микрофоне приходится спрашивать
+    /// систему, поэтому звать из потока, которому можно подождать.
     pub fn microphone_channels(&self) -> Option<MicChannels> {
         #[cfg(target_os = "android")]
         return None;
         #[cfg(not(target_os = "android"))]
-        self.shared.channels.view()
+        self.shared.channels.view().or_else(|| {
+            let chosen = self.shared.wanted.lock().input.clone();
+            platform::unopened(&self.shared, chosen.as_deref())
+        })
     }
 
     /// Захват системного звука для стрима; `None` — остановить.
@@ -348,6 +352,10 @@ fn control_loop(
             platform::open_microphone(&shared, &commands, wanted.input.as_deref())
         })
         .unwrap_or_else(|e| errors.push(format!("Не открыть микрофон: {e:#}")));
+        #[cfg(not(target_os = "android"))]
+        if input.is_none() {
+            shared.channels.closed();
+        }
         refresh(
             &mut system,
             wanted.system.is_some(),

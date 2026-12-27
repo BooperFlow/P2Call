@@ -60,7 +60,7 @@ impl Room {
 
     /// Не пора ли сжимать стрим по-другому.
     pub(super) async fn match_viewers(&mut self) {
-        if !SHARES || self.stream.is_none() {
+        if !SHARES || self.own_video().is_none() {
             return;
         }
         match self.sharing.look(Instant::now(), self.up(Kind::Show).len(), self.guests()) {

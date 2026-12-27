@@ -227,7 +227,7 @@ impl App {
         #[cfg(windows)]
         if let Ok(handle) = self.handle() {
             use tauri::Manager;
-            let live = state.call.as_ref().is_some_and(|call| call.stream);
+            let live = state.call.as_ref().is_some_and(|call| call.stream && !call.only_sound);
             let hidden = live || self.core.settings().hide_screen;
             if self.hidden.swap(hidden, Relaxed) != hidden {
                 for (_, window) in handle.webview_windows() {

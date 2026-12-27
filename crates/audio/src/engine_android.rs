@@ -72,7 +72,7 @@ pub(super) fn open_system(
 ) -> Result<(Option<String>, Capture)> {
     let owner = shared.clone();
     let run = framed::<{ FRAME * 2 }>(move |frame| (owner.callbacks.system)(frame));
-    let stream = Stream::app_audio(run, failure(commands, Role::System))?;
+    let stream = Stream::app_audio(id, run, failure(commands, Role::System))?;
     Ok((Some(id.into()), Capture { _stream: stream }))
 }
 

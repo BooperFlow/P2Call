@@ -73,6 +73,13 @@ export const PATHS = {
   people: "M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.5a3.5 3.5 0 010 6.3M18 14.5a6.5 6.5 0 013.5 5.5",
 };
 
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+/** Мягко показывает то, что только что появилось. Кому движение мешает, тот увидит его сразу. */
+export function appear(element, { x = 0, y = 6, time = 160 } = {}) {
+  if (!calm.matches) element?.animate([{ opacity: 0, transform: `translate(${x}px, ${y}px)` }, { opacity: 1, transform: "none" }], { duration: time, easing: "ease-out" });
+}
+
 export function icon(name) {
   const space = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(space, "svg");

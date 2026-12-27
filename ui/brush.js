@@ -52,8 +52,9 @@ function same() {
 
 let stop = null;
 
-/** Включает раскраску: дальше любое нажатие показывает цвета того, на что нажали. */
-export async function brush() {
+/** Включает раскраску: дальше любое нажатие показывает цвета того, на что нажали. `done` зовут
+ *  по кнопке «Готово». */
+export async function brush(done) {
   stop?.();
   const got = await please("settings");
   if (!got) return;
@@ -102,7 +103,7 @@ export async function brush() {
   const button = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
   const toggle = button("", () => { picking = !picking; draw(); });
   const undo = button(tr("Шаг назад"), () => { made = past.pop(); show(); save(); });
-  const bar = h("div.brush", { role: "region", "aria-label": tr("Раскраска") }, hint, list, h("div.actions", toggle, undo, button(tr("Готово"), () => stop(), "main")));
+  const bar = h("div.brush", { role: "region", "aria-label": tr("Раскраска") }, hint, list, h("div.actions", toggle, undo, button(tr("Готово"), () => { stop(); done?.(); }, "main")));
   const box = h("div.brush-box", { hidden: true });
 
   function draw() {

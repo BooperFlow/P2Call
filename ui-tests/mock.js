@@ -79,8 +79,8 @@
     camera: null, quality: "P720F30", stream_sound: true, light_streams: true, encoder: "", hide_address: false, carry: true, strangers: null, lock_after: 0, hide_screen: false, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]") },
   };
   const device = (id, name) => ({ id, name, is_default: true });
-  const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, viewers: 0, people: [], ...more });
-  const inCall = (who, more = {}) => ({ device: `d${who.id[0]}`, person: who, linked: true, failed: false, muted: false, camera: null, live: false, stream: null, watching: false, ...more });
+  const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, only_sound: false, viewers: 0, people: [], ...more });
+  const inCall = (who, more = {}) => ({ device: `d${who.id[0]}`, person: who, linked: true, failed: false, muted: false, camera: null, live: false, only_sound: false, stream: null, watching: false, ...more });
   const change = (more) => { Object.assign(state, more); emit("event", { event: "state", data: structuredClone(state) }); };
   const plain = { at: 0, tint: null, about: "", face: false };
   const dressUp = (home, more) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, me: { ...one.me, look: { ...plain, ...one.me.look, ...more, at: Date.now() } } } : one)) });
@@ -142,7 +142,8 @@
     view: ({ base: home, chat }) => { const own = state.bases.find((one) => one.id === home); const known = own?.chats.find((one) => `dm:${one.id}` === chat) ?? own?.servers.flatMap((server) => server.channels).find((one) => `ch:${one.id}` === chat); if (known?.unread) { known.unread = 0; change({}); } },
     let_strangers: ({ on }) => { settings = { ...settings, strangers: on }; change({ bases: state.bases.map((one) => ({ ...one, asks_strangers: false })) }); },
     set_settings: (args) => { settings = args.settings; },
-    mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: [0.05, 0.8, 0.3, 0] }),
+    mic_test: ({ on }) => void (window.mock.testing = on),
+    mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: window.mock.testing ? [0.05, 0.8, 0.3, 0] : [0, 0, 0, 0], names: ["Вход 1", "Вход 2", "", ""], own: 2, open: Boolean(window.mock.testing) }),
     set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),
     set_crest: ({ base: home, server, data }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, face: data ? `m${data.length}` : null } : known)) } : one)) }),
     rename_server: ({ base: home, server, title }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, name: title } : known)) } : one)) }),
@@ -152,8 +153,9 @@
       noise: [{ value: "neural", label: "Нейросеть", description: "Убирает почти любой шум" }, { value: "maximum", label: "Максимум", description: "Для очень шумных мест" }],
       qualities: [{ value: "P720F30", label: "720p, 30 к/с" }, { value: "P1080F60", label: "1080p, 60 к/с" }],
     }),
-    devices: () => window.mock.slow.then(() => ({ inputs: [device("mic", "Микрофон USB")], outputs: [device("out", "Наушники")], loopbacks: [device("loop", "Звук системы")] })),
-    screens: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], sound: device("loop", "Звук системы") }),
+    devices: () => window.mock.slow.then(() => ({ inputs: [device("mic", "Микрофон USB")], outputs: [device("out", "Наушники")] })),
+    screens: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], sounds: window.mock.sounds }),
+    sounds: () => window.mock.sounds,
     volume: () => null,
     window: () => ({ device: "da", can_pin: query.get("os") === "windows", ...look }),
     full: ({ on }) => { look.full = on; },
@@ -278,6 +280,8 @@
   window.mock = {
     // Медленная система: списки устройств и видеокарт ждут этого.
     slow: Promise.resolve(),
+    // Чей звук можно отдать в стрим.
+    sounds: [device("loop", "Весь звук"), { id: "app:Плеер", name: "Плеер", is_default: false }],
     calls: [], shared, state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
     fromPhone: (who, text, minutes) => {

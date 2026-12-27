@@ -56,10 +56,10 @@ internal object ScreenShare {
 
     private val ending = object : MediaProjection.Callback() {
         override fun onStop() {
-            val showing = synchronized(this@ScreenShare) { session != null }
             stop()
-            // Остановили из шторки или погасили экран: звонок должен об этом узнать.
-            if (showing) CallBridge.captureEnded(true)
+            // Остановили из шторки или погасили экран: звонок должен об этом узнать. Стрим мог идти
+            // и без картинки, поэтому снимали ли экран, не важно.
+            CallBridge.captureEnded(true)
         }
 
         override fun onCapturedContentResize(width: Int, height: Int) = resize(Size(width, height))

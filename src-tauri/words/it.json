@@ -140,7 +140,7 @@
  "Без доступа к микрофону в канал не войти": "Senza accesso al microfono non puoi entrare nel canale",
  "Без доступа к микрофону не поговорить": "Senza accesso al microfono non puoi parlare",
  "Нет доступа к камере": "Nessun accesso alla videocamera",
- "Без разрешения показать экран нельзя": "Senza permesso non si può condividere lo schermo",
+ "Без разрешения стрим не начать": "Senza permesso lo stream non può iniziare",
  "Разговор уже закончился": "La chiamata è già finita",
  "Этот разговор уже закончился": "Questa chiamata è già finita",
  "Звонок уже закончился": "La chiamata è già terminata",
@@ -156,7 +156,7 @@
  "Дозвониться не вышло": "La chiamata non è andata a buon fine",
  "Собеседник вышел": "L’altra persona è uscita",
  "Камера отключилась": "La videocamera si è spenta",
- "Показ экрана остановлен": "Condivisione dello schermo fermata",
+ "Стрим остановлен": "Stream interrotto",
  "Камера": "Videocamera",
  "Показ экрана": "Condivisione dello schermo",
  "Камеру можно включить во время разговора": "La videocamera si accende durante una chiamata",
@@ -298,5 +298,6 @@
  "Сначала поставьте пароль на запуск": "Prima imposta una password all’avvio",
  "Приложение закрыто паролем": "L’app è chiusa con una password",
  "Приглашение повреждено: скопируйте его целиком": "L’invito è danneggiato: copialo per intero",
-  "Такой пароль подберут первым. Возьмите несколько случайных слов": "Questa password verrebbe indovinata per prima. Usa alcune parole a caso"
+  "Такой пароль подберут первым. Возьмите несколько случайных слов": "Questa password verrebbe indovinata per prima. Usa alcune parole a caso",
+  "Выберите, что показывать": "Scegli cosa trasmettere"
 }

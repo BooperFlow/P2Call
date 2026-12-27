@@ -107,12 +107,13 @@ enum Track {
     System,
 }
 
-/// Что показать на стриме.
-#[derive(Debug, Clone, Deserialize)]
+/// Что показать на стриме. Можно и одну картинку, и один звук.
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct StreamRequest {
-    pub device: String,
+    /// Экран или окно; пусто — стрим без картинки.
+    pub device: Option<String>,
     pub quality: StreamQuality,
-    /// Отдавать ли звук компьютера и с какого устройства.
+    /// Чей звук отдавать: всего компьютера или одной программы.
     pub sound: Option<String>,
 }
 
@@ -403,7 +404,7 @@ impl Voice {
 
     pub async fn stream(&self, request: Option<StreamRequest>) -> Result<()> {
         if request.is_some() {
-            request_permission("screen", "Без разрешения показать экран нельзя").await?;
+            request_permission("screen", "Без разрешения стрим не начать").await?;
         }
         self.ask(Order::Stream(request)).await
     }

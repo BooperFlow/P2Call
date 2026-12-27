@@ -1,7 +1,7 @@
 // Интерфейс P2Call. Приложение присылает состояние целиком, а страница его рисует.
 
-import { copy, h, icon, languages, linked, tool } from "./dom.js";
-import { dress, isLight, paint, paperOf } from "./design.js";
+import { appear, copy, h, icon, languages, linked, tool } from "./dom.js";
+import { dress, paint, paperOf } from "./design.js";
 import { face, tintOf } from "./faces.js";
 import { confirmed, personCard, renameChannel, safety, startStream } from "./dialogs.js";
 import { settings } from "./settings.js";
@@ -488,6 +488,7 @@ export function openChat(chat, user = true) {
   if (user && chat && narrow.matches && !history.state?.chat) history.pushState({ chat: true }, "");
   if (frame && before !== chat) showChat();
   if (frame) render();
+  if (frame && chat && before !== chat) appear(frame.messages, { y: 8 });
 }
 
 const drafts = new Map();
@@ -588,7 +589,9 @@ function onMessage({ base, chat: inner, waiting, between, message }) {
     return;
   }
   if (waiting) unsent.add(message.id);
-  list.append(...drawMessages([message], loaded.at(-1) ?? null));
+  const fresh = drawMessages([message], loaded.at(-1) ?? null);
+  list.append(...fresh);
+  fresh.forEach((one) => appear(one, { y: 10 }));
   loaded.push(message);
   if (near || message.from === baseOf(base)?.me.id) list.scrollTop = list.scrollHeight;
 }
@@ -844,7 +847,7 @@ function renderCall() {
     round(call.muted ? "micOff" : "mic", call.muted ? tr("Включить микрофон") : tr("Выключить микрофон"), () => please("mute", { on: !call.muted }), call.muted ? "off" : ""),
     round(call.deafened ? "earOff" : "ear", call.deafened ? tr("Включить звук") : tr("Выключить звук"), () => please("deafen", { on: !call.deafened }), call.deafened ? "off" : ""),
     round("camera", call.camera ? tr("Выключить камеру") : tr("Включить камеру"), () => toggleCamera(call), call.camera ? "on" : ""),
-    round("screen", call.stream ? tr("Остановить стрим") : tr("Показать экран"), () => (call.stream ? please("stream", { request: null }) : startStream()), call.stream ? "on" : ""),
+    round("screen", call.stream ? tr("Остановить стрим") : tr("Начать стрим"), () => (call.stream ? please("stream", { request: null }) : startStream()), call.stream ? "on" : ""),
     ...(here && !leaveFull ? [round("chat", hidden ? tr("Показать чат") : tr("Скрыть чат"), () => { hidden = !hidden; renderCall(); }, hidden ? "" : "on")] : []),
     round("full", leaveFull ? tr("Выйти из полного экрана") : tr("На весь экран"), () => fullScreen(!leaveFull), leaveFull ? "on" : ""),
     round("hangUp", tr("Выйти"), () => please("leave"), "end"),
@@ -891,6 +894,14 @@ function streamMenu(event, one, id) {
     canPopOut() && !away && ["pin", tr("Поверх всех окон"), () => { if (!app.canPin) cannotPin(); popOut(one.device, app.canPin); }],
     away && ["popout", tr("Вернуть в это окно"), () => please("pop_in", { device: one.device })],
     ["close", tr("Не смотреть"), () => please("watch", { device: one.device, on: false })],
+  ]);
+}
+
+/** Меню стрима, в котором только звук: растягивать и закреплять нечего. */
+function soundMenu(event, one) {
+  openMenu(event, tr`Стрим: ${one.person.name}`, [
+    volume(tr("Громкость стрима"), one.person, true),
+    ["close", tr("Не слушать"), () => please("watch", { device: one.device, on: false })],
   ]);
 }
 
@@ -943,7 +954,10 @@ function renderTiles(call) {
     const { sending } = call;
     const speed = sending && tr`${sending.height}p, ${sending.fps} к/с`;
     const hosted = sending?.hosted && tr("через медиасервер");
-    wanted.push({ id: "my-screen", video: "screen", pause: 25, note: [tr("Показываем ваш экран…")], tag: [[tr("Ваш стрим"), viewers, speed, hosted].filter(Boolean).join(", ")],
+    if (call.only_sound) {
+      wanted.push({ id: "my-screen", video: null, note: [icon("voice"), tr("Вы передаёте звук")], tag: [[tr("Ваш стрим"), call.viewers === 0 ? tr("никто не слушает") : tr`слушателей: ${call.viewers}`].join(", ")],
+        menu: (event) => openMenu(event, tr("Ваш стрим"), [["close", tr("Остановить стрим"), () => please("stream", { request: null })]]) });
+    } else wanted.push({ id: "my-screen", video: "screen", pause: 25, note: [tr("Показываем ваш экран…")], tag: [[tr("Ваш стрим"), viewers, speed, hosted].filter(Boolean).join(", ")],
       menu: (event) => openMenu(event, tr("Ваш стрим"), [["full", leaveFull ? tr("Выйти из полного экрана") : tr("На весь экран"), () => fullScreen(!leaveFull, "my-screen")], ["close", tr("Остановить стрим"), () => please("stream", { request: null })]]) });
   }
   for (const one of call.people) {
@@ -953,8 +967,14 @@ function renderTiles(call) {
       const watch = () => please("watch", { device: one.device, on: true });
       const away = app.popped.has(one.device);
       const id = `${one.device}/screen`;
+      const start = (label) => h("button.button", { type: "button", onclick: (event) => { event.stopPropagation(); watch(); } }, label);
+      if (one.only_sound) {
+        const note = [icon("voice"), one.stream ? tr("Звук включён") : one.watching ? tr("Подключаем стрим…") : tr`${one.person.name} передаёт звук`, !one.watching && start(tr("Слушать"))].filter(Boolean);
+        wanted.push({ id, video: null, note, tag: [tr`Стрим: ${one.person.name}`], menu: one.stream && ((event) => soundMenu(event, one)) });
+        continue;
+      }
       const back = h("button.button", { type: "button", onclick: (event) => { event.stopPropagation(); please("pop_in", { device: one.device }); } }, tr("Вернуть сюда"));
-      const note = away ? [tr("Стрим в отдельном окне"), back] : one.watching ? [tr("Подключаем стрим…")] : [tr`${one.person.name} показывает экран`, h("button.button", { type: "button", onclick: (event) => { event.stopPropagation(); watch(); } }, tr("Смотреть"))];
+      const note = away ? [tr("Стрим в отдельном окне"), back] : one.watching ? [tr("Подключаем стрим…")] : [tr`${one.person.name} показывает экран`, start(tr("Смотреть"))];
       wanted.push({ id, video: away ? null : one.stream, note, tag: [tr`Стрим: ${one.person.name}`], stream: one.stream && one, menu: one.stream && ((event) => streamMenu(event, one, id)) });
     }
   }
@@ -977,6 +997,7 @@ function renderTiles(call) {
       tiles.set(want.id, tile);
     }
     const { element } = tile;
+    const arrived = !element.isConnected;
     tile.menu = want.menu;
     if (tile.video !== want.video || (want.video && !tile.canvas)) {
       tile.stop();
@@ -1008,6 +1029,7 @@ function renderTiles(call) {
     element.setAttribute("aria-label", want.tag.filter((part) => typeof part === "string").join(" "));
     element.classList.toggle("big", big === want.id);
     if (frame.tiles.children[index] !== element) frame.tiles.insertBefore(element, frame.tiles.children[index] ?? null);
+    if (arrived) appear(element, { y: 0, time: 200 });
   });
   frame.tiles.classList.toggle("focused", Boolean(big));
 }
@@ -1162,6 +1184,44 @@ await tauri.event.listen("dropped", ({ payload }) => onDropped(payload, spot()))
 await tauri.event.listen("open", ({ payload }) => requested(payload));
 await tauri.event.listen("invite", () => ask("take_invite").then(invited));
 document.addEventListener("visibilitychange", view);
+/** Android: полосы системы того же цвета, что и приложение у верхнего и нижнего края. */
+function colorBars() {
+  const scale = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  /** Что видно в этом месте: полупрозрачное складывается с тем, что под ним. */
+  const colorAt = (y) => {
+    const back = (element) => {
+      // Затемнение вокруг окошка браузер выдаёт за само окошко.
+      const { top, bottom } = element.getBoundingClientRect();
+      const around = element.tagName === "DIALOG" && (y < top || y > bottom);
+      return getComputedStyle(element, around ? "::backdrop" : null).backgroundColor;
+    };
+    const backs = document.elementsFromPoint(innerWidth * 0.6, y).map(back);
+    scale.clearRect(0, 0, 1, 1);
+    for (const color of [getComputedStyle(document.body).backgroundColor, ...backs.reverse()]) {
+      scale.fillStyle = color;
+      scale.fillRect(0, 0, 1, 1);
+    }
+    return `#${[...scale.getImageData(0, 0, 1, 1).data].slice(0, 3).map((part) => part.toString(16).padStart(2, "0")).join("")}`;
+  };
+  let told = "";
+  let timer = 0;
+  const look = () => {
+    timer = 0;
+    if (document.hidden) return;
+    const [top, bottom] = [colorAt(1), colorAt(innerHeight - 2)];
+    if (told === top + bottom) return;
+    told = top + bottom;
+    ask("bars", { top, bottom }).catch(() => (told = ""));
+  };
+  // Смотрим, когда страница уже перерисовалась, и один раз на все перемены подряд.
+  const soon = () => { timer ||= setTimeout(look, 120); };
+  new MutationObserver(soon).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden", "open"] });
+  document.addEventListener("dressed", soon);
+  document.addEventListener("visibilitychange", soon);
+  addEventListener("resize", soon);
+  soon();
+}
+
 document.addEventListener("contextmenu", (event) => {
   if (!event.target.closest("input, textarea, .messages, .code")) event.preventDefault();
 });
@@ -1171,9 +1231,7 @@ const start = await ask("start");
 adopt(start.state);
 Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
 if (app.platform === "android") {
-  const bars = () => ask("bars", { light: isLight() }).catch(() => {});
-  document.addEventListener("dressed", bars);
-  bars();
+  colorBars();
 }
 const readSettings = () => ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); adoptNav(options.nav); }, () => {});
 await readSettings();

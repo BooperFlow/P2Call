@@ -9,14 +9,22 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
-use p2c_shared::VoiceProcessing;
+use p2c_shared::{MicChannels, VoiceProcessing};
 
 use super::{Command, MicrophoneState, Role, Shared};
+#[cfg(target_os = "linux")]
+use crate::pulse;
 use crate::{FRAME, Resampler, SAMPLE_RATE, devices, to_i16};
 
 pub(super) enum Capture {
     Stream {
         _stream: cpal::Stream,
+        _worker: Option<Worker>,
+    },
+    /// Микрофон, а с ним и остальные входы его карты.
+    #[cfg(target_os = "linux")]
+    Pulse {
+        _streams: Vec<pulse::Stream>,
         _worker: Option<Worker>,
     },
     #[cfg(windows)]
@@ -54,8 +62,34 @@ fn on_stream_error(
     }
 }
 
-/// PulseAudio без явного размера буфера копит звук секундами; WASAPI сам выбирает короткий
-/// период.
+/// Что делать, если поток PipeWire или PulseAudio оборвался.
+#[cfg(target_os = "linux")]
+fn on_lost(
+    commands: &mpsc::Sender<Command>,
+    role: Role,
+) -> impl FnOnce(String) + Send + 'static + use<> {
+    let commands = commands.clone();
+    move |error| {
+        tracing::warn!("{role:?}: {error}");
+        let _ = commands.send(Command::Failed(role));
+    }
+}
+
+/// Каналы микрофона, который сейчас закрыт.
+#[cfg(target_os = "linux")]
+pub(super) fn unopened(shared: &Shared, id: Option<&str>) -> Option<MicChannels> {
+    let inputs = pulse::Inputs::find(&pulse::client()?, id).ok()?;
+    let device = pulse::id_of(&inputs.main.name);
+    Some(shared.channels.unopened(device, inputs.own(), inputs.names()))
+}
+
+/// Без разговора WASAPI пришлось бы спрашивать об устройстве слишком долго.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn unopened(_: &Shared, _: Option<&str>) -> Option<MicChannels> {
+    None
+}
+
+/// ALSA без явного размера буфера копит звук; WASAPI сам выбирает короткий период.
 fn low_latency(supported: cpal::SupportedStreamConfig) -> cpal::StreamConfig {
     let mut config: cpal::StreamConfig = supported.into();
     if cfg!(target_os = "linux") {
@@ -69,16 +103,115 @@ pub(super) fn open_microphone(
     commands: &mpsc::Sender<Command>,
     id: Option<&str>,
 ) -> Result<(Option<String>, Capture)> {
-    let device = devices::find(id, true).context("микрофон не найден")?;
-    let actual = devices::id_of(&device);
     let mut state = MicrophoneState::new(shared.clone());
-    let channels = Some((shared.clone(), actual.clone()));
-    let capture = open_capture(&device, 1, commands, Role::Input, channels, move |frame| {
+    let deliver = move |frame: &[f32]| {
         if let Ok(frame) = frame.try_into() {
             state.process(frame);
         }
-    })?;
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(client) = pulse::client() {
+        return open_card(&client, shared, commands, id, deliver);
+    }
+    let device = devices::find(id, true).context("микрофон не найден")?;
+    let actual = devices::id_of(&device);
+    let channels = Some((shared.clone(), actual.clone()));
+    let capture = open_capture(&device, 1, commands, Role::Input, channels, deliver)?;
     Ok((actual, capture))
+}
+
+/// Микрофон и соседние входы той же карты: их каналы можно свести вместе.
+#[cfg(target_os = "linux")]
+fn open_card(
+    client: &pulseaudio::Client,
+    shared: &Arc<Shared>,
+    commands: &mpsc::Sender<Command>,
+    id: Option<&str>,
+    deliver: impl FnMut(&[f32]) + Send + 'static,
+) -> Result<(Option<String>, Capture)> {
+    let inputs = pulse::Inputs::find(client, id)?;
+    let actual = pulse::id_of(&inputs.main.name);
+    let rate = inputs.main.sample_spec.sample_rate;
+    let own = inputs.own();
+    if own == 0 || rate == 0 {
+        bail!("устройство не сообщило число каналов");
+    }
+    let mut streams = Vec::new();
+    let mut others = Vec::new();
+    for source in &inputs.others {
+        let count = usize::from(source.channel_map.num_channels());
+        let (mut producer, neighbour) = neighbour(rate as usize, count);
+        let accept = move |samples: &[f32]| {
+            for group in samples.chunks_exact(count) {
+                if producer.slots() < count {
+                    break;
+                }
+                for sample in group {
+                    let _ = producer.push(*sample);
+                }
+            }
+        };
+        // Сосед необязателен: без него микрофон всё равно работает.
+        let lost = |error: String| tracing::debug!("соседний вход: {error}");
+        match pulse::record(client, source, rate, accept, lost) {
+            Ok(stream) => streams.push(stream),
+            Err(error) => tracing::debug!("соседний вход: {error:#}"),
+        }
+        others.push(neighbour);
+    }
+    shared.channels.opened(Some(&actual), own, inputs.names());
+    let mix = Some(shared.clone());
+    let (mut sink, worker) = pipe(rate, own, 1, Role::Input, mix, others, deliver)?;
+    let accept = move |samples: &[f32]| sink.accept(samples);
+    streams.push(pulse::record(
+        client,
+        &inputs.main,
+        rate,
+        accept,
+        on_lost(commands, Role::Input),
+    )?);
+    Ok((Some(actual), Capture::Pulse { _streams: streams, _worker: Some(worker) }))
+}
+
+/// Соседний вход карты: звук с него приходит отдельным потоком и ждёт здесь своей очереди.
+struct Neighbour {
+    samples: rtrb::Consumer<f32>,
+    channels: usize,
+    /// Столько ждём, прежде чем начать: потоки приходят не в один миг.
+    cushion: usize,
+    ready: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn neighbour(rate: usize, channels: usize) -> (rtrb::Producer<f32>, Neighbour) {
+    let (producer, samples) = rtrb::RingBuffer::new((rate / 5 * channels).max(1));
+    (producer, Neighbour { samples, channels, cushion: rate / 100 * channels, ready: false })
+}
+
+impl Neighbour {
+    /// Перед каждым куском: не отстал ли он от микрофона.
+    fn settle(&mut self) {
+        let waiting = self.samples.slots();
+        if waiting > self.cushion * 6 {
+            let extra = (waiting - self.cushion * 2) / self.channels * self.channels;
+            if let Ok(chunk) = self.samples.read_chunk(extra) {
+                chunk.commit_all();
+            }
+        }
+        self.ready |= waiting >= self.cushion * 2;
+    }
+
+    fn next(&mut self) -> f32 {
+        if !self.ready {
+            return 0.0;
+        }
+        self.samples.pop().unwrap_or(0.0)
+    }
+
+    /// Хватит ли ещё на один отсчёт всех его каналов.
+    fn check(&mut self) {
+        self.ready &= self.samples.slots() >= self.channels;
+    }
 }
 
 pub(super) fn open_system(
@@ -92,15 +225,15 @@ pub(super) fn open_system(
         (owner.callbacks.system)(&samples);
     };
     #[cfg(windows)]
-    if id == devices::SYSTEM_EXCEPT_SELF {
-        let handle = crate::process_loopback::ProcessLoopback::start(deliver)?;
+    if let Some(only) = devices::sound_of(id) {
+        let handle = crate::process_loopback::ProcessLoopback::start(only, deliver)?;
         return Ok((Some(id.into()), Capture::ProcessLoopback { _handle: handle }));
     }
     #[cfg(target_os = "linux")]
-    if id == devices::SYSTEM_EXCEPT_SELF {
+    if let Some(only) = devices::sound_of(id) {
         let commands = commands.clone();
         let failed = move || drop(commands.send(Command::Failed(Role::System)));
-        let handle = crate::app_sound::AppSound::start(deliver, failed)?;
+        let handle = crate::app_sound::AppSound::start(only, deliver, failed)?;
         return Ok((Some(id.into()), Capture::AppSound { _handle: handle }));
     }
     let device = devices::find(Some(id), true)
@@ -133,7 +266,7 @@ fn open_capture(
     commands: &mpsc::Sender<Command>,
     role: Role,
     microphone: Option<(Arc<Shared>, Option<String>)>,
-    mut deliver: impl FnMut(&[f32]) + Send + 'static,
+    deliver: impl FnMut(&[f32]) + Send + 'static,
 ) -> Result<Capture> {
     let supported = device.default_input_config()?;
     let format = supported.sample_format();
@@ -144,10 +277,40 @@ fn open_capture(
     }
 
     if let Some((shared, id)) = &microphone {
-        shared.channels.opened(id.as_deref(), channels);
+        shared.channels.opened(id.as_deref(), channels, vec![String::new(); channels]);
     }
     let mix = microphone.map(|(shared, _)| shared);
+    let (mut sink, worker) = pipe(rate, channels, out_channels, role, mix, Vec::new(), deliver)?;
+    let error = on_stream_error(commands.clone(), role);
+    macro_rules! build {
+        ($($format:ident => $type:ty),*) => {
+            match format {
+                $(SampleFormat::$format => device.build_input_stream(
+                    config,
+                    move |data: &[$type], _: &_| sink.accept(data),
+                    error,
+                    None,
+                )?,)*
+                other => bail!("формат {other} не поддерживается"),
+            }
+        };
+    }
+    let stream = build!(F32 => f32, F64 => f64, I16 => i16, I32 => i32, U8 => u8, U16 => u16,
+        I24 => cpal::I24);
+    stream.play()?;
+    Ok(Capture::Stream { _stream: stream, _worker: Some(worker) })
+}
 
+/// Путь от драйвера к обработке: одна сторона складывает звук в кольцо, другая режет на кадры.
+fn pipe(
+    rate: u32,
+    channels: usize,
+    out_channels: usize,
+    role: Role,
+    mix: Option<Arc<Shared>>,
+    others: Vec<Neighbour>,
+    mut deliver: impl FnMut(&[f32]) + Send + 'static,
+) -> Result<(CaptureSink, Worker)> {
     // Полсекунды запаса: обработка не должна тормозить поток драйвера.
     let (producer, mut consumer) = rtrb::RingBuffer::new(rate as usize / 2 * out_channels);
     let stop = Arc::new(AtomicBool::new(false));
@@ -180,27 +343,9 @@ fn open_capture(
         }
     })?;
 
-    let mut sink =
-        CaptureSink { producer, wake: thread.thread().clone(), channels, out_channels, mix };
-    let worker = Worker { stop, thread: Some(thread) };
-    let error = on_stream_error(commands.clone(), role);
-    macro_rules! build {
-        ($($format:ident => $type:ty),*) => {
-            match format {
-                $(SampleFormat::$format => device.build_input_stream(
-                    config,
-                    move |data: &[$type], _: &_| sink.accept(data),
-                    error,
-                    None,
-                )?,)*
-                other => bail!("формат {other} не поддерживается"),
-            }
-        };
-    }
-    let stream = build!(F32 => f32, F64 => f64, I16 => i16, I32 => i32, U8 => u8, U16 => u16,
-        I24 => cpal::I24);
-    stream.play()?;
-    Ok(Capture::Stream { _stream: stream, _worker: Some(worker) })
+    let wake = thread.thread().clone();
+    let sink = CaptureSink { producer, wake, channels, out_channels, mix, others };
+    Ok((sink, Worker { stop, thread: Some(thread) }))
 }
 
 /// Сторона драйвера: сводит каналы и складывает в кольцо, ничего не выделяя.
@@ -211,6 +356,7 @@ struct CaptureSink {
     out_channels: usize,
     /// Как свести каналы микрофона.
     mix: Option<Arc<Shared>>,
+    others: Vec<Neighbour>,
 }
 
 impl CaptureSink {
@@ -218,14 +364,20 @@ impl CaptureSink {
     where
         f32: FromSample<T>,
     {
+        self.others.iter_mut().for_each(Neighbour::settle);
         for group in data.chunks_exact(self.channels) {
             if self.producer.slots() < self.out_channels {
                 break;
             }
             let sample = |i: usize| f32::from_sample_(group[i.min(self.channels - 1)]);
             if let Some(shared) = &self.mix {
-                let all = group.iter().map(|one| f32::from_sample_(*one));
-                let _ = self.producer.push(shared.channels.mix(all));
+                self.others.iter_mut().for_each(Neighbour::check);
+                let own = group.iter().map(|one| f32::from_sample_(*one));
+                let others = self
+                    .others
+                    .iter_mut()
+                    .flat_map(|one| (0..one.channels).map(move |_| one.next()));
+                let _ = self.producer.push(shared.channels.mix(own.chain(others)));
             } else {
                 for channel in 0..self.out_channels {
                     let _ = self.producer.push(sample(channel));
@@ -241,6 +393,20 @@ pub(super) fn open_output(
     commands: &mpsc::Sender<Command>,
     id: Option<&str>,
 ) -> Result<(Option<String>, Capture)> {
+    #[cfg(target_os = "linux")]
+    if let Some(client) = pulse::client() {
+        let sink = pulse::find_output(&client, id)?;
+        let channels = usize::from(sink.channel_map.num_channels());
+        if channels == 0 || sink.sample_spec.sample_rate == 0 {
+            return Err(anyhow!("устройство не сообщило число каналов"));
+        }
+        let mut source = PlaybackSource::new(shared, sink.sample_spec.sample_rate, channels);
+        source.sides = pulse::sides(&sink.channel_map);
+        let fill = move |data: &mut [f32]| source.fill(data);
+        let stream = pulse::play(&client, &sink, fill, on_lost(commands, Role::Output))?;
+        let actual = Some(pulse::id_of(&sink.name));
+        return Ok((actual, Capture::Pulse { _streams: vec![stream], _worker: None }));
+    }
     let device = devices::find(id, false).context("динамики не найдены")?;
     let actual = devices::id_of(&device);
     let supported = device.default_output_config()?;
@@ -251,13 +417,7 @@ pub(super) fn open_output(
         return Err(anyhow!("устройство не сообщило число каналов"));
     }
 
-    let mut source = PlaybackSource {
-        shared: shared.clone(),
-        resamplers: std::array::from_fn(|_| Resampler::new(SAMPLE_RATE, config.sample_rate)),
-        ready: Default::default(),
-        read: 0,
-        channels,
-    };
+    let mut source = PlaybackSource::new(shared, config.sample_rate, channels);
     let error = on_stream_error(commands.clone(), Role::Output);
     macro_rules! build {
         ($($format:ident => $type:ty),*) => {
@@ -284,9 +444,22 @@ struct PlaybackSource {
     ready: [Vec<f32>; 2],
     read: usize,
     channels: usize,
+    /// Какой канал левый, а какой правый.
+    sides: (usize, usize),
 }
 
 impl PlaybackSource {
+    fn new(shared: &Arc<Shared>, rate: u32, channels: usize) -> Self {
+        Self {
+            shared: shared.clone(),
+            resamplers: std::array::from_fn(|_| Resampler::new(SAMPLE_RATE, rate)),
+            ready: Default::default(),
+            read: 0,
+            channels,
+            sides: (0, 1),
+        }
+    }
+
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
         for group in data.chunks_exact_mut(self.channels) {
             while self.read >= self.ready[0].len() {
@@ -299,8 +472,8 @@ impl PlaybackSource {
             for (i, out) in group.iter_mut().enumerate() {
                 let sample = match (self.channels, i) {
                     (1, _) => (left + right) / 2.0,
-                    (_, 0) => left,
-                    (_, 1) => right,
+                    (_, i) if i == self.sides.0 => left,
+                    (_, i) if i == self.sides.1 => right,
                     // В центр и тылы многоканальных систем голос не дублируем.
                     _ => 0.0,
                 };

@@ -75,8 +75,20 @@ pub fn list_devices() -> AudioDevices {
     })
 }
 
-pub fn computer_sound() -> Option<AudioDevice> {
-    list_devices().loopbacks.into_iter().next()
+/// Весь звук телефона и отдельно каждое приложение.
+pub fn sounds() -> Vec<AudioDevice> {
+    let read = || -> Result<Vec<AudioDevice>> {
+        let json = call(|env, bridge| {
+            let value =
+                env.call_static_method(bridge, "sounds", "()Ljava/lang/String;", &[])?.l()?;
+            string(env, value)
+        })?;
+        Ok(serde_json::from_str(&json)?)
+    };
+    read().unwrap_or_else(|error| {
+        tracing::warn!("список приложений: {error:#}");
+        Vec::new()
+    })
 }
 
 /// Вызывается, когда гарнитуру подключили или отключили.
@@ -122,14 +134,17 @@ impl Stream {
         Ok((actual, stream))
     }
 
-    /// Звук других приложений, стерео.
+    /// Звук других приложений, стерео; `id` — из [`sounds`].
     pub fn app_audio(
+        id: &str,
         run: impl FnMut(&mut [i16]) + Send + 'static,
         failed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
         let stream = Self::new(run, failed);
         call(|env, bridge| {
-            env.call_static_method(bridge, "openAppAudio", "(J)V", &[JValue::Long(stream.0)])?.v()
+            let id = env.new_string(id)?;
+            let args = [JValue::Long(stream.0), (&id).into()];
+            env.call_static_method(bridge, "openAppAudio", "(JLjava/lang/String;)V", &args)?.v()
         })?;
         Ok(stream)
     }

@@ -47,6 +47,8 @@ chacha20.opt-level = 3
 poly1305.opt-level = 3
 chacha20poly1305.opt-level = 3
 sonora.opt-level = 3
+# Звук Linux: без оптимизаций он не успевает за колонками и рвётся.
+pulseaudio.opt-level = 3
 nnnoiseless.opt-level = 3
 rustfft.opt-level = 3
 realfft.opt-level = 3
@@ -74,6 +76,7 @@ chacha20.opt-level = 3
 poly1305.opt-level = 3
 chacha20poly1305.opt-level = 3
 sonora.opt-level = 3
+pulseaudio.opt-level = 3
 nnnoiseless.opt-level = 3
 rustfft.opt-level = 3
 realfft.opt-level = 3

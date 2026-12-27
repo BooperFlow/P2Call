@@ -335,8 +335,5 @@ export function dress(design) {
   document.dispatchEvent(new Event("dressed"));
 }
 
-/** Светлая ли сейчас тема. */
-export const isLight = () => document.documentElement.dataset.theme === "light";
-
 system.addEventListener("change", () => dress());
 dress();

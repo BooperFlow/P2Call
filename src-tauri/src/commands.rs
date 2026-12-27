@@ -385,6 +385,8 @@ pub enum Ask {
     },
     /// Что можно показать и отдаст ли система свой звук.
     Screens,
+    /// Чей звук можно отдать в стрим.
+    Sounds,
     VideoSources,
     VideoCards,
     // Настройки
@@ -441,9 +443,10 @@ pub enum Ask {
     Awake,
     /// Закрыть окно паролем сейчас.
     Cover,
-    /// Android: светлая ли тема под системными значками.
+    /// Android: какого цвета приложение у верхнего и нижнего края экрана.
     Bars {
-        light: bool,
+        top: String,
+        bottom: String,
     },
     Autostart {
         on: Option<bool>,
@@ -768,9 +771,13 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             done
         }
         Ask::Screens => {
-            let sound = tokio::task::spawn_blocking(p2c_core::computer_sound);
-            json!({ "screens": named(json!(voice.screens().await?)), "sound": named(json!(sound.await?)) })
+            let sounds = tokio::task::spawn_blocking(p2c_core::sounds);
+            json!({
+                "screens": named(json!(voice.screens().await?)),
+                "sounds": named(json!(sounds.await?)),
+            })
         }
+        Ask::Sounds => named(json!(tokio::task::spawn_blocking(p2c_core::sounds).await?)),
         Ask::VideoSources => named(json!(voice.video_sources().await?)),
         Ask::VideoCards => json!(voice.video_cards().await?),
 
@@ -800,14 +807,17 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Sound => sound(),
         Ask::Devices => json!(tokio::task::spawn_blocking(p2c_core::list_devices).await?),
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),
-        Ask::Bars { light } => {
+        Ask::Bars { top, bottom } => {
+            let (_top, _bottom) = (paint(&top)?, paint(&bottom)?);
             #[cfg(target_os = "android")]
-            crate::notify::bars_on(light).await?;
-            #[cfg(not(target_os = "android"))]
-            let _ = light;
+            crate::notify::bars_on(_top, _bottom).await?;
             done
         }
-        Ask::MicChannels => json!(voice.audio.microphone_channels()),
+        Ask::MicChannels => {
+            // Закрытый микрофон спрашивает звуковой сервер, а он может и помолчать.
+            let voice = voice.clone();
+            json!(tokio::task::spawn_blocking(move || voice.audio.microphone_channels()).await?)
+        }
         Ask::Autostart { on } => autostart(app, on)?,
         Ask::Background { ask } => background(ask).await?,
         Ask::RingScreen { ask } => ring_screen(ask).await?,
@@ -912,6 +922,13 @@ fn mark(ask: &Ask) {
 
 #[cfg(target_os = "android")]
 fn mark(_: &Ask) {}
+
+/// Цвет страницы `#rrggbb` для Android.
+fn paint(color: &str) -> Result<i32> {
+    let digits = color.strip_prefix('#').filter(|digits| digits.len() == 6);
+    let color = digits.and_then(|digits| u32::from_str_radix(digits, 16).ok());
+    Ok((color.context("это не цвет")? | 0xff00_0000) as i32)
+}
 
 #[cfg(not(target_os = "android"))]
 fn autostart(app: &App, on: Option<bool>) -> Result<Value> {

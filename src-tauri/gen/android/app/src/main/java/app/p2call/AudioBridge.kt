@@ -2,6 +2,7 @@ package app.p2call
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -34,7 +35,8 @@ object AudioBridge {
     private const val TAG = "P2Call.Audio"
     private const val RATE = 48_000
     private const val FRAME = RATE / 100
-    private const val APP_AUDIO = "app-audio"
+    private const val ALL_APPS = "app-audio"
+    private const val ONE_APP = "app:"
 
     private lateinit var app: Context
     private lateinit var manager: AudioManager
@@ -138,15 +140,29 @@ object AudioBridge {
                 put(entry(device.key, device.label, index == 0))
             }
         }
-        val loopbacks = JSONArray()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            loopbacks.put(entry(APP_AUDIO, app.words(R.string.app_audio), true))
-        }
         return JSONObject()
             .put("inputs", list(inputs()))
             .put("outputs", list(outputs()))
-            .put("loopbacks", loopbacks)
             .toString()
+    }
+
+    /** Весь звук телефона и отдельно каждое приложение со значком. */
+    @JvmStatic
+    fun sounds(): String {
+        val all = JSONArray()
+        // Записывать звук других приложений Android умеет с десятой версии.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return all.toString()
+        all.put(entry(ALL_APPS, app.words(R.string.app_audio), true))
+        val packages = app.packageManager
+        val page = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        packages.queryIntentActivities(page, 0)
+            .map { it.activityInfo.applicationInfo }
+            .distinctBy { it.packageName }
+            .filter { it.packageName != app.packageName }
+            .map { it.packageName to packages.getApplicationLabel(it).toString() }
+            .sortedBy { it.second.lowercase() }
+            .forEach { (name, label) -> all.put(entry(ONE_APP + name, label, false)) }
+        return all.toString()
     }
 
     private fun entry(id: String, name: String, isDefault: Boolean) =
@@ -355,25 +371,29 @@ object AudioBridge {
         return device.key
     }
 
-    /** Звук других приложений; работает, только пока идёт показ экрана. */
+    /** Звук всех приложений или одного, [id] — из [sounds]. Нужно разрешение на показ экрана. */
     @JvmStatic
     @SuppressLint("MissingPermission")
-    fun openAppAudio(handle: Long) {
+    fun openAppAudio(handle: Long, id: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw IOException("звук приложений доступен с Android 10")
         }
         val projection = ScreenShare.projection ?: throw IOException("показ экрана не идёт")
-        val config = AudioPlaybackCaptureConfiguration.Builder(projection)
+        val rules = AudioPlaybackCaptureConfiguration.Builder(projection)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
             .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+        if (id.startsWith(ONE_APP)) {
+            val name = id.removePrefix(ONE_APP)
+            rules.addMatchingUid(app.packageManager.getApplicationInfo(name, 0).uid)
+        } else {
             // Голоса из самого канала зрители и так слышат.
-            .excludeUid(Process.myUid())
-            .build()
+            rules.excludeUid(Process.myUid())
+        }
         val record = AudioRecord.Builder()
             .setAudioFormat(format(AudioFormat.CHANNEL_IN_STEREO))
             .setBufferSizeInBytes(recordBuffer(AudioFormat.CHANNEL_IN_STEREO))
-            .setAudioPlaybackCaptureConfig(config)
+            .setAudioPlaybackCaptureConfig(rules.build())
             .build()
         startRecording(record) { add(Recording(handle, "p2call-app-audio", false, record, 2)) }
     }

@@ -145,6 +145,7 @@ pub(super) struct Peer {
     pub live: bool,
     /// Что о стриме говорит список присутствующих: он отстаёт от прямых сигналов.
     told_live: bool,
+    pub only_sound: bool,
     /// Хотим ли смотреть стрим.
     pub watch: bool,
     pub watch_retry: Instant,
@@ -318,6 +319,7 @@ impl Peer {
             retry: now,
             live: false,
             told_live: false,
+            only_sound: false,
             watch: false,
             watch_retry: now,
             narrow: false,
@@ -901,8 +903,19 @@ impl Room {
     }
 
     pub(super) fn own_video(&self) -> Option<Video> {
-        let input = screen_input(self.stream.as_ref()?);
+        let input = screen_input(self.stream.as_ref()?)?;
         Some(if SCREEN_FRAMES { Video::Frames(input.size) } else { Video::Screen(input) })
+    }
+
+    pub(super) fn only_sound(&self) -> bool {
+        self.stream.as_ref().is_some_and(|request| request.device.is_none())
+    }
+
+    /// Смотрим стрим, в котором картинки нет.
+    fn listens(&self, link: &Link) -> bool {
+        let peers = self.talk.as_ref().map(|talk| &talk.peers);
+        link.kind == Kind::Watch
+            && peers.and_then(|peers| peers.get(&link.device)).is_some_and(|peer| peer.only_sound)
     }
 
     async fn open(&mut self, id: LinkId, key: &CallKey, outgoing: bool) -> Result<()> {
@@ -912,7 +925,8 @@ impl Room {
         let link = self.links.get(&id).context("соединение уже закрыто")?;
         let home = self.home()?;
         let core = self.core()?;
-        let packed = voice.wants_packed().filter(|_| link.kind == Kind::Watch);
+        let packed =
+            voice.wants_packed().filter(|_| link.kind == Kind::Watch && !self.listens(link));
         let (mut servers, direct) = core.detours_for(&home, &link.device);
         if direct {
             let own = home.ice.read();
@@ -985,7 +999,7 @@ impl Room {
     async fn match_players(&mut self) {
         let Some(voice) = self.voice.upgrade() else { return };
         let wanted = voice.wants_packed().is_some();
-        let other = |link: &Link| link.settled() && link.packed != wanted;
+        let other = |link: &Link| link.settled() && link.packed != wanted && !self.listens(link);
         let ids: Vec<_> = self.links.iter().filter(|(_, l)| other(l)).map(|(id, _)| *id).collect();
         for id in ids {
             self.renew(id).await;
@@ -1056,7 +1070,7 @@ impl Room {
             }
             "live" => {
                 if self.named(&device, link).is_some() {
-                    self.on_live(&device, body["on"] == true).await;
+                    self.on_live(&device, body["on"] == true, body["sound"] == true).await;
                 }
                 Ok(())
             }
@@ -1386,11 +1400,11 @@ impl Room {
         self.sync_places().await
     }
 
-    async fn on_live(&mut self, device: &str, on: bool) {
+    async fn on_live(&mut self, device: &str, on: bool, only_sound: bool) {
         let Some(talk) = &mut self.talk else { return };
         let private = matches!(talk.place, Place::Dm { .. });
         let Some(peer) = talk.peers.get_mut(device) else { return };
-        peer.live = on;
+        (peer.live, peer.only_sound) = (on, only_sound);
         // Новый стрим — новая попытка.
         peer.narrow &= on;
         // В личном звонке стрим показывают именно вам.
@@ -1452,7 +1466,7 @@ impl Room {
             EngineEvent::CaptureEnded(Capture::Screen) => {
                 if self.stream.is_some() {
                     self.stop_stream().await;
-                    self.notice(false, "Показ экрана остановлен");
+                    self.notice(false, "Стрим остановлен");
                 }
             }
             EngineEvent::SharingFailed => {
@@ -1489,7 +1503,7 @@ impl Room {
             let _ = self.calls.set_muted(id, true).await;
         }
         if self.stream.is_some() {
-            self.post(&device, Post::Other(json!({ "t": "live", "link": name, "on": true })));
+            self.post(&device, self.live_note(&name, true));
         }
     }
 
@@ -1549,7 +1563,7 @@ impl Room {
                 && let Some(before) = self.camera.clone()
             {
                 self.set_camera(None).await?;
-                if before != request.device {
+                if Some(&before) != request.device.as_ref() {
                     self.set_camera(Some(before)).await?;
                 }
             }
@@ -1557,21 +1571,18 @@ impl Room {
         }
         match capture {
             Capture::Camera => {
-                if let Some(core) = self.voice.upgrade().and_then(|voice| voice.core.upgrade()) {
-                    core.remember_camera(&request.device);
+                let core = self.voice.upgrade().and_then(|voice| voice.core.upgrade());
+                if let (Some(core), Some(device)) = (core, &request.device) {
+                    core.remember_camera(device);
                 }
-                self.camera = Some(request.device);
+                self.camera = request.device;
                 self.update_tracks(Kind::Voice).await;
             }
             Capture::Screen => {
                 self.gear = Gear::default();
                 self.choose_encoder().await;
-                if let Some(voice) = self.voice.upgrade() {
-                    voice.audio.set_system_capture(request.sound.clone());
-                }
                 self.stream = Some(request);
-                self.try_hosting();
-                self.tell_live(true);
+                self.streaming();
             }
         }
         Ok(())
@@ -1611,11 +1622,11 @@ impl Room {
 
     /// Успевает ли тот, кто сжимает стрим.
     async fn watch_encoder(&mut self) {
-        let Some(request) = &self.stream else { return };
+        let Some(input) = self.stream.as_ref().and_then(screen_input) else { return };
         if !self.encoder.is_empty() || self.up(Kind::Show).is_empty() {
             return;
         }
-        let limit = f32::from(screen_input(request).size.fps);
+        let limit = f32::from(input.size.fps);
         let wanted = self.calls.screen_fps().unwrap_or(limit).min(limit);
         let sending = self.calls.sending();
         let Some(turn) = self.gear.look(std::time::Instant::now(), sending.as_ref(), wanted) else {
@@ -1645,7 +1656,7 @@ impl Room {
             return Ok(());
         }
         let input = VideoInput { device: device.clone(), size: CAMERA };
-        let request = StreamRequest { device, quality: StreamQuality::default(), sound: None };
+        let request = StreamRequest { device: Some(device), ..Default::default() };
         self.capture(Capture::Camera, request, input);
         Ok(())
     }
@@ -1657,9 +1668,27 @@ impl Room {
         if self.stream.is_some() || self.starting.contains_key(&Capture::Screen) {
             bail!("Стрим уже идёт");
         }
-        let input = screen_input(&request);
-        self.capture(Capture::Screen, request, input);
+        if request.device.is_none() && request.sound.is_none() {
+            bail!("Выберите, что показывать");
+        }
+        match screen_input(&request) {
+            Some(input) => self.capture(Capture::Screen, request, input),
+            // Снимать нечего, а звук откроется сам.
+            None => self.stream = Some(request),
+        }
+        if self.stream.is_some() {
+            self.streaming();
+        }
         Ok(())
+    }
+
+    /// Стрим начался: включает его звук и рассказывает о нём остальным.
+    fn streaming(&mut self) {
+        if let (Some(voice), Some(request)) = (self.voice.upgrade(), &self.stream) {
+            voice.audio.set_system_capture(request.sound.clone());
+        }
+        self.try_hosting();
+        self.tell_live(true);
     }
 
     async fn stop_stream(&mut self) {
@@ -1684,9 +1713,16 @@ impl Room {
     fn tell_live(&self, on: bool) {
         for id in self.up(Kind::Voice) {
             let link = &self.links[&id];
-            let body = json!({ "t": "live", "link": link.name, "on": on });
-            self.post(&link.device, Post::Other(body));
+            self.post(&link.device, self.live_note(&link.name, on));
         }
+    }
+
+    fn live_note(&self, link: &str, on: bool) -> Post {
+        let mut body = json!({ "t": "live", "link": link, "on": on });
+        if on && self.only_sound() {
+            body["sound"] = true.into();
+        }
+        Post::Other(body)
     }
 
     async fn watch(&mut self, device: &str, on: bool) -> Result<()> {
@@ -1871,7 +1907,7 @@ impl Room {
 
     /// Каким стрим уходит зрителям.
     pub(super) fn sending(&self) -> Option<Sending> {
-        if self.stream.is_none() || self.up(Kind::Show).is_empty() {
+        if self.own_video().is_none() || self.up(Kind::Show).is_empty() {
             return None;
         }
         let p2c_calls::Sending { width, height, fps, hardware } = self.calls.sending()?;
@@ -1896,7 +1932,7 @@ fn whisper(online: &Arc<Online>, device: &str, key: &PublicKey, news: &OwnNews) 
     Ok(())
 }
 
-fn screen_input(request: &StreamRequest) -> VideoInput {
+fn screen_input(request: &StreamRequest) -> Option<VideoInput> {
     let (width, height, fps) = request.quality.dimensions();
-    VideoInput { device: request.device.clone(), size: VideoSize { width, height, fps } }
+    Some(VideoInput { device: request.device.clone()?, size: VideoSize { width, height, fps } })
 }

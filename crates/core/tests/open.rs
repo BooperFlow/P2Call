@@ -71,6 +71,32 @@ async fn two_without_an_account() {
     boris.core.voice().accept().await.unwrap();
     anna.until_state("разговор", |state, _| talking(state)).await;
     boris.until_state("разговор", |state, _| talking(state)).await;
+    // Стрим без картинки: слушателю о ней и не говорят, а сжатого видео он не ждёт.
+    let stream = |sound: Option<&str>| {
+        Some(StreamRequest { sound: sound.map(str::to_owned), ..Default::default() })
+    };
+    assert!(anna.core.voice().stream(stream(None)).await.is_err(), "стрим ни о чём");
+    boris.core.voice().light(true, 100);
+    anna.core.voice().stream(stream(Some("app:никто"))).await.unwrap();
+    boris
+        .until_state("стрим звука", |state, _| {
+            let one = state.call.as_ref().map(|call| &call.people[0]);
+            let key =
+                one.filter(|one| one.live && one.only_sound).and_then(|one| one.stream.clone());
+            key.is_some_and(|key| key.starts_with('v'))
+        })
+        .await;
+    anna.until_state("слушатель", |state, _| {
+        let call = state.call.as_ref();
+        call.is_some_and(|call| call.only_sound && call.viewers == 1 && call.sending.is_none())
+    })
+    .await;
+    anna.core.voice().stream(None).await.unwrap();
+    boris
+        .until_state("конец стрима", |state, _| {
+            state.call.as_ref().is_some_and(|call| !call.people[0].live)
+        })
+        .await;
     anna.core.voice().hang_up().await;
     boris.until_state("конец разговора", |state, _| state.call.is_none()).await;
     two.wake().await;

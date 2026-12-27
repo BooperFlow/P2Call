@@ -853,7 +853,6 @@ dependencies = [
  "block2",
  "coreaudio-rs",
  "dasp_sample",
- "futures",
  "jni 0.22.5",
  "js-sys",
  "libc",
@@ -869,8 +868,6 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation",
- "portable-atomic",
- "pulseaudio",
  "web-sys",
  "windows",
  "windows-core",
@@ -3553,6 +3550,7 @@ version = "0.16.1"
 dependencies = [
  "anyhow",
  "cpal",
+ "futures",
  "jni 0.21.1",
  "nnnoiseless",
  "p2c-shared",
@@ -3567,6 +3565,7 @@ dependencies = [
  "tract-onnx",
  "tract-pulse",
  "wasapi",
+ "windows",
 ]
 
 [[package]]

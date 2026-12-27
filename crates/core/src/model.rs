@@ -424,6 +424,8 @@ pub struct CallView {
     /// Какая своя камера включена.
     pub camera: Option<String>,
     pub stream: bool,
+    /// Свой стрим — только звук, без картинки.
+    pub only_sound: bool,
     pub viewers: usize,
     /// Каким стрим уходит на деле: выбранное качество компьютеру может быть не по силам.
     pub sending: Option<Sending>,
@@ -464,6 +466,8 @@ pub struct CallPerson {
     /// Ключ кадров камеры для команды `video_frame`.
     pub camera: Option<String>,
     pub live: bool,
+    /// В его стриме только звук.
+    pub only_sound: bool,
     /// Ключ кадров стрима, если его смотрят.
     pub stream: Option<String>,
     pub watching: bool,

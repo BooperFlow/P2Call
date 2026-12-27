@@ -140,7 +140,7 @@
  "Без доступа к микрофону в канал не войти": "You cannot join the channel without microphone access",
  "Без доступа к микрофону не поговорить": "You cannot talk without microphone access",
  "Нет доступа к камере": "No camera access",
- "Без разрешения показать экран нельзя": "The screen cannot be shared without permission",
+ "Без разрешения стрим не начать": "The stream cannot start without permission",
  "Разговор уже закончился": "The call is already over",
  "Этот разговор уже закончился": "This call is already over",
  "Звонок уже закончился": "The call has already ended",
@@ -156,7 +156,7 @@
  "Дозвониться не вышло": "The call did not go through",
  "Собеседник вышел": "The other person left",
  "Камера отключилась": "The camera turned off",
- "Показ экрана остановлен": "Screen sharing stopped",
+ "Стрим остановлен": "Stream stopped",
  "Камера": "Camera",
  "Показ экрана": "Screen sharing",
  "Камеру можно включить во время разговора": "The camera can be turned on during a call",
@@ -298,5 +298,6 @@
  "Сначала поставьте пароль на запуск": "Set a startup password first",
  "Приложение закрыто паролем": "The app is locked with a password",
  "Приглашение повреждено: скопируйте его целиком": "The invite is damaged: copy it in full",
-  "Такой пароль подберут первым. Возьмите несколько случайных слов": "This password would be guessed first. Use several random words"
+  "Такой пароль подберут первым. Возьмите несколько случайных слов": "This password would be guessed first. Use several random words",
+  "Выберите, что показывать": "Choose what to stream"
 }

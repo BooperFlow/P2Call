@@ -37,45 +37,77 @@ export function equalizer(label, read, write) {
   return { part: h("div.stack", { role: "group", "aria-label": label }, shapes, h("div.bands", sliders.map(({ column }) => column)), h("p.soft.small", tr("Ниже — гул и бас, выше — шипение и звонкость. Числа внизу — герцы."))), fill };
 }
 
-/** Каналы микрофона: сколько взять из каждого. Работает, пока микрофон открыт. */
+/** Каналы микрофона: сколько взять из каждого. Уровни видны, пока микрофон открыт. */
 export function channels(read, write) {
   const host = h("div.stack");
   let shown = "";
-  let meters = [];
-  const draw = ({ device, peaks }) => {
-    const mix = read()[device];
-    const pick = (next) => { write(device, next); shown = ""; };
-    if (peaks.length < 2) {
-      host.replaceChildren(h("p.soft", tr("У этого микрофона один канал, сводить нечего.")));
-      meters = [];
-      return;
-    }
-    const level = (index) => mix?.[index] ?? (mix ? 0 : 1);
-    const all = () => peaks.map((_, index) => level(index));
-    meters = peaks.map(() => h("i"));
-    host.replaceChildren(
-      h("p.soft", tr("Скажите что-нибудь: полоска покажет, в каком канале ваш микрофон. Включённые каналы складываются в один, и собеседники слышат их вместе.")),
-      ...peaks.map((_, index) => {
-        const input = h("input", { type: "range", min: 0, max: 200, step: 5, disabled: !level(index), "aria-label": tr`Громкость канала ${index + 1}`, onchange: () => { const next = all(); next[index] = input.value / 100; pick(next); } });
-        input.value = (level(index) || 1) * 100;
-        return h("div.channel",
-          h("label.row", h("input", { type: "checkbox", checked: level(index) > 0, onchange: (event) => { const next = all(); next[index] = event.target.checked ? 1 : 0; pick(next); } }), tr`Канал ${index + 1}`),
-          h("div.meter", { "aria-hidden": "true" }, meters[index]), input);
-      }),
-      h("div.actions", mix && h("button.button", { type: "button", onclick: () => pick(null) }, tr("Как было: все поровну"))));
+  let now = null;
+  let rows = [];
+  /** Без своей смеси звучат все каналы самого микрофона, а соседние входы карты молчат. */
+  const level = (index) => {
+    const mix = read()[now.device];
+    return mix ? mix[index] ?? 0 : Number(index < now.own);
+  };
+  const hint = h("p.soft");
+  const even = h("div.actions", h("button.button", { type: "button", onclick: () => { write(now.device, null); mark(); } }, tr("Как было: все поровну")));
+  /** Строки остаются на месте: ползунок под пальцем не должен исчезнуть. */
+  const mark = () => {
+    rows.forEach(({ on, loud }, index) => {
+      on.checked = level(index) > 0;
+      loud.disabled = !on.checked;
+      if (on.checked) loud.value = level(index) * 100;
+    });
+    even.hidden = !read()[now.device];
+  };
+  const pick = (index, value) => {
+    const next = rows.map((_, place) => level(place));
+    next[index] = value;
+    write(now.device, next);
+    mark();
+  };
+  const draw = () => {
+    rows = now.names.map((name, index) => {
+      const title = name || tr`Канал ${index + 1}`;
+      const loud = h("input", { type: "range", min: 0, max: 200, step: 5, "aria-label": tr`Громкость: ${title}`, onchange: () => pick(index, loud.value / 100) });
+      loud.value = 100;
+      const on = h("input", { type: "checkbox", onchange: () => pick(index, on.checked ? loud.value / 100 || 1 : 0) });
+      const meter = h("i");
+      return { on, loud, meter, row: h("div.channel", h("label.row", on, h("span.cut", { title }, title)), h("div.meter", { "aria-hidden": "true" }, meter), loud) };
+    });
+    host.replaceChildren(hint, h("div.channels", rows.map(({ row }) => row)), now.names.length > now.own && h("p.soft.small", tr("Входы этой же карты, которые система показывает отдельными микрофонами, тоже здесь.")) || "", even);
+    mark();
   };
   const look = async () => {
     const got = await ask("mic_channels").catch(() => null);
-    if (!got) return void host.replaceChildren(h("p.soft", tr("Нажмите «Послушать себя», и здесь появятся каналы микрофона.")));
-    const now = `${got.device}/${got.peaks.length}`;
-    if (now !== shown) {
-      draw(got);
-      shown = now;
+    if (!got) {
+      shown = "";
+      return void host.replaceChildren(h("p.soft", tr("Микрофон не найден.")));
     }
-    got.peaks.forEach((peak, index) => meters[index] && (meters[index].style.transform = `scaleX(${peak})`));
+    now = got;
+    const name = `${got.device}/${got.names.join("/")}`;
+    if (got.names.length < 2) {
+      shown = name;
+      return void host.replaceChildren(h("p.soft", tr("У этого микрофона один канал, сводить нечего.")));
+    }
+    if (name !== shown) draw();
+    shown = name;
+    hint.textContent = got.open
+      ? tr("Скажите что-нибудь: полоска покажет, в каком канале ваш микрофон. Включённые каналы складываются в один, и собеседники слышат их вместе.")
+      : tr("Включённые каналы складываются в один, и собеседники слышат их вместе. Чтобы увидеть, в каком из них ваш микрофон, нажмите «Послушать себя».");
+    rows.forEach(({ meter }, index) => (meter.style.transform = `scaleX(${got.open ? Math.min(1, got.peaks[index] ?? 0) : 0})`));
   };
   let timer = 0;
-  const stop = () => { clearInterval(timer); timer = 0; };
-  const start = () => { stop(); look(); timer = setInterval(look, 120); };
+  let turn = 0;
+  const stop = () => { clearTimeout(timer); turn++; };
+  const start = () => {
+    stop();
+    const mine = turn;
+    const step = async () => {
+      await look();
+      // Закрытому микрофону показывать нечего, и спрашивать о нём часто незачем.
+      if (mine === turn) timer = setTimeout(step, now?.open ? 120 : 1000);
+    };
+    step();
+  };
   return { host, start, stop };
 }

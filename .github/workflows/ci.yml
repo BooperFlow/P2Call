@@ -117,6 +117,11 @@ jobs:
       - run: cargo test
         env:
           RUST_LOG: p2c_core=debug
+      - name: Каналы звуковых карт и звук одной программы
+        run: |
+          sudo apt-get install -yq --no-install-recommends pipewire pipewire-bin pipewire-pulse wireplumber > /dev/null
+          .github/sound-cards.sh cargo test -p p2c-audio --test cards
+          .github/sound-cards.sh cargo test -p p2c-audio --lib app_sound
       - run: cargo build -p p2call --features custom-protocol
       - run: .github/setup-tools.sh
       # Сборщик пакетов предъявляет свои требования, и узнавать о них на выпуске поздно.

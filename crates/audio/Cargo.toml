@@ -17,7 +17,8 @@ tract-onnx = "0.22"
 tract-pulse = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cpal = { version = "0.18.2", features = ["pulseaudio"] }
+cpal = "0.18.2"
+futures = { version = "0.3", default-features = false, features = ["executor"] }
 pulseaudio = "0.3.2"
 
 [target.'cfg(not(any(target_os = "linux", target_os = "android")))'.dependencies]
@@ -33,6 +34,10 @@ rtrb = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
 
 [dev-dependencies]
 tracing-subscriber = "0.3"

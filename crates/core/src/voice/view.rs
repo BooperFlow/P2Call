@@ -93,6 +93,7 @@ impl Room {
                 muted: line.is_some_and(|(_, link)| link.muted),
                 camera: line.filter(|(_, link)| link.video).map(|(id, _)| frames(id)),
                 live: peer.live,
+                only_sound: peer.live && peer.only_sound,
                 stream: find(Kind::Watch)
                     .filter(|(_, link)| link.up())
                     .map(|(id, link)| if link.packed { format!("p{id}") } else { frames(id) }),
@@ -116,6 +117,7 @@ impl Room {
             deafened: self.deafened,
             camera: self.camera.clone(),
             stream: self.stream.is_some(),
+            only_sound: self.only_sound(),
             viewers: self
                 .links
                 .values()
@@ -254,6 +256,7 @@ mod tests {
             muted: false,
             camera: None,
             live,
+            only_sound: false,
             stream: None,
             watching: false,
         }
@@ -272,6 +275,7 @@ mod tests {
             deafened: false,
             camera: None,
             stream: false,
+            only_sound: false,
             viewers: 0,
             sending: None,
             people: people.iter().map(|(device, live)| person(device, *live)).collect(),

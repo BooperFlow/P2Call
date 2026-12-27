@@ -32,6 +32,7 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
         current = WeakReference(this)
         hideScreen()
+        dress(Edges.last(this))
 
         permissions = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
@@ -64,7 +65,8 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         this.webView = webView
-        webView.setBackgroundColor(getColor(R.color.background))
+        // Пока страница не готова, виден цвет прошлого раза.
+        webView.setBackgroundColor(Edges.last(this).top)
         webView.isVerticalScrollBarEnabled = false
         webView.overScrollMode = View.OVER_SCROLL_NEVER
     }
@@ -129,11 +131,12 @@ class MainActivity : TauriActivity() {
         if (keepScreenOn) window.addFlags(flag) else window.clearFlags(flag)
     }
 
-    /** Тема приложения может спорить с темой телефона: значки системы должны быть видны на ней. */
-    fun barsOn(light: Boolean) {
+    /** Полосы системы — цвета приложения, а значки на них такие, чтобы их было видно. */
+    internal fun dress(edges: Edges) {
+        window.setBackgroundDrawable(edges)
         val bars = WindowCompat.getInsetsController(window, window.decorView)
-        bars.isAppearanceLightStatusBars = light
-        bars.isAppearanceLightNavigationBars = light
+        bars.isAppearanceLightStatusBars = edges.lightTop
+        bars.isAppearanceLightNavigationBars = edges.lightBottom
     }
 
     /** Снимок экрана и список недавних покажут пустоту. */

@@ -1,6 +1,6 @@
 // Окошки: люди, серверы, шифрование и стрим.
 
-import { h, icon, tool } from "./dom.js";
+import { appear, h, icon, tool } from "./dom.js";
 import { crestPart, face, lookPart, showFace } from "./faces.js";
 import { appearance } from "./look.js";
 import { volume } from "./tiles.js";
@@ -391,16 +391,44 @@ export function baseCard(id) {
 
 let starting = false;
 
+/** Чей звук отдавать: всего компьютера или одной программы. Пока окошко открыто, список свежий. */
+function soundChoice(sounds, chosen) {
+  const whole = () => (app.platform === "android" ? tr("Звук всех приложений") : tr("Весь звук компьютера"));
+  let list = sounds;
+  let search = "";
+  const title = (one) => (one.is_default ? whole() : one.name);
+  const select = h("select", { onchange: () => { chosen = select.value; } });
+  const rows = h("div.choices.many", { role: "radiogroup", "aria-label": tr("Чей звук передавать") });
+  const find = h("input", { type: "text", placeholder: tr("Найти приложение"), "aria-label": tr("Найти приложение"), autocomplete: "off", spellcheck: false, oninput: () => { search = find.value.trim().toLowerCase(); draw(); } });
+  const alone = h("p.soft.small", tr("Включите в программе музыку или видео, и она появится в этом списке."));
+  function draw() {
+    // Выбранная программа могла замолчать, но выбор остаётся: зазвучит — услышат.
+    select.replaceChildren(...[["", tr("Без звука")], ...list.map((one) => [one.id, title(one)])].map(([value, label]) => h("option", { value, selected: value === chosen }, label)));
+    rows.replaceChildren(...list.filter((one) => one.is_default || !search || one.name.toLowerCase().includes(search)).map((one) => h("button.choice", { type: "button", role: "radio", "aria-checked": String(one.id === chosen), onclick: () => { chosen = one.id; draw(); } }, title(one))));
+    find.hidden = list.length < 12;
+    alone.hidden = list.length > 1;
+  }
+  const fresh = (next) => {
+    const kept = list.find((one) => one.id === chosen);
+    const all = kept && !next.some((one) => one.id === chosen) ? [...next, kept] : next;
+    if (JSON.stringify(all) === JSON.stringify(list) || document.activeElement === select) return;
+    list = all;
+    draw();
+  };
+  draw();
+  return { select, rows: [find, rows, alone], fresh, get: () => chosen, set: (id) => { chosen = id; draw(); } };
+}
+
 export async function startStream() {
   if (starting) return;
   starting = true;
   const [found, known, sound] = await Promise.all([please("screens"), please("settings"), please("sound")]).finally(() => (starting = false));
   if (!found || !known || !sound) return;
   const options = known.value;
-  const { screens } = found.value;
-  if (!screens.length) return notice(app.platform === "linux" ? tr("Показ экрана работает только в сеансе Wayland: его выбирают на экране входа в систему") : tr("Показать экран не получится: система не дала ни одного источника"), true);
-  const loopback = found.value.sound;
-  let chosen = screens[0].id;
+  const { screens, sounds } = found.value;
+  const blind = app.platform === "linux" ? tr("Показ экрана работает только в сеансе Wayland: его выбирают на экране входа в систему") : tr("Показать экран не получится: система не дала ни одного источника");
+  if (!screens.length && !sounds.length) return notice(blind, true);
+  let chosen = screens[0]?.id;
   const choices = h("div.choices.many", screens.map((screen) => h("button.choice", {
     type: "button", "aria-pressed": String(screen.id === chosen),
     onclick: (event) => {
@@ -409,14 +437,34 @@ export async function startStream() {
     },
   }, screen.name)));
   const quality = h("select", sound.value.qualities.map((one) => h("option", { value: one.value, selected: one.value === options.quality }, one.label)));
-  const audio = h("input", { type: "checkbox", checked: options.stream_sound });
-  form(tr("Показать экран"), [
-    choices,
-    h("label.field", tr("Качество"), quality),
-    loopback && h("label.check", audio, tr("Передавать звук компьютера")),
-    h("p.soft.small", tr("Каждый зритель получает видео прямо от вас. Чем их больше, тем сильнее нагрузка на компьютер и интернет.")),
+  const heard = soundChoice(sounds, options.stream_sound ? sounds[0]?.id ?? "" : "");
+  let silent = !screens.length;
+  const picture = h("div.stack", choices, h("label.field", tr("Качество"), quality), sounds.length > 0 && h("label.field", tr("Звук"), heard.select),
+    h("p.soft.small", tr("Каждый зритель получает видео прямо от вас. Чем их больше, тем сильнее нагрузка на компьютер и интернет.")));
+  const audio = h("div.stack", heard.rows, h("p.soft.small", app.platform === "android"
+    ? tr("Android спросит разрешение на запись экрана: без него звук не отдать. Картинку никто не увидит. Некоторые приложения записывать свой звук запрещают.")
+    : tr("Картинку никто не увидит. Голоса из разговора в стрим не попадают.")));
+  const modes = h("div.choices.modes", { role: "radiogroup", "aria-label": tr("Что показывать") }, [[false, "screen", tr("Экран")], [true, "voice", tr("Только звук")]].map(([only, picture, title]) =>
+    h("button.choice", { type: "button", role: "radio", data: { only: String(only) }, onclick: () => turn(only) }, icon(picture), title)));
+  function turn(only) {
+    const other = only ? audio : picture;
+    if (other.hidden) appear(other);
+    silent = only;
+    [picture.hidden, audio.hidden] = [only, !only];
+    [...modes.children].forEach((one) => one.setAttribute("aria-checked", String(one.dataset.only === String(only))));
+    if (only && !heard.get()) heard.set(sounds[0].id);
+  }
+  turn(silent);
+  const dialog = form(tr("Начать стрим"), [
+    screens.length > 0 && sounds.length > 0 ? modes : !screens.length && h("p.soft", blind),
+    picture, audio,
   ], tr("Начать стрим"), async () => {
-    await ask("set_settings", { settings: { ...options, quality: quality.value, stream_sound: audio.checked } });
-    await ask("stream", { request: { device: chosen, quality: quality.value, sound: loopback && audio.checked ? loopback.id : null } });
+    const id = heard.get() || null;
+    if (!silent) await ask("set_settings", { settings: { ...options, quality: quality.value, stream_sound: Boolean(id) } });
+    await ask("stream", { request: { device: silent ? null : chosen, quality: quality.value, sound: id } });
   });
+  // На телефоне в списке все приложения, а не только те, что звучат, и меняться ему незачем.
+  if (app.platform === "android" || !sounds.length) return;
+  const timer = setInterval(() => ask("sounds").then(heard.fresh, () => {}), 2000);
+  dialog.addEventListener("close", () => clearInterval(timer));
 }

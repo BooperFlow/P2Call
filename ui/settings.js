@@ -4,7 +4,8 @@ import { h, icon, languages, tool } from "./dom.js";
 import { baseCard, button, lockForm, newBase, open } from "./dialogs.js";
 import { channels, equalizer } from "./equalizer.js";
 import { face } from "./faces.js";
-import { lookButton } from "./look.js";
+import { brush } from "./brush.js";
+import { looks } from "./look.js";
 import { app, badge, copied, notice, please } from "./app.js";
 import { openCard } from "./open.js";
 import { locale, tr } from "./words.js";
@@ -29,7 +30,8 @@ let opening = false;
 /** Раздел, на котором остановились в прошлый раз. */
 let last = "accounts";
 
-export async function settings() {
+/** `at` — раздел, который открыть сразу. */
+export async function settings(at) {
   const android = app.platform === "android";
   // Второе нажатие, пока окошко готовится, открыло бы ещё одно.
   if (opening) return;
@@ -127,15 +129,21 @@ export async function settings() {
 
   let testing = false;
   let closed = false;
-  const bar = h("i");
-  const onLevel = ({ detail }) => (bar.style.transform = `scaleX(${testing ? Math.min(1, detail.output) : 0})`);
-  const test = button(tr("Послушать себя"), async () => {
-    if (!(await please("mic_test", { on: !testing }))) return;
-    testing = !testing;
-    // Настройки могли закрыть, пока микрофон включался.
-    if (closed && testing) return void please("mic_test", { on: false });
-    test.textContent = testing ? tr("Остановить проверку") : tr("Послушать себя");
-  });
+  // Проверка нужна и там, где микрофон выбирают, и там, где сводят его каналы.
+  const tests = [];
+  const onLevel = ({ detail }) => tests.forEach(({ bar }) => (bar.style.transform = `scaleX(${testing ? Math.min(1, detail.output) : 0})`));
+  const tester = () => {
+    const bar = h("i");
+    const test = button(tr("Послушать себя"), async () => {
+      if (!(await please("mic_test", { on: !testing }))) return;
+      testing = !testing;
+      // Настройки могли закрыть, пока микрофон включался.
+      if (closed && testing) return void please("mic_test", { on: false });
+      tests.forEach((one) => (one.test.textContent = testing ? tr("Остановить проверку") : tr("Послушать себя")));
+    });
+    tests.push({ bar, test });
+    return h("div.row", test, h("div.meter.grow", { "aria-hidden": "true" }, bar));
+  };
   document.addEventListener("level", onLevel);
 
   const update = h("div.stack");
@@ -183,19 +191,21 @@ export async function settings() {
   carried();
   const part = (title, ...parts) => h("section", title && h("h3", title), parts);
   const close = () => dialog.close();
+  // Красят само приложение, поэтому настройки уходят с дороги, а потом возвращаются.
+  const outfit = looks(options.design, () => { close(); brush(() => document.querySelector("dialog[open]") || settings("look")); });
 
   const pages = [
     ["accounts", "people", tr("Аккаунты"), [part(null, bases, h("div.actions", button(tr("Подключить ещё одну базу"), () => { close(); newBase(); })))]],
-    ["look", "brush", tr("Оформление"), [part(null, lookButton(close), languages())]],
+    ["look", "brush", tr("Оформление"), [outfit.host, part(tr("Язык"), languages())]],
     ["mic", "mic", tr("Микрофон"), [
       part(null, !android && later(please("devices"), wait(tr("Микрофон")), (devices) => device(tr("Микрофон"), devices?.inputs ?? [], "input")),
-        h("div.row", test, h("div.meter.grow", { "aria-hidden": "true" }, bar))),
+        tester()),
       part(tr("Обработка голоса"), presetList, fine)]],
     ["sound", "ear", tr("Звук"), [
       part(null, !android && later(please("devices"), wait(tr("Наушники или колонки")), (devices) => device(tr("Наушники или колонки"), devices?.outputs ?? [], "output")),
         range(tr("Общая громкость"), audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 })),
       part(tr("Звуки действий"), cueSettings())]],
-    ["tone", "tone", tr("Эквалайзер"), [part(tr("Эквалайзер микрофона"), voiceTone.part), part(tr("Эквалайзер наушников"), heardTone.part), !android && part(tr("Каналы звуковой карты"), mixing.host)]],
+    ["tone", "tone", tr("Эквалайзер"), [part(tr("Эквалайзер микрофона"), voiceTone.part), part(tr("Эквалайзер наушников"), heardTone.part), !android && part(tr("Каналы звуковой карты"), tester(), mixing.host)]],
     ["stream", "screen", tr("Стримы"), [
       !android && part(tr("Свой стрим"),
         pick(tr("Качество"), sound.value.qualities.map((one) => [one.value, one.label]), options.quality, (value) => { options.quality = value; save(); }),
@@ -244,6 +254,7 @@ export async function settings() {
     }
     dialog.classList.toggle("deeper", Boolean(now));
     heading.textContent = now && narrow.matches ? now.title : tr("Настройки");
+    if (now !== from) outfit.back();
     if (now && now !== from) holder.scrollTop = 0;
     (now?.id ?? from?.id) === "tone" && now && !android ? mixing.start() : mixing.stop();
     // Клавиатура и чтец с экрана остаются там, где человек нажал.
@@ -259,6 +270,7 @@ export async function settings() {
       window.removeEventListener("p2call-back", stepBack, true);
       closed = true;
       mixing.stop();
+      outfit.stop();
       if (testing) please("mic_test", { on: false });
     },
   });
@@ -269,11 +281,12 @@ export async function settings() {
   narrow.addEventListener("change", turned);
   // Кнопка «назад» телефона сначала возвращает к списку разделов.
   const stepBack = (event) => {
-    if (!narrow.matches || !dialog.classList.contains("deeper") || [...document.querySelectorAll("dialog[open]")].at(-1) !== dialog) return;
+    if ([...document.querySelectorAll("dialog[open]")].at(-1) !== dialog) return;
+    const inside = narrow.matches && dialog.classList.contains("deeper");
+    if (!outfit.back() && !(inside && (show(null), true))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    show(null);
   };
   window.addEventListener("p2call-back", stepBack, true);
-  if (!narrow.matches) show(pages.some((one) => one.id === last) ? last : pages[0].id);
+  if (at || !narrow.matches) show([at, last].find((id) => pages.some((one) => one.id === id)) ?? pages[0].id);
 }

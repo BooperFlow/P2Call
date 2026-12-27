@@ -18,6 +18,12 @@ pub struct MicChannels {
     pub mix: Vec<f32>,
     /// Пик каждого канала с прошлого вопроса, 0..1.
     pub peaks: Vec<f32>,
+    /// Подписи каналов. Пустая — у канала есть только номер.
+    pub names: Vec<String>,
+    /// Сколько первых каналов берём, пока своей смеси нет; остальные — соседние входы карты.
+    pub own: usize,
+    /// Открыт ли микрофон сейчас: у закрытого пиков нет.
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,8 +37,6 @@ pub struct AudioDevice {
 pub struct AudioDevices {
     pub inputs: Vec<AudioDevice>,
     pub outputs: Vec<AudioDevice>,
-    /// Источники системного звука для стрима.
-    pub loopbacks: Vec<AudioDevice>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

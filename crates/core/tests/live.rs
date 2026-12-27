@@ -450,7 +450,7 @@ async fn private_call_with_a_stream() {
     picture.resize(picture.len() * 3 / 2, 128);
     std::fs::write(&file, picture.repeat(120)).unwrap();
     let device = format!("file:{}", file.display());
-    let request = StreamRequest { device, quality: Default::default(), sound: None };
+    let request = StreamRequest { device: Some(device), ..Default::default() };
     a.core.voice().stream(Some(request)).await.unwrap();
     let watching = |state: &View| {
         state.call.as_ref().is_some_and(|c| c.people.iter().any(|p| p.stream.is_some()))
@@ -491,6 +491,25 @@ async fn private_call_with_a_stream() {
         s.call.as_ref().is_some_and(|c| c.people[0].stream.is_none())
     })
     .await;
+
+    // Стрим без картинки: слушатель о ней и не спрашивает.
+    let nothing = a.core.voice().stream(Some(StreamRequest::default())).await;
+    assert!(nothing.is_err(), "стрим ни о чём");
+    b.core.voice().light(true, 100);
+    let sound = Some("app:никто".to_owned());
+    a.core.voice().stream(Some(StreamRequest { sound, ..Default::default() })).await.unwrap();
+    let listening = |s: &View| {
+        let one = s.call.as_ref().map(|call| &call.people[0]);
+        one.is_some_and(|p| p.live && p.only_sound && p.stream.is_some())
+    };
+    b.until("стрим звука", listening).await;
+    a.until("слушатель", |s| {
+        s.call.as_ref().is_some_and(|c| c.only_sound && c.viewers == 1 && c.sending.is_none())
+    })
+    .await;
+    b.core.voice().light(false, 0);
+    a.core.voice().stream(None).await.unwrap();
+    b.until("конец звука", |s| s.call.as_ref().is_some_and(|c| !c.people[0].live)).await;
 
     a.core.voice().hang_up().await;
     b.until("конец разговора", |state| state.call.is_none()).await;
@@ -641,7 +660,7 @@ async fn server_with_text_and_voice_channels() {
     let file = a.dir.join("frames.yuv");
     std::fs::File::create(&file).unwrap().set_len(1280 * 720 * 3 / 2 * 30 * 60).unwrap();
     let device = format!("file:{}", file.display());
-    let request = StreamRequest { device, quality: Default::default(), sound: None };
+    let request = StreamRequest { device: Some(device), ..Default::default() };
     a.core.voice().stream(Some(request)).await.unwrap();
     let live = |state: &View| {
         let people = state.call.iter().flat_map(|call| &call.people);
@@ -1173,7 +1192,7 @@ async fn the_media_server_hosts_a_stream() {
     let file = a.dir.join("frames.yuv");
     std::fs::File::create(&file).unwrap().set_len(1280 * 720 * 3 / 2 * 30 * 60).unwrap();
     let device = format!("file:{}", file.display());
-    let request = StreamRequest { device, quality: Default::default(), sound: None };
+    let request = StreamRequest { device: Some(device), ..Default::default() };
     a.core.voice().stream(Some(request)).await.unwrap();
     for app in [&b, &c] {
         let live = |state: &View| {

@@ -143,8 +143,8 @@ object Notifier {
     }
 
     @JvmStatic
-    fun barsOn(light: Boolean) {
-        mainThread.post { MainActivity.current?.get()?.barsOn(light) }
+    fun barsOn(top: Int, bottom: Int) {
+        mainThread.post { Edges.remember(app, top, bottom) }
     }
 
     /** Окна может ещё не быть: тогда запрет подхватит оно само, когда откроется. */

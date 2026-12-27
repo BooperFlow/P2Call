@@ -2,7 +2,8 @@
 //!
 //! Монитор колонок отдаёт всё сразу, и голоса из звонка тоже. Поэтому записываем по отдельности
 //! каждую программу, которая сейчас звучит, а себя пропускаем. PulseAudio и PipeWire понимают
-//! это одинаково: такой записью пользуется обычный микшер громкости.
+//! это одинаково: такой записью пользуется обычный микшер громкости. Можно записать и одну из
+//! программ.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
@@ -43,16 +44,17 @@ pub struct AppSound {
 }
 
 impl AppSound {
-    /// `failed` зовут, если звуковой сервер пропал.
+    /// `only` — название единственной нужной программы из [`programs`]. `failed` зовут, если
+    /// звуковой сервер пропал.
     pub fn start(
+        only: Option<String>,
         deliver: impl FnMut(&[f32]) + Send + 'static,
         failed: impl FnOnce() + Send + 'static,
     ) -> Result<Self> {
-        let own = std::process::id();
-        let path = pulseaudio::socket_path_from_env().context("звуковой сервер не найден")?;
-        let socket = UnixStream::connect(path).context("звуковой сервер не отвечает")?;
+        let socket = connect()?;
         let queues = Queues::default();
-        let mut listener = Listener::greet(socket.try_clone()?, own, queues.clone())?;
+        let mut listener = Listener::greet(socket.try_clone()?, only, queues.clone())?;
+        listener.watch()?;
         let stop = Arc::new(AtomicBool::new(false));
 
         let stopped = stop.clone();
@@ -88,6 +90,17 @@ impl Drop for AppSound {
             }
         }
     }
+}
+
+fn connect() -> Result<UnixStream> {
+    let path = pulseaudio::socket_path_from_env().context("звуковой сервер не найден")?;
+    UnixStream::connect(path).context("звуковой сервер не отвечает")
+}
+
+/// Названия программ, которые сейчас звучат или стоят на паузе.
+pub fn programs() -> Result<Vec<String>> {
+    let mut listener = Listener::greet(connect()?, None, Queues::default())?;
+    listener.programs()
 }
 
 /// Складывает программы вместе и отдаёт по 10 мс.
@@ -143,29 +156,45 @@ enum Asked {
     Record(u32),
 }
 
+/// Что известно о хозяине звука.
+#[derive(Default, Clone)]
+struct Owner {
+    processes: Vec<u32>,
+    name: Option<String>,
+}
+
+impl Owner {
+    fn of(about: &pulse::Props) -> Self {
+        Self { processes: processes(about), name: name(about) }
+    }
+}
+
 /// Следит, какие программы звучат, и записывает каждую.
 struct Listener {
     reader: BufReader<UnixStream>,
     version: u16,
     own: u32,
+    /// Записывать только эту программу.
+    only: Option<String>,
     next: u32,
     asked: HashMap<u32, Asked>,
-    /// Подключение к серверу → процесс: сам звук не всегда говорит, чей он.
-    owners: HashMap<u32, Vec<u32>>,
+    /// Подключение к серверу → чьё оно: сам звук не всегда это говорит.
+    owners: HashMap<u32, Owner>,
     /// Программа → её запись; пусто — запись ещё открывается.
     records: BTreeMap<u32, Option<u32>>,
     queues: Queues,
 }
 
 impl Listener {
-    fn greet(socket: UnixStream, own: u32, queues: Queues) -> Result<Self> {
+    fn greet(socket: UnixStream, only: Option<String>, queues: Queues) -> Result<Self> {
         // Зависший сервер не должен повесить и нас.
         socket.set_read_timeout(Some(PATIENCE))?;
         socket.set_write_timeout(Some(PATIENCE))?;
         let mut this = Self {
             reader: BufReader::new(socket),
             version: pulse::MAX_VERSION,
-            own,
+            own: std::process::id(),
+            only,
             next: 0,
             asked: HashMap::new(),
             owners: HashMap::new(),
@@ -187,11 +216,33 @@ impl Listener {
         about.set(Prop::ApplicationProcessId, CString::new(std::process::id().to_string())?);
         this.send(&Command::SetClientName(about))?;
         pulse::read_reply_message::<pulse::SetClientNameReply>(&mut this.reader, this.version)?;
-        this.send(&Command::Subscribe(pulse::SubscriptionMask::SINK_INPUT))?;
-        pulse::read_ack_message(&mut this.reader)?;
-        this.reader.get_ref().set_read_timeout(None)?;
-        this.ask_apps()?;
         Ok(this)
+    }
+
+    /// Дальше сервер сам говорит обо всех переменах.
+    fn watch(&mut self) -> Result<()> {
+        self.send(&Command::Subscribe(pulse::SubscriptionMask::SINK_INPUT))?;
+        pulse::read_ack_message(&mut self.reader)?;
+        self.reader.get_ref().set_read_timeout(None)?;
+        self.ask_apps()
+    }
+
+    fn programs(&mut self) -> Result<Vec<String>> {
+        self.send(&Command::GetClientInfoList)?;
+        let (_, clients) = pulse::read_reply_message(&mut self.reader, self.version)?;
+        self.know(clients);
+        self.send(&Command::GetSinkInputInfoList)?;
+        let (_, apps) =
+            pulse::read_reply_message::<pulse::SinkInputInfoList>(&mut self.reader, self.version)?;
+        let mut names: Vec<_> = apps.iter().filter_map(|app| self.foreign(app)?.name).collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        Ok(names)
+    }
+
+    fn know(&mut self, clients: pulse::ClientInfoList) {
+        let owner = |client: pulse::ClientInfo| (client.index, Owner::of(&client.props));
+        self.owners = clients.into_iter().map(owner).collect();
     }
 
     fn send(&mut self, command: &Command) -> Result<u32> {
@@ -258,8 +309,7 @@ impl Listener {
             Some(Asked::Owners) => {
                 let (_, clients) =
                     pulse::read_reply_message::<pulse::ClientInfoList>(&mut frame, self.version)?;
-                let owner = |client: pulse::ClientInfo| (client.index, processes(&client.props));
-                self.owners = clients.into_iter().map(owner).collect();
+                self.know(clients);
                 Ok(())
             }
             Some(Asked::Apps) => {
@@ -315,14 +365,23 @@ impl Listener {
     }
 
     fn wanted(&self, app: &pulse::SinkInputInfo) -> bool {
+        let Some(owner) = self.foreign(app).filter(|_| !app.muted) else { return false };
+        self.only.is_none() || self.only == owner.name
+    }
+
+    /// Чей это звук; `None` — наш собственный или ничей.
+    fn foreign(&self, app: &pulse::SinkInputInfo) -> Option<Owner> {
         // Звук, который система сама перекладывает с места на место, уже есть у своей
         // программы. К тому же в нём могли бы оказаться и мы.
         let passed_on = app.props.get_bytes(c"node.link-group").is_some()
             || (app.client_index.is_none() && app.owner_module_index.is_some());
-        let owner = app.client_index.and_then(|client| self.owners.get(&client));
-        let mut known = processes(&app.props);
-        known.extend(owner.into_iter().flatten());
-        !app.muted && !passed_on && !known.into_iter().any(|process| descends(process, self.own))
+        let mut known = Owner::of(&app.props);
+        if let Some(client) = app.client_index.and_then(|client| self.owners.get(&client)) {
+            known.processes.extend(&client.processes);
+            known.name = known.name.or_else(|| client.name.clone());
+        }
+        let ours = known.processes.iter().any(|process| descends(*process, self.own));
+        (!passed_on && !ours).then_some(known)
     }
 
     /// Запись больше не нужна; `alive` — на сервере она ещё есть.
@@ -376,6 +435,26 @@ fn processes(about: &pulse::Props) -> Vec<u32> {
     names.into_iter().flatten().filter_map(number).collect()
 }
 
+/// Как назвать программу. Многие называются именем своего движка, и тогда понятнее имя файла.
+fn name(about: &pulse::Props) -> Option<String> {
+    let text = |prop: Prop| {
+        let text = String::from_utf8_lossy(about.get(prop)?);
+        let text = text.trim_end_matches('\0').trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    };
+    let (name, file) = (text(Prop::ApplicationName), text(Prop::ApplicationProcessBinary));
+    let (Some(name), Some(file)) = (name.clone(), file.clone()) else { return name.or(file) };
+    let (lower, short) = (name.to_lowercase(), file.to_lowercase());
+    let start = short.split(['-', '.', '_']).next().unwrap_or(&short);
+    // Программы Windows запускает Wine, и файл у них всех один.
+    let clear = lower.contains(start) || short.starts_with("wine") || lower.ends_with(".exe");
+    if clear {
+        return Some(name);
+    }
+    let mut letters = file.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect())
+}
+
 /// Сам ли это процесс `own` или его потомок: окно рисует и озвучивает отдельный процесс.
 fn descends(mut process: u32, own: u32) -> bool {
     for _ in 0..32 {
@@ -411,6 +490,22 @@ mod tests {
         assert!(!descends(1, own) && !descends(own, child.id()));
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn programs_are_called_as_people_know_them() {
+        let called = |name: &str, file: &str| {
+            let mut about = pulse::Props::new();
+            about.set(Prop::ApplicationName, CString::new(name).unwrap());
+            about.set(Prop::ApplicationProcessBinary, CString::new(file).unwrap());
+            super::name(&about).unwrap()
+        };
+        assert_eq!(called("Firefox", "firefox-bin"), "Firefox");
+        assert_eq!(called("Google Chrome", "chrome"), "Google Chrome");
+        assert_eq!(called("Chromium", "spotify"), "Spotify");
+        assert_eq!(called("WEBRTC VoiceEngine", "Discord"), "Discord");
+        assert_eq!(called("Game.exe", "wine64-preloader"), "Game.exe");
+        assert_eq!(super::name(&pulse::Props::new()), None);
     }
 
     #[test]
@@ -462,24 +557,55 @@ mod tests {
     }
 
     /// Звук прямо из нашего процесса, как голоса в звонке.
-    fn play_ourselves(hz: f32) -> cpal::Stream {
-        use cpal::traits::{DeviceTrait, StreamTrait};
-        let device = crate::devices::find(None, false).unwrap();
-        let config = cpal::StreamConfig {
-            channels: 2,
-            sample_rate: SAMPLE_RATE,
-            buffer_size: cpal::BufferSize::Fixed(FRAME as u32),
-        };
+    fn play_ourselves(hz: f32) -> crate::pulse::Stream {
+        let client = crate::pulse::client().unwrap();
+        let mut sink = crate::pulse::find_output(&client, None).unwrap();
+        sink.sample_spec.sample_rate = SAMPLE_RATE;
+        let channels = usize::from(sink.channel_map.num_channels());
         let mut i = 0;
-        let fill = move |data: &mut [f32], _: &_| {
-            for pair in data.chunks_mut(2) {
-                pair.fill(tone(hz, i));
+        let fill = move |data: &mut [f32]| {
+            for group in data.chunks_mut(channels) {
+                group.fill(tone(hz, i));
                 i = (i + 1) % SAMPLE_RATE;
             }
         };
-        let stream = device.build_output_stream(config, fill, |_| {}, None).unwrap();
-        stream.play().unwrap();
-        stream
+        crate::pulse::play(&client, &sink, fill, |error| panic!("{error}")).unwrap()
+    }
+
+    /// Из двух чужих программ слышна только выбранная. Запускать через .github/sound-cards.sh.
+    #[test]
+    fn one_program_is_picked_out() {
+        if std::env::var_os("P2CALL_CARDS").is_none() {
+            return;
+        }
+        const WANTED: f32 = 440.0;
+        const OTHER: f32 = 1000.0;
+        let run =
+            "pw-play -P \"{ application.name = \\\"$1\\\" }\" \"$0\" >/dev/null 2>&1 & echo $!";
+        let programs = [(WANTED, "Плеер"), (OTHER, "Игра")].map(|(hz, name)| {
+            let file = file(hz);
+            let started = Run::new("sh").args(["-c", run]).arg(&file).arg(name).output().unwrap();
+            (file, String::from_utf8(started.stdout).unwrap().trim().to_owned())
+        });
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(super::programs().unwrap(), ["Игра", "Плеер"]);
+
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let sink = heard.clone();
+        let deliver = move |frame: &[f32]| sink.lock().extend(frame.iter().step_by(2));
+        let only = Some("Плеер".to_owned());
+        let capture = AppSound::start(only, deliver, || panic!("звуковой сервер пропал")).unwrap();
+        thread::sleep(Duration::from_secs(2));
+        drop(capture);
+        let sound = std::mem::take(&mut *heard.lock());
+        assert!(sound.len() > SAMPLE_RATE as usize, "записано {}", sound.len());
+        let end = &sound[sound.len() - SAMPLE_RATE as usize / 2..];
+        let [wanted, other] = [WANTED, OTHER].map(|hz| purity(end, hz));
+        assert!(wanted > 0.9 && other < 0.001, "нужное {wanted:.3}, лишнее {other:.5}");
+        for (file, process) in programs {
+            let _ = Run::new("kill").arg(process).status();
+            std::fs::remove_file(file).unwrap();
+        }
     }
 
     /// Нужны PipeWire и pw-play. Тоны тихие, но на несколько секунд звук слышен.
@@ -500,7 +626,7 @@ mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let sink = heard.clone();
         let deliver = move |frame: &[f32]| sink.lock().extend(frame.iter().step_by(2));
-        let capture = AppSound::start(deliver, || panic!("звуковой сервер пропал")).unwrap();
+        let capture = AppSound::start(None, deliver, || panic!("звуковой сервер пропал")).unwrap();
         thread::sleep(Duration::from_secs(3));
         let sound = std::mem::take(&mut *heard.lock());
         assert!(sound.len() > SAMPLE_RATE as usize, "записано {}", sound.len());

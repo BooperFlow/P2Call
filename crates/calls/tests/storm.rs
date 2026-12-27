@@ -6,7 +6,7 @@ mod side;
 
 use std::time::Duration;
 
-use p2c_audio::{AudioCallbacks, AudioEngine, computer_sound, list_devices};
+use p2c_audio::{AudioCallbacks, AudioEngine, list_devices, sounds};
 use p2c_calls::*;
 use p2c_shared::AudioSettings;
 use tokio::time::{Instant, sleep, timeout};
@@ -39,7 +39,7 @@ async fn streams_come_and_go() {
         let screen = CallEngine::screens().await.unwrap().remove(0);
         let input = VideoInput { device: screen.id, size: FULL };
         a.engine.start_capture(Capture::Screen, &input).await.unwrap();
-        audio.set_system_capture(computer_sound().map(|sound| sound.id));
+        audio.set_system_capture(sounds().into_iter().next().map(|sound| sound.id));
         let links = [10 + round * 2, 11 + round * 2];
         for link in links {
             let stream = Tracks { stereo: true, video: Some(Video::Frames(FULL)) };

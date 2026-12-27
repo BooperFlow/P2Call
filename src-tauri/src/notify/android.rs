@@ -64,10 +64,10 @@ pub async fn ring_screen(ask: bool) -> Result<bool> {
     .await
 }
 
-/// Светлая ли у приложения тема: от этого зависит цвет системных значков поверх него.
-pub async fn bars_on(light: bool) -> Result<()> {
+/// Красит полосы системы под цвет приложения у верхнего и нижнего края.
+pub async fn bars_on(top: i32, bottom: i32) -> Result<()> {
     JAVA.call(move |env, class| {
-        env.call_static_method(class, "barsOn", "(Z)V", &[light.into()])?.v()
+        env.call_static_method(class, "barsOn", "(II)V", &[top.into(), bottom.into()])?.v()
     })
     .await
 }

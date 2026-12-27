@@ -67,7 +67,8 @@ impl Room {
             Hosting::Later(when) => Instant::now() >= when,
             _ => false,
         };
-        if !SHARES || !ready || self.stream.is_none() || !self.channel() {
+        // Один звук весит мало, и медиасервер ему не нужен.
+        if !SHARES || !ready || self.own_video().is_none() || !self.channel() {
             return;
         }
         if self.sharing == Sharing::Broken {

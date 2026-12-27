@@ -31,7 +31,7 @@ fn main() {
         },
     );
     engine.set_in_call(true);
-    engine.set_system_capture(devices.loopbacks.first().map(|d| d.id.clone()));
+    engine.set_system_capture(p2c_audio::sounds().first().map(|d| d.id.clone()));
     std::thread::sleep(Duration::from_secs(2));
     println!(
         "за 2 с при открытом микрофоне: голос {FRAMES:?}, система {SYSTEM:?}, уровни {LEVELS:?}"
