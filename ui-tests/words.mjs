@@ -82,7 +82,7 @@ const needed = new Set();
 for (const file of readdirSync("ui").filter((name) => name.endsWith(".js") && name !== "words.js")) {
   for (const { line, called, text } of strings(readFileSync(`ui/${file}`, "utf8"))) {
     if (called) needed.add(text);
-    else if (text.length > 1 && RUSSIAN.test(text) && !text.startsWith("https://")) wrong(`ui/${file}:${line}: «${text}» без tr`);
+    else if (text.length > 1 && RUSSIAN.test(text) && !text.startsWith("https://") && !text.startsWith("ёйцукен")) wrong(`ui/${file}:${line}: «${text}» без tr`);
   }
 }
 const languages = readdirSync("ui/words").map((name) => name.replace(".js", ""));

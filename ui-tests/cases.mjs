@@ -914,19 +914,38 @@ export default {
       await page.until("!document.querySelector('.list .item.fresh')");
       await page.click(".fold", "Не в сети");
       await page.until("[...document.querySelectorAll('.side .item, .beside .item')].some((e) => e.textContent.includes('Варя 3'))");
-      // Поиск находит людей, каналы и серверы, и всё можно сделать с клавиатуры.
-      await page.key("body", "k", { ctrlKey: true, code: "KeyK" });
-      await page.type(".switcher input", "алена 2");
-      await page.until("document.querySelector('.found .item[aria-selected=true]').textContent.includes('Алёна 25')");
-      await page.type(".switcher input", "клуб 1");
-      await page.key(".switcher input", "ArrowDown");
-      assert.match(await page.text(".found .item[aria-selected=true]"), /Клуб 10\s+Сервер/);
+      // Поиск находит людей, каналы и серверы прямо в списке, и всё можно сделать с клавиатуры.
+      const find = ".find input";
+      const chosen = ".found .item[aria-selected=true]";
+      await page.click(".tool[aria-label='Найти']");
+      await page.until("document.activeElement.matches('.find input') && !document.querySelector('.fold.server')");
+      await page.type(find, "алена 2");
+      await page.until(`document.querySelector("${chosen}")?.textContent.includes('Алёна 25')`);
+      assert.equal(await page.text(".found .item[aria-selected=true] mark"), "Алёна");
+      // Всё помещается в столбце, а поле не теряется при перерисовке.
+      assert.ok(await page.run(inside));
+      await page.run("void document.dispatchEvent(new Event('roomy'))");
+      assert.ok(await page.run("document.activeElement.matches('.find input') && document.activeElement.value === 'алена 2'"));
+      await page.type(find, "клуб 1");
+      await page.key(find, "ArrowDown");
+      assert.match(await page.text(chosen), /Клуб 10/);
+      assert.deepEqual(await page.run("[...document.querySelectorAll('.found h3')].map((e) => e.textContent)"), ["Серверы", "Каналы"]);
       await page.shot(`${name}-find`);
-      await page.type(".switcher input", "нет такого");
-      assert.match(await page.text(".found"), /Ничего не нашлось/);
-      await page.type(".switcher input", "борис");
-      await page.key(".switcher input", "Enter");
-      await page.until("!document.querySelector('dialog') && document.querySelector('.head').textContent.includes('Борис')");
+      // Не та раскладка и канал по имени сервера.
+      await page.type(find, ",jhbc");
+      await page.until(`document.querySelector("${chosen}")?.textContent.includes('Борис')`);
+      await page.type(find, "клуб 7 канал 3");
+      await page.until(`/канал 3\\s*Клуб 7/.test(document.querySelector("${chosen}")?.textContent)`);
+      await page.type(find, "нет такого");
+      assert.match(await page.text(".found"), /Ничего не нашлось[\s\S]*Написать человеку/);
+      await page.shot(`${name}-find-nothing`);
+      // Escape возвращает всё, как было.
+      await page.key(find, "Escape");
+      await page.until("!document.querySelector('.found') && document.querySelector('.fold.server')?.textContent === 'Клуб 10'");
+      await page.key("body", "k", { ctrlKey: true, code: "KeyK" });
+      await page.type(find, "борис");
+      await page.key(find, "Enter");
+      await page.until("!document.querySelector('.found') && document.querySelector('.head').textContent.includes('Борис')");
       // Раздел слева пошёл за разговором.
       assert.equal(await page.run("document.querySelector('.rail .home').getAttribute('aria-current')"), "true");
       assert.ok(await page.run(inside));

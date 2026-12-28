@@ -155,8 +155,15 @@ label.check:has(.switch:disabled) { opacity: 0.55; cursor: default; }
 .nav { flex: 1; min-height: 0; display: grid; grid-template-columns: 64px minmax(0, 1fr); }
 .column { min-height: 0; display: flex; flex-direction: column; }
 .nav-top { display: flex; align-items: center; gap: 6px; height: var(--bar); flex: none; padding: 0 8px; border-bottom: 1px solid var(--side-line); }
-.find { flex: 1; min-width: 0; min-height: 38px; padding: 0 var(--edge) 0 calc(var(--edge) + 2px); display: flex; align-items: center; gap: calc(var(--gap) + 2px); border-radius: 9px; background: var(--find); color: var(--find-text); text-align: left; }
-.find:hover { filter: brightness(1.15); }
+.find { flex: 1; min-width: 0; min-height: 38px; padding: 0 var(--edge) 0 calc(var(--edge) + 2px); display: flex; align-items: center; gap: calc(var(--gap) + 2px); border: 1px solid transparent; border-radius: 9px; background: var(--find); color: var(--find-text); cursor: text; }
+.find:focus-within { border-color: var(--input-focus); }
+.find > .icon { flex: none; }
+.find input[type="text"] { flex: 1; min-width: 0; min-height: 36px; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; }
+.find input::placeholder { color: inherit; opacity: 0.8; }
+.find:is(:focus-within, .busy) kbd { display: none; }
+.wipe { flex: none; width: 28px; height: 28px; margin-right: -4px; display: grid; place-items: center; border-radius: 7px; }
+.wipe .icon { width: 16px; height: 16px; }
+.wipe:hover { background: var(--item-hover); }
 kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; font: 0.6875rem/1.4 system-ui; }
 .fold { min-width: 0; flex: 1; min-height: 36px; padding-left: var(--edge); display: flex; align-items: center; gap: var(--gap); border-radius: 8px; color: var(--title); font-weight: 600; font-size: 0.8125rem; text-align: left; }
 .fold:hover { color: var(--item-text); }
@@ -194,9 +201,11 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; font:
 .talking { position: absolute; right: -4px; top: -2px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--talk); color: var(--talk-icon); box-shadow: 0 0 0 2px var(--rail); }
 .talking.mine { background: var(--talk-mine); color: var(--talk-mine-icon); }
 .talking .icon { width: 13px; height: 13px; }
-.switcher { width: min(540px, calc(100vw - 24px)); margin-top: 12vh; overflow: hidden; }
-.switcher .inner { padding: 12px; gap: 8px; }
-.found { max-height: min(50vh, 420px); overflow: auto; }
+.found header { gap: var(--gap); padding: 0 var(--edge); color: var(--title); }
+.found header h3 { font-size: 0.8125rem; font-weight: 600; }
+.found .item > .icon { width: var(--lead); flex: none; }
+.found .item > .cut:not(.grow) { flex: 0 1 auto; }
+.found mark { background: none; color: inherit; font-weight: 700; }
 .found .item[aria-selected="true"] { background: var(--item-open); color: var(--item-open-text); }
 .found .item > .grow { flex: 1; }
 .item { width: 100%; min-height: 40px; padding: 5px var(--edge, 8px); border-radius: 9px; display: flex; align-items: center; gap: var(--gap, 10px); text-align: left; color: var(--item-text); }

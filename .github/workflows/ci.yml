@@ -37,6 +37,7 @@ jobs:
           echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  /tmp/audit.tgz" | sha256sum -c -
           mkdir /tmp/audit && tar -xzf /tmp/audit.tgz -C /tmp/audit --strip-components=1
           /tmp/audit/cargo-audit audit
+          .github/audit-copies.sh /tmp/audit/cargo-audit
 
   server:
     name: Сервер и разговоры

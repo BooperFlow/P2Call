@@ -1,4 +1,4 @@
-// Всё, что слева: полоса разделов, список выбранного раздела и быстрый поиск.
+// Всё, что слева: полоса разделов, список выбранного раздела и поиск.
 
 import { appear, h, icon, tool } from "./dom.js";
 import { crest, face } from "./faces.js";
@@ -82,8 +82,9 @@ function goTo(next) {
   appear(parts.list, { x: -6, y: 0 });
 }
 
-/** «Назад» на телефоне: из сервера — к личным. */
+/** «Назад» на телефоне: из поиска — к списку, из сервера — к личным. */
 export function goHome() {
+  if (stopSearch()) return true;
   if (section === HOME) return false;
   goTo(HOME);
   return true;
@@ -333,6 +334,10 @@ export function buildNav() {
     top: h("header.nav-top"),
     list: h("nav.list", { "aria-label": tr("Разговоры") }),
   };
+  parts.input = h("input", { type: "text", placeholder: tr("Найти"), "aria-label": tr("Кого или что найти"), role: "combobox", "aria-expanded": "false", "aria-controls": "found", autocomplete: "off", autocapitalize: "off", spellcheck: false, enterKeyHint: "go", oninput: typed, onkeydown: chooseByKey, onblur: () => setTimeout(leaveField) });
+  // Нажатие на крестик не должно забирать курсор: поле остаётся готовым к новому слову.
+  parts.clear = h("button.wipe", { type: "button", "aria-label": tr("Закрыть поиск"), title: tr("Закрыть поиск"), onpointerdown: (event) => event.preventDefault(), onclick: () => stopSearch() }, icon("close"));
+  parts.find = h("label.find", icon("find"), parts.input, app.platform !== "android" && h("kbd", "Ctrl K"), parts.clear);
   parts.amount = h("span.soft");
   parts.members = h("div.list");
   parts.beside = h("aside.beside", { "aria-label": tr("Участники") }, h("header", h("h3", tr("Участники")), parts.amount), parts.members);
@@ -356,11 +361,9 @@ export function renderNav() {
   const [home, spots] = drawRail();
   refill(parts.home, home);
   refill(parts.spots, spots);
-  const search = h("button.find", { type: "button", data: { key: "find" }, onclick: () => switcher() }, icon("find"), h("span.grow.cut", tr("Найти")), app.platform !== "android" && h("kbd", "Ctrl K"));
-  refill(parts.top, server
-    ? [h("button.fold.server", { type: "button", data: { key: "server" }, "aria-haspopup": "menu", onclick: (event) => serverMenu(event, server) }, h("span.grow.cut", server.name), icon("down")), badge(server.base), tool("invite", tr("Пригласить людей"), () => inviteCard(server)), tool("find", tr("Найти"), () => switcher())].filter(Boolean)
-    : [search]);
-  refill(parts.list, server ? drawServer(server) : drawHome());
+  drawTop(server);
+  if (search.wanted) drawFound(true);
+  else refill(parts.list, server ? drawServer(server) : drawHome());
   parts.beside.hidden = !server || !beside(server);
   if (!parts.beside.hidden) {
     parts.amount.textContent = server.members.length;
@@ -369,76 +372,208 @@ export function renderNav() {
   document.dispatchEvent(new Event("nav"));
 }
 
-// ------------------------------------------------------------------ быстрый поиск
+/** Шапка списка: имя сервера с кнопками или поле поиска. Само поле всегда одно и то же, чтобы курсор и
+ *  недописанное слово переживали перерисовку. */
+function drawTop(server) {
+  parts.clear.hidden = !search.open && !search.wanted;
+  parts.find.classList.toggle("busy", !parts.clear.hidden);
+  if (!server || search.open) {
+    if (parts.find.parentNode !== parts.top) parts.top.replaceChildren(parts.find);
+    return;
+  }
+  refill(parts.top, [h("button.fold.server", { type: "button", data: { key: "server" }, "aria-haspopup": "menu", onclick: (event) => serverMenu(event, server) }, h("span.grow.cut", server.name), icon("down")), badge(server.base), tool("invite", tr("Пригласить людей"), () => inviteCard(server)), tool("find", tr("Найти"), startSearch)].filter(Boolean));
+}
+
+// ------------------------------------------------------------------ поиск
 
 const plain = (text) => text.toLocaleLowerCase(locale).replaceAll("ё", "е");
 
-/** Насколько имя подходит: меньше — лучше, `null` — никак. */
-function fits(names, wanted) {
-  if (!wanted) return 0;
-  const found = names.map((name) => plain(name ?? "")).map((name) => {
-    if (name.startsWith(wanted)) return 0;
-    const at = name.indexOf(wanted);
-    return at < 0 ? null : /[\s_.-]/.test(name[at - 1]) ? 1 : 2;
-  }).filter((one) => one !== null);
-  return found.length ? Math.min(...found) : null;
+/** `open` — поле заняло место имени сервера; `wanted` — что ищут; `top` — где был список до поиска. */
+const search = { open: false, wanted: "", top: 0, shown: [], chosen: 0 };
+
+const LATIN = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+const CYRILLIC = "ёйцукенгшщзхъфывапролджэячсмитьбю";
+/** То же, набранное не в той раскладке: «fyyf» вместо «анна». */
+const otherLayout = (text) => [...text].map((one) => {
+  const [from, to] = LATIN.includes(one) ? [LATIN, CYRILLIC] : [CYRILLIC, LATIN];
+  return to[from.indexOf(one)] ?? one;
+}).join("");
+
+/** Насколько слово подходит к имени: 0 — начало имени, 1 — начало слова, 2 — середина, `null` — никак. */
+function fits(name, word) {
+  let best = null;
+  for (let at = name.indexOf(word); at >= 0; at = name.indexOf(word, at + 1)) {
+    const rank = at === 0 ? 0 : /[\s_.\-#@]/.test(name[at - 1]) ? 1 : 2;
+    best = Math.min(best ?? 2, rank);
+  }
+  return best;
 }
 
+/** Подойти должно каждое слово. Канал находится и по имени своего сервера, но хуже, чем по своему. */
+function rankOf({ names, within }, words) {
+  let all = 0;
+  let own = false;
+  for (const word of words) {
+    const ranks = names.map((name) => fits(plain(name ?? ""), word)).filter((rank) => rank !== null);
+    if (ranks.length) own = true;
+    else if (!within || fits(plain(within), word) === null) return null;
+    all += ranks.length ? Math.min(...ranks) : 3;
+  }
+  return own ? all : null;
+}
+
+/** Всё, что можно найти, по группам. */
 function everything() {
-  return app.state.bases.filter((base) => base.signed).flatMap((base) => [
-    ...base.chats.map((chat) => ({ key: dm(chat), names: [chat.name, chat.username], unread: chat.unread, at: chat.last, look: face(chat, "small"), title: chat.name, about: chat.username ? handle(chat) : "", base: base.id, go: () => openChat(dm(chat)) })),
-    ...base.servers.flatMap((server) => [
-      { key: nameOf(server), names: [server.name], unread: 0, at: 0, look: crest(server, "small"), title: server.name, about: tr("Сервер"), base: base.id, go: () => { goTo(nameOf(server)); if (app.chat && matchMedia("(max-width: 720px)").matches) openChat(null, false); } },
-      ...server.channels.map((channel) => ({ key: ch(base.id, channel.id), names: [channel.name], within: server.name, unread: channel.unread, at: 0, look: icon(channel.kind === "voice" ? "voice" : "hash"), title: channel.name, about: server.name, base: base.id, go: () => openChat(ch(base.id, channel.id)) })),
-    ]),
-  ]);
+  const bases = app.state.bases.filter((base) => base.signed);
+  const known = new Set(bases.flatMap((base) => base.chats.map(dm)));
+  const met = new Set();
+  return [
+    { title: tr("Люди"), rows: bases.flatMap((base) => base.chats.map((chat) => ({
+      key: dm(chat), names: [chat.name, chat.username], unread: chat.unread, at: chat.last, look: () => face(chat, `small ${base.servers.some((server) => server.here.includes(chat.id)) ? "here" : ""}`), title: chat.name, about: chat.username ? handle(chat) : "", base: base.id, go: () => openChat(dm(chat)),
+    }))) },
+    { title: tr("Серверы"), rows: bases.flatMap((base) => base.servers.map((server) => ({
+      key: nameOf(server), names: [server.name], unread: sum(server.channels), look: () => crest(server, "small"), title: server.name, about: "", base: base.id, go: () => { goTo(nameOf(server)); if (app.chat && matchMedia("(max-width: 720px)").matches) openChat(null, false); },
+    }))) },
+    { title: tr("Каналы"), rows: bases.flatMap((base) => base.servers.flatMap((server) => server.channels.map((channel) => ({
+      key: ch(base.id, channel.id), names: [channel.name], within: server.name, near: nameOf(server) === section, unread: channel.unread, look: () => icon(channel.kind === "voice" ? "voice" : "hash"), title: channel.name, about: server.name, base: base.id, go: () => openChat(ch(base.id, channel.id)),
+    })))) },
+    // Те, с кем переписки ещё не было.
+    { title: tr("Участники серверов"), rows: bases.flatMap((base) => base.servers.flatMap((server) => server.members.map((member) => ({ server, member, key: dm({ base: base.id, id: member.id }) })))
+      .filter(({ member, key }) => member.id !== base.me.id && !known.has(key) && !met.has(key) && met.add(key))
+      .map(({ server, member, key }) => ({ key, names: [member.name, member.username], look: () => face(member, `small ${server.here.includes(member.id) ? "here" : ""}`), title: member.name, about: server.name, base: base.id, go: () => personCard(member) }))) },
+  ];
 }
 
-export function switcher() {
-  if (document.querySelector("dialog[open]") || app.state?.stage !== "main") return;
-  const all = everything();
-  const list = h("div.found", { role: "listbox", id: "found", "aria-label": tr("Найдено") });
-  let shown = [];
-  let chosen = 0;
-  const mark = () => {
-    [...list.children].forEach((row, index) => row.setAttribute("aria-selected", String(index === chosen)));
-    const row = list.children[chosen];
-    row?.scrollIntoView({ block: "nearest" });
-    input.setAttribute("aria-activedescendant", shown.length ? `found-${chosen}` : "");
+const MOST = 20;
+
+function lookFor(text) {
+  const words = plain(text).replace(/^[@#]/, "").split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return everything().map(({ title, rows }) => {
+    const fit = rows.map((one) => ({ ...one, rank: rankOf(one, words) })).filter((one) => one.rank !== null)
+      .sort((one, two) => one.rank - two.rank || Boolean(two.near) - Boolean(one.near) || Boolean(two.unread) - Boolean(one.unread) || (two.at ?? 0) - (one.at ?? 0) || one.title.localeCompare(two.title, locale, { numeric: true }));
+    return { title, words, amount: fit.length, rows: fit.slice(0, MOST) };
+    // Группа с лучшей находкой стоит первой: Enter откроет именно её.
+  }).filter((group) => group.amount).sort((one, two) => one.rows[0].rank - two.rows[0].rank);
+}
+
+/** Имя, в котором найденное выделено. */
+function marked(title, words) {
+  const text = plain(title);
+  const lit = new Set();
+  if (text.length === title.length) for (const word of words) {
+    const at = text.indexOf(word);
+    for (let i = at; at >= 0 && i < at + word.length; i++) lit.add(i);
+  }
+  const pieces = [];
+  for (let i = 0; i < title.length;) {
+    const from = i;
+    while (i < title.length && lit.has(i) === lit.has(from)) i++;
+    pieces.push(lit.has(from) ? h("mark", title.slice(from, i)) : title.slice(from, i));
+  }
+  return pieces;
+}
+
+/** `same` — изменилось не слово, а сами разговоры: выбранное и прокрутка остаются. */
+function drawFound(same = false) {
+  let groups = lookFor(search.wanted);
+  if (!groups.length) groups = lookFor(otherLayout(plain(search.wanted)));
+  const before = same && search.shown[search.chosen]?.key;
+  const { scrollTop } = parts.list;
+  search.shown = groups.flatMap((group) => group.rows);
+  search.chosen = Math.max(0, search.shown.findIndex((one) => one.key === before));
+  let index = 0;
+  const row = (one, words) => {
+    const id = index++;
+    return h("button.item", { type: "button", role: "option", id: `found-${id}`, tabIndex: -1, onpointerdown: (event) => event.preventDefault(), onclick: () => take(one) },
+      one.look(), h("span.cut", marked(one.title, words)), h("span.soft.small.grow.cut", one.about), many() && badge(one.base), count(one.unread));
   };
-  const go = (one) => {
-    dialog.close();
-    one.go();
-  };
-  const draw = () => {
-    const wanted = plain(input.value.trim().replace(/^[@#]/, ""));
-    shown = all.map((one) => ({ ...one, rank: fits(one.names, wanted) ?? (fits([one.within], wanted) !== null ? 3 : null) })).filter((one) => one.rank !== null)
-      .sort((one, two) => one.rank - two.rank || Boolean(two.unread) - Boolean(one.unread) || two.at - one.at || one.title.localeCompare(two.title, locale)).slice(0, 30);
-    chosen = 0;
-    list.replaceChildren(...(shown.length ? shown.map((one, index) => h("button.item", { type: "button", role: "option", id: `found-${index}`, tabIndex: -1, onclick: () => go(one) }, one.look, h("span.cut", one.title), h("span.soft.small.grow.cut", one.about), badge(one.base), count(one.unread))) : [h("p.hint", tr("Ничего не нашлось"))]));
+  const own = app.state.bases.find((base) => base.signed && !base.open);
+  parts.list.replaceChildren(h("div.found", { id: "found", role: "listbox", "aria-label": tr("Найдено") },
+    groups.map(({ title, words, amount, rows }) => h("section.group", { role: "group", "aria-label": title },
+      h("header", h("h3", title), h("span.soft.small", amount > rows.length ? tr`${rows.length} из ${amount}` : amount)), rows.map((one) => row(one, words)))),
+    !groups.length && h("p.hint", { role: "status" }, tr("Ничего не нашлось")),
+    !groups.length && own && h("button.item", { type: "button", onclick: () => { stopSearch(); newPerson(own); } }, icon("plus"), h("span.grow.cut", tr("Написать человеку")))));
+  parts.list.scrollTop = same ? scrollTop : 0;
+  mark(!same);
+}
+
+function mark(show = true) {
+  parts.list.querySelectorAll("[role=option]").forEach((row, index) => {
+    row.setAttribute("aria-selected", String(index === search.chosen));
+    if (show && index === search.chosen) row.scrollIntoView({ block: "nearest" });
+  });
+  parts.input.setAttribute("aria-expanded", String(Boolean(search.wanted)));
+  parts.input.setAttribute("aria-activedescendant", search.shown.length ? `found-${search.chosen}` : "");
+}
+
+function take(one) {
+  stopSearch();
+  one.go();
+}
+
+function typed() {
+  const wanted = parts.input.value.trim();
+  if (wanted === search.wanted) return;
+  if (!search.wanted) search.top = parts.list.scrollTop;
+  search.wanted = wanted;
+  if (wanted) {
+    drawTop(current());
+    drawFound();
+  } else {
+    renderNav();
+    parts.list.scrollTop = search.top;
+  }
+}
+
+function chooseByKey(event) {
+  if (event.isComposing) return;
+  const { shown } = search;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step && shown.length && !event.altKey) {
+    search.chosen = (search.chosen + step + shown.length) % shown.length;
     mark();
-  };
-  const input = h("input", { type: "text", placeholder: tr("Человек, канал или сервер"), "aria-label": tr("Кого или что найти"), role: "combobox", "aria-expanded": "true", "aria-controls": "found", autocomplete: "off", autocapitalize: "off", spellcheck: false, oninput: draw, onkeydown: (event) => {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (step && shown.length) chosen = (chosen + step + shown.length) % shown.length;
-    else if (event.key === "Enter" && !event.isComposing && shown[chosen]) return void (event.preventDefault(), go(shown[chosen]));
-    else return;
-    event.preventDefault();
-    mark();
-  } });
-  const dialog = h("dialog.switcher", { "aria-label": tr("Быстрый поиск"), onclick: (event) => { if (event.target === dialog) dialog.close(); } }, h("div.inner", input, list));
-  dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  draw();
-  dialog.showModal();
-  input.focus();
+  } else if (event.key === "Enter" && shown[search.chosen]) take(shown[search.chosen]);
+  else if (event.key === "Escape") stopSearch();
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+/** Ушли из пустого поля: имя сервера возвращается. Список не трогаем, иначе пропало бы нажатие на строку. */
+function leaveField() {
+  if (!search.open || search.wanted || document.activeElement === parts.input) return;
+  search.open = false;
+  drawTop(current());
+}
+
+function startSearch() {
+  if (!parts || app.state?.stage !== "main") return;
+  // На узком экране список спрятан за разговором.
+  if (app.chat && matchMedia("(max-width: 720px)").matches) openChat(null, false);
+  search.open = true;
+  drawTop(current());
+  parts.input.focus();
+  parts.input.select();
+}
+
+function stopSearch() {
+  const { open, wanted, top } = search;
+  if (!open && !wanted) return false;
+  Object.assign(search, { open: false, wanted: "", shown: [], chosen: 0 });
+  parts.input.value = "";
+  parts.input.blur();
+  mark();
+  renderNav();
+  if (wanted) parts.list.scrollTop = top;
+  return true;
 }
 
 document.addEventListener("keydown", (event) => {
   if (!app.state || app.state.stage !== "main" || document.querySelector("dialog[open]")) return;
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === "KeyK") {
     event.preventDefault();
-    switcher();
+    startSearch();
   } else if (event.altKey && !event.ctrlKey && ["ArrowUp", "ArrowDown"].includes(event.key) && parts) {
     // Соседний разговор, как в списке.
     const rows = [...parts.list.querySelectorAll(".item[data-key]")].filter((row) => place(row.dataset.key));
