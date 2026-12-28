@@ -1258,7 +1258,7 @@ document.addEventListener("contextmenu", (event) => {
   if (!event.target.closest("input, textarea, .messages, .code")) event.preventDefault();
 });
 
-ability().then((able) => please("light", able));
+ability().then(({ on, delay, h265 }) => please("light", { on, delay, h265 }));
 const start = await ask("start");
 adopt(start.state);
 Object.assign(app, { platform: start.platform, phone: ["android", "ios"].includes(start.platform), version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });

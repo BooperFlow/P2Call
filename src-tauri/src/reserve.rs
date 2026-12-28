@@ -453,7 +453,8 @@ mod tests {
     #[cfg_attr(target_os = "linux", ignore = "нужна служба RealtimeKit")]
     async fn voice_goes_first_and_video_waits() {
         let run = |name: &str| {
-            let sleep = || std::thread::sleep(Duration::from_secs(3));
+            // Рядом другая проверка занимает все ядра, и ждать приходится дольше обычного.
+            let sleep = || std::thread::sleep(Duration::from_secs(60));
             std::thread::Builder::new().name(name.into()).spawn(sleep).unwrap()
         };
         let _running = [run("audio-Input"), run("VideoEncoderQueue")];
