@@ -42,6 +42,8 @@ mod wall;
 pub use crate::core::{Core, Options};
 pub use history::{Body, Message, Page};
 pub use keys::Guard;
+#[cfg(target_os = "macos")]
+pub use keys::update as key_update;
 pub use lent::LentView;
 pub use model::*;
 pub use open::{OPEN, picture as qr_code};

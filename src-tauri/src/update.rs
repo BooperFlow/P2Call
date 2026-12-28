@@ -149,7 +149,20 @@ mod platform {
             let (update, data) = (self.update.clone(), self.data.clone());
             let Some(data) = data else { bail!("обновление не скачано") };
             // В Windows процесс завершается внутри `install`, а перезапускает его установщик.
-            tokio::task::spawn_blocking(move || update.install(data)).await??;
+            tokio::task::spawn_blocking(move || {
+                #[cfg(target_os = "macos")]
+                let parcel = p2c_core::key_update::pack();
+                update.install(data)?;
+                #[cfg(target_os = "macos")]
+                if let Some(parcel) = parcel
+                    && let Err(error) = parcel.hand_over(&std::env::current_exe()?)
+                {
+                    // Не страшно: связка ключей сама спросит человека.
+                    tracing::warn!("ключ для новой версии: {error:#}");
+                }
+                anyhow::Ok(())
+            })
+            .await??;
             app.handle()?.restart();
         }
     }

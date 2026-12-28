@@ -50,7 +50,27 @@ jobs:
           codesign -d -r- unpacked/P2Call.app
           # Разрешения держатся за сертификат, а не за эту сборку.
           codesign -d -r- unpacked/P2Call.app 2>&1 | grep -q 'certificate'
+          # Записи прошлой сборки: у неё была другая подпись.
+          rm -rf "$HOME/Library/Application Support/app.p2call"
+          while security delete-generic-password -s P2Call > /dev/null 2>&1; do :; done
           .github/check-mac.sh unpacked/P2Call.app
+      # Связка ключей узнаёт точную сборку. Если новая не получит ключ от прежней, вместо окна
+      # появится запрос пароля.
+      - name: Обновиться и запустить снова
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        run: |
+          mkdir next
+          sed -i '' '1,/^version = /s/^version = .*/version = "99.0.0"/' Cargo.toml
+          cargo tauri build --debug --bundles app
+          tar -czf P2Call_test_macos-arm64.app.tar.gz -C target/debug/bundle/macos P2Call.app
+          .github/sign-mac.sh P2Call_test_macos-arm64.app.tar.gz next key.pem
+          tar -xzf next/P2Call_test_macos-arm64.app.tar.gz -C next
+          open -n --env "P2CALL_NEXT=$PWD/next/P2Call.app/Contents/MacOS/p2call" --stdout old --stderr old unpacked/P2Call.app
+          sleep 10
+          cat old
+          osascript -e 'tell application id "app.p2call" to quit' || pkill -x p2call
+          sleep 3
+          .github/check-mac.sh next/P2Call.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

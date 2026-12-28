@@ -18,6 +18,8 @@ mod system;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[path = "keys/macos.rs"]
 mod system;
+#[cfg(target_os = "macos")]
+pub use system::update;
 #[cfg(windows)]
 #[path = "keys/windows.rs"]
 mod system;

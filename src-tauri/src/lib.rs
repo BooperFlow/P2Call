@@ -68,6 +68,12 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    if let [_, word, id] = &std::env::args().collect::<Vec<_>>()[..]
+        && word == p2c_core::key_update::TAKE
+    {
+        std::process::exit(p2c_core::key_update::take(id).is_err().into());
+    }
     #[cfg(all(unix, desktop))]
     crash::keep_memory();
     start_logging();
@@ -84,6 +90,12 @@ pub fn run() {
             crash::watch(&handle.path().app_data_dir()?);
             let app = App::boot(handle.path().app_data_dir()?)?;
             app.attach(handle.handle().clone());
+            // Для проверки обновлений: у выпусков этого пути нет, иначе ключ выпросил бы кто угодно.
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            if let Some(program) = std::env::var_os("P2CALL_NEXT") {
+                let parcel = p2c_core::key_update::pack().expect("ключ не в связке");
+                parcel.hand_over(program.as_ref())?;
+            }
             #[cfg(target_os = "ios")]
             ios::start(&app);
             #[cfg(desktop)]
