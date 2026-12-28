@@ -19,6 +19,12 @@ const PASSWORD: &str = "test-password";
 thread_local! {
     /// Какая доля пакетов теряется, в тысячных. Тесты однопоточные, и у каждого доля своя.
     static LOSS: Cell<(u32, u32)> = const { Cell::new((0, 1)) };
+    /// Сколько звуков так и не пришло: вместо них библиотека придумала свои.
+    static FILLED: Cell<usize> = const { Cell::new(0) };
+}
+
+pub fn sound_filled() {
+    FILLED.with(|cell| cell.set(cell.get() + 1));
 }
 
 pub fn lost() -> bool {
@@ -286,17 +292,23 @@ async fn lost_packets_are_sent_again() {
     lose(50);
     let seen = look(&mut audience, Duration::from_secs(4)).await;
     lose(0);
+    film.abort();
+    // От рывков зритель мог завести запас: звук в нём ещё ждёт своей очереди.
+    let rest = look(&mut audience, Duration::from_secs(1)).await;
     assert!(seen.pictures.len() > 180, "{} кадров", seen.pictures.len());
     assert!(seen.longest < Duration::from_millis(500), "замерло на {:?}", seen.longest);
-    // На кадр приходится два звука. Занятая машина реже шлёт и то и другое, поэтому сверяем их друг с
-    // другом: без повторов пропал бы каждый десятый.
-    let (sounds, wanted) = (seen.sounds, seen.pictures.len() * 2);
-    assert!(sounds * 100 > wanted * 96, "{sounds} звуков из {wanted}");
-    assert_eq!(seen.failed, None);
-    for picture in &seen.pictures {
+    // На кадр приходится один пакет звука, то есть два кусочка. Занятая машина реже шлёт и то и
+    // другое, поэтому сверяем их друг с другом.
+    let packets = seen.pictures.len() + rest.pictures.len();
+    let sounds = seen.sounds + rest.sounds;
+    assert!(sounds * 100 > packets * 2 * 96, "{sounds} кусочков звука на {packets} кадров");
+    // Без повторов пропал бы каждый десятый.
+    let filled = FILLED.with(Cell::get);
+    assert!(filled * 25 < packets, "не дошло звуков: {filled} из {packets}");
+    assert_eq!((seen.failed, rest.failed), (None, None));
+    for picture in seen.pictures.iter().chain(&rest.pictures) {
         assert_eq!(*picture, frame(picture.time as u32 / 20, picture.key), "кадр испорчен");
     }
-    film.abort();
 }
 
 /// Сеть замирает на полсекунды каждые две: сначала это видно, а потом рывки прячутся в запасе.

@@ -445,6 +445,8 @@ impl<'a> Show<'a> {
                     if !late {
                         return;
                     }
+                    #[cfg(test)]
+                    crate::tests::sound_filled();
                     None
                 }
             };
