@@ -3,6 +3,8 @@
 set -euo pipefail
 bin="${CARGO_HOME:-$HOME/.cargo}/bin"
 tmp="$(mktemp -d)"
+# На новых машинах macOS этой папки ещё нет.
+mkdir -p "$bin"
 tauri=https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.6
 
 fetch() { # адрес, sha256

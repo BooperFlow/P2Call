@@ -660,7 +660,10 @@ impl Core {
                         tracing::info!("помощник: {}", p2c_net::explain(&error));
                     }
                 }
-                "servers" | "changed" => self.refresh_servers(online).await,
+                "servers" | "changed" => {
+                    tracing::debug!("{}: серверы изменились", online.user);
+                    self.refresh_servers(online).await;
+                }
                 "contacts" if topic.starts_with("user:") => online.contacts.notify_one(),
                 _ => {}
             },

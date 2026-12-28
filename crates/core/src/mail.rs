@@ -27,9 +27,12 @@ use crate::model::*;
 use crate::road::Road;
 use crate::store::Account;
 
-/// Дольше письма не хранятся: человек, скорее всего, больше не вернётся.
 /// В группе с почтой ждать попутчика не нужно: письмо сразу ложится туда.
 const POST_AFTER: Duration = Duration::from_secs(3);
+/// Столько раз зовём соседа ради картинки, пока он в сети, и каждый раз ждём втрое дольше.
+const OFFERS: u32 = 4;
+const OFFER_PAUSE: Duration = Duration::from_secs(10);
+/// Дольше письма не хранятся: человек, скорее всего, больше не вернётся.
 const KEEP: i64 = 30 * 24 * 60 * 60 * 1000;
 /// Отдельно для собеседников и отдельно для своих устройств.
 const MAX_WAITING: usize = 2000;
@@ -248,7 +251,7 @@ pub(crate) struct Post {
     /// Когда мы в последний раз договорились с устройством о соединении.
     agreed: HashMap<(String, Lane), (i64, Instant)>,
     /// Кого уже звали посмотреть на новую аватарку: пока устройство молчит, второй раз не зовём.
-    offered: BTreeSet<String>,
+    offered: BTreeMap<String, (u32, Instant)>,
     /// Когда звали за последнюю секунду.
     calls: VecDeque<Instant>,
     next: u64,
@@ -419,7 +422,7 @@ impl Post {
 
     /// Эти устройства только что появились в сети: ждать следующей попытки незачем.
     pub fn wake(&mut self, devices: &BTreeSet<String>) {
-        self.offered.retain(|device| !devices.contains(device));
+        self.offered.retain(|device, _| !devices.contains(device));
         self.see(devices);
         for (_, peer) in self.peers.iter_mut().filter(|((device, _), _)| devices.contains(device)) {
             (peer.lost, peer.absent) = (0, false);
@@ -565,8 +568,28 @@ impl Post {
                 stage: Stage::Greeting | Stage::Opening | Stage::Asked { .. }, ..
             }) => true,
             Some(peer) if peer.retry > Instant::now() => false,
-            _ => self.offered.insert(device.to_owned()),
+            _ => {
+                let now = Instant::now();
+                let (tries, after) = self.offered.entry(device.to_owned()).or_insert((0, now));
+                let may = *tries < OFFERS && *after <= now;
+                if may {
+                    *after = now + OFFER_PAUSE * 3u32.pow(*tries);
+                    *tries += 1;
+                }
+                may
+            }
         }
+    }
+
+    /// Когда позвать его ради картинки снова: один вызов мог и потеряться.
+    fn next_offer(&self, device: &str) -> Option<Duration> {
+        let peer = self.peers.get(&(device.to_owned(), Lane::Letters));
+        if peer.is_some_and(|peer| matches!(peer.stage, Stage::Open(_))) {
+            return None;
+        }
+        let (_, after) = self.offered.get(device).filter(|(tries, _)| *tries < OFFERS)?;
+        let after = peer.map_or(*after, |peer| peer.retry.max(*after));
+        Some(after.saturating_duration_since(Instant::now()).max(Duration::from_millis(100)))
     }
 
     /// Ведёт мост для звонка по соединению с этим устройством, если есть и то и другое.
@@ -880,11 +903,17 @@ impl Core {
                 let who = (user.as_str(), device.as_str());
                 let pause = self.hand_over(online, &own, who, key, Lane::Letters, &[])?;
                 next = next.min(pause);
+            } else if let Some(wait) = online.mail.lock().next_offer(device) {
+                next = next.min(wait);
             }
         }
         let mut called = 0;
         for (user, device, key) in &givers {
-            if called == GIVERS || online.mail.lock().rush().is_some() {
+            if called == GIVERS {
+                break;
+            }
+            if let Some(wait) = online.mail.lock().rush() {
+                next = next.min(wait);
                 break;
             }
             if online.mail.lock().may_offer(device) {
@@ -892,6 +921,8 @@ impl Core {
                 let who = (user.as_str(), device.as_str());
                 let pause = self.hand_over(online, &own, who, key, Lane::Letters, &[])?;
                 next = next.min(pause);
+            } else if let Some(wait) = online.mail.lock().next_offer(device) {
+                next = next.min(wait);
             }
         }
         Ok(next)

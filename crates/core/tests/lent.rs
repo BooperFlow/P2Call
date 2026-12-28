@@ -221,10 +221,15 @@ async fn a_stream_and_a_file_go_through_the_server_of_the_group() {
 
     let dir = home::folder();
     std::fs::create_dir_all(&dir).unwrap();
-    let frames = dir.join("frames.yuv");
-    std::fs::File::create(&frames).unwrap().set_len(1280 * 720 * 3 / 2 * 30 * 60).unwrap();
-    let device = Some(format!("file:{}", frames.display()));
-    let request = StreamRequest { device, ..Default::default() };
+    // Кадры из файла вместо экрана. В Windows экран есть и на машинах проверок.
+    let device = if cfg!(windows) {
+        vera.core.voice().screens().await.unwrap().remove(0).id
+    } else {
+        let frames = dir.join("frames.yuv");
+        std::fs::File::create(&frames).unwrap().set_len(1280 * 720 * 3 / 2 * 30 * 60).unwrap();
+        format!("file:{}", frames.display())
+    };
+    let request = StreamRequest { device: Some(device), ..Default::default() };
     vera.core.voice().stream(Some(request)).await.unwrap();
     fn streamer(state: &State) -> Option<&CallPerson> {
         state.call.iter().flat_map(|call| &call.people).find(|person| person.live)
