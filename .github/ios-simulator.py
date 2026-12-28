@@ -11,6 +11,9 @@ from pathlib import Path
 
 MAGIC, OBJECT = b"!<arch>\n", 0xFEEDFACF
 BUILD_VERSION, PHONE, SIMULATOR = 0x32, 2, 7
+# Прежняя пометка короче новой и бывает только у iPhone. На её место ставим номер исходников, на
+# который компоновщик не смотрит: файл без пометки он принимает.
+OLD_VERSION, SOURCE_VERSION = 0x25, 0x2A
 
 
 def mark(data: bytearray, start: int) -> int:
@@ -22,6 +25,9 @@ def mark(data: bytearray, start: int) -> int:
         kind, size, platform = struct.unpack_from("<III", data, at)
         if kind == BUILD_VERSION and platform == PHONE:
             struct.pack_into("<I", data, at + 8, SIMULATOR)
+            found += 1
+        elif kind == OLD_VERSION and size == 16:
+            struct.pack_into("<IIQ", data, at, SOURCE_VERSION, 16, 0)
             found += 1
         at += size
     return found
