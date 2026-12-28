@@ -224,6 +224,10 @@ jobs:
           path: mac-shots
           if-no-files-found: ignore
 
+  ios:
+    name: iPhone
+    uses: ./.github/workflows/ios.yml
+
   android:
     name: Android
     runs-on: ubuntu-latest
