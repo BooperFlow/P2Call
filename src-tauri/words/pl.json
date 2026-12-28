@@ -301,5 +301,14 @@
  "Такой пароль подберут первым. Возьмите несколько случайных слов": "Takie hasło zgadną jako pierwsze. Użyj kilku losowych słów",
  "Выберите, что показывать": "Wybierz, co nadawać",
  "Код подключения больше не действует: попросите у владельца базы новый": "Kod połączenia już nie działa: poproś właściciela bazy o nowy",
- "База не отвечает. Проверьте, включён ли компьютер или телефон, на котором она живёт": "Baza nie odpowiada. Sprawdź, czy komputer lub telefon, na którym działa, jest włączony"
+ "База не отвечает. Проверьте, включён ли компьютер или телефон, на котором она живёт": "Baza nie odpowiada. Sprawdź, czy komputer lub telefon, na którym działa, jest włączony",
+ "Драйвер ASIO не открылся, звук идёт через обычное устройство": "Sterownik ASIO się nie otworzył, dźwięk idzie przez zwykłe urządzenie",
+ "карта не подключена": "karta dźwiękowa nie jest podłączona",
+ "карта занята другой программой": "karty dźwiękowej używa inny program",
+ "карта не отдаёт звук": "karta dźwiękowa nie przesyła dźwięku",
+ "карта не отвечает": "karta dźwiękowa nie odpowiada",
+ "драйвер не отвечает": "sterownik nie odpowiada",
+ "драйвер удалён": "sterownik został usunięty",
+ "у карты нет входов": "karta dźwiękowa nie ma wejść",
+ "у карты нет выходов": "karta dźwiękowa nie ma wyjść"
 }

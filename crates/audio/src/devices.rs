@@ -51,6 +51,12 @@ pub(crate) fn look() -> AudioDevices {
     if let Ok(devices) = host.output_devices() {
         result.outputs = devices.filter_map(|d| describe(&d, default_output.as_deref())).collect();
     }
+    #[cfg(windows)]
+    {
+        let cards = crate::asio::devices();
+        result.inputs.extend(cards.iter().cloned());
+        result.outputs.extend(cards);
+    }
     result
 }
 

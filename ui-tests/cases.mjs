@@ -29,6 +29,18 @@ const spill = `[...document.querySelectorAll("button, label, h1, h2, h3, p, summ
   .map((e) => (e.innerText || e.ariaLabel || "").trim().slice(0, 60)).filter(Boolean)`;
 
 export default {
+  "настройки: карта с драйвером ASIO": async (page, assert) => {
+    const hint = "[...document.querySelectorAll('dialog [data-page=mic] p')].some((e) => e.textContent.startsWith('Через ASIO'))";
+    for (const [query, shown] of [["?os=windows&asio", true], ["?os=windows", false]]) {
+      await page.open(query);
+      await page.click("button[aria-label='Настройки']");
+      await page.until("!!document.querySelector('.sections [data-to=mic]')");
+      await page.click(".sections [data-to=mic]");
+      await page.until("document.querySelectorAll('dialog [data-page=mic] select option').length > 1");
+      assert.equal(await page.run(hint), shown);
+    }
+  },
+
   "первый запуск на Android: форма базы и кнопка сканирования": async (page, assert) => {
     for (const query of ["?os=android&stage=connect", "?os=android&stage=login"]) {
       await page.open(query, phone);

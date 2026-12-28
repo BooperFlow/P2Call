@@ -937,4 +937,5 @@ export default {
   "Android пока не разрешает P2Call показывать что-либо поверх других приложений.": "Android n’autorise pas encore P2Call à s’afficher par-dessus les autres applications.",
   "Разрешить": "Autoriser",
   "В этой системе оверлей показать нельзя: для него нужен X11 или XWayland.": "L’overlay ne peut pas s’afficher sur ce système : il lui faut X11 ou XWayland.",
+  "Через ASIO карта работает напрямую: видны все её входы, а задержка меньше. Если карту заняла программа для записи, выберите обычное устройство.": "Avec ASIO, la carte son fonctionne directement : toutes ses entrées sont disponibles et le délai est plus court. Si un logiciel d’enregistrement utilise la carte, choisissez le périphérique habituel.",
 };

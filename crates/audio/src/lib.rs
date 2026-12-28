@@ -6,6 +6,8 @@
 mod android;
 #[cfg(target_os = "linux")]
 mod app_sound;
+#[cfg(any(windows, all(test, not(target_os = "android"))))]
+mod asio;
 #[cfg(not(target_os = "android"))]
 mod channels;
 mod cues;

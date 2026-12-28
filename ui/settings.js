@@ -60,6 +60,7 @@ export async function settings(at) {
     const gone = chosen && !list.some((one) => one.id === chosen) ? [[chosen, tr("Выбранное раньше — сейчас не подключено")]] : [];
     return pick(label, [["", tr("Как в системе")], ...list.map((one) => [one.id, one.name]), ...gone], chosen, (id) => { audio[name] = id || null; save(); });
   };
+  const cards = (list) => list.some(({ id }) => id.startsWith("asio:")) && h("p.soft.small", tr("Через ASIO карта работает напрямую: видны все её входы, а задержка меньше. Если карту заняла программа для записи, выберите обычное устройство."));
   const range = (label, host, name, { min, max, step, unit, scale = 1 }) => {
     const shown = h("span");
     const input = h("input", { type: "range", min, max, step, oninput: () => show(), onchange: () => { host[name] = input.value / scale; markPreset(); save(); } });
@@ -204,7 +205,7 @@ export async function settings(at) {
     ["accounts", "people", tr("Аккаунты"), [part(null, bases, h("div.actions", button(tr("Подключить ещё одну базу"), () => { close(); newBase(); })))]],
     ["look", "brush", tr("Оформление"), [outfit.host, part(tr("Язык"), languages())]],
     ["mic", "mic", tr("Микрофон"), [
-      part(null, !android && later(please("devices"), wait(tr("Микрофон")), (devices) => device(tr("Микрофон"), devices?.inputs ?? [], "input")),
+      part(null, !android && later(please("devices"), wait(tr("Микрофон")), (devices) => h("div.stack", device(tr("Микрофон"), devices?.inputs ?? [], "input"), cards(devices?.inputs ?? []))),
         tester()),
       part(tr("Обработка голоса"), presetList, fine)]],
     ["sound", "ear", tr("Звук"), [

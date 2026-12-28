@@ -63,7 +63,7 @@ jobs:
           RUST_BACKTRACE: 1
       - name: То же через базу внутри P2Call Media
         run: |
-          go install github.com/BooperFlow/P2Call-Media@971d9f90bb8ab5156f77f5a7a658e40aa223f492
+          go install github.com/BooperFlow/P2Call-Media@v0.4.0
           .github/home-base.sh "$(go env GOPATH)/bin/P2Call-Media"
         env:
           RUST_LOG: p2c_core=debug,p2c_net=debug
@@ -162,6 +162,12 @@ jobs:
       - run: rustup component add clippy
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Звуковая карта с драйвером ASIO
+        shell: pwsh
+        run: |
+          .github/asio-sample.ps1
+          cargo test -p p2c-audio --lib -- --ignored --nocapture --test-threads=1 real_driver asio_card
+          if ($LASTEXITCODE) { throw "код $LASTEXITCODE" }
       - name: Окна стрима открываются и закрываются по кругу
         shell: pwsh
         run: |

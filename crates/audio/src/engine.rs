@@ -49,6 +49,9 @@ pub struct AudioCallbacks {
 enum Command {
     Refresh,
     Failed(Role),
+    /// Карту с драйвером ASIO надо открыть заново, а вход и выход у неё общие.
+    #[cfg(windows)]
+    Card,
     Quit,
 }
 
@@ -312,6 +315,8 @@ fn control_loop(
             Ok(Command::Failed(Role::Input)) => input = None,
             Ok(Command::Failed(Role::Output)) => output = None,
             Ok(Command::Failed(Role::System)) => system = None,
+            #[cfg(windows)]
+            Ok(Command::Card) => (input, output) = (None, None),
             Ok(Command::Refresh) | Err(RecvTimeoutError::Timeout) => {}
         }
 
@@ -477,6 +482,59 @@ impl MicrophoneState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Разговор через карту ASIO целиком: и микрофон, и наушники.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "нужен установленный драйвер ASIO"]
+    fn asio_card_talks() {
+        let id = crate::asio::devices().first().expect("драйверов нет").id.clone();
+        let voices = Arc::new(AtomicU32::new(0));
+        let loud = Arc::new(AtomicU32::new(0));
+        let (count, peak) = (voices.clone(), loud.clone());
+        let callbacks = AudioCallbacks {
+            voice: Box::new(move |frame| {
+                count.fetch_add(1, Relaxed);
+                peak.fetch_max(
+                    frame.iter().map(|s| s.unsigned_abs().into()).max().unwrap(),
+                    Relaxed,
+                );
+            }),
+            system: Box::new(|_| {}),
+            level: Box::new(|_| {}),
+            devices_changed: Box::new(|| {}),
+            error: Box::new(|error| panic!("{error}")),
+        };
+        let mut settings = AudioSettings {
+            input: Some(id.clone()),
+            output: Some(id.clone()),
+            ..Default::default()
+        };
+        settings.processing = p2c_shared::Preset::Music.processing();
+        let engine = AudioEngine::new(&settings, callbacks);
+        engine.set_in_call(true);
+        thread::sleep(Duration::from_secs(3));
+        let view = engine.microphone_channels().expect("каналов не видно");
+        println!(
+            "{} каналов, {:?}, пики {:?}",
+            view.names.len(),
+            &view.names[..2],
+            &view.peaks[..2]
+        );
+        assert_eq!((view.device.as_str(), view.own), (id.as_str(), 2));
+        assert!(view.names.len() > 2 && view.peaks[0] > 0.01);
+        let spoken = voices.load(Relaxed);
+        println!("{spoken} кадров голоса, громкость {}", loud.load(Relaxed));
+        // Учебный драйвер отмеряет время через `Sleep` и идёт втрое медленнее настоящей карты.
+        assert!((60..400).contains(&spoken), "{spoken} кадров за три секунды");
+        assert!(loud.load(Relaxed) > 3000, "голос не слышен");
+        assert!(engine.shared.playback.lock().len() < 50, "в наушники ничего не шло");
+        engine.set_in_call(false);
+        thread::sleep(Duration::from_millis(700));
+        let stopped = voices.load(Relaxed);
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(voices.load(Relaxed), stopped, "карта осталась открытой");
+    }
 
     /// Почти беззвучно: важно лишь, что вывод открылся сам и сам закрылся.
     #[test]

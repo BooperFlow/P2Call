@@ -156,7 +156,7 @@
       noise: [{ value: "neural", label: "Нейросеть", description: "Убирает почти любой шум" }, { value: "maximum", label: "Максимум", description: "Для очень шумных мест" }],
       qualities: [{ value: "P720F30", label: "720p, 30 к/с" }, { value: "P1080F60", label: "1080p, 60 к/с" }],
     }),
-    devices: () => window.mock.slow.then(() => ({ inputs: [device("mic", "Микрофон USB")], outputs: [device("out", "Наушники")] })),
+    devices: () => window.mock.slow.then(() => ({ inputs: [device("mic", "Микрофон USB"), ...(query.has("asio") ? [device("asio:SSL", "SSL (ASIO)")] : [])], outputs: [device("out", "Наушники")] })),
     screens: () => ({ screens: window.mock.screens ?? [{ id: "", name: "Экран или окно" }, { id: "2", name: "Второй экран" }], sounds: window.mock.sounds }),
     sounds: () => window.mock.sounds,
     volume: () => null,

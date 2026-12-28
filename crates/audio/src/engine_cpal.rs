@@ -27,6 +27,12 @@ pub(super) enum Capture {
         _streams: Vec<pulse::Stream>,
         _worker: Option<Worker>,
     },
+    /// Вход или выход карты с драйвером ASIO.
+    #[cfg(windows)]
+    Asio {
+        _attached: crate::asio::Attached,
+        _worker: Option<Worker>,
+    },
     #[cfg(windows)]
     ProcessLoopback {
         _handle: crate::process_loopback::ProcessLoopback,
@@ -103,6 +109,11 @@ pub(super) fn open_microphone(
     commands: &mpsc::Sender<Command>,
     id: Option<&str>,
 ) -> Result<(Option<String>, Capture)> {
+    #[cfg(windows)]
+    let id = match through_asio(shared, id, |name| open_asio_microphone(shared, commands, name)) {
+        Ok(opened) => return Ok(opened),
+        Err(other) => other,
+    };
     let mut state = MicrophoneState::new(shared.clone());
     let deliver = move |frame: &[f32]| {
         if let Ok(frame) = frame.try_into() {
@@ -118,6 +129,79 @@ pub(super) fn open_microphone(
     let channels = Some((shared.clone(), actual.clone()));
     let capture = open_capture(&device, 1, commands, Role::Input, channels, deliver)?;
     Ok((actual, capture))
+}
+
+/// Открывает устройство через ASIO, если выбрали его. Не вышло — говорит почему и отвечает, что
+/// открыть вместо него: разговор важнее, а снова и снова будить драйвер нельзя, иные каждый раз
+/// показывают своё окно.
+#[cfg(windows)]
+fn through_asio<'a>(
+    shared: &Shared,
+    id: Option<&'a str>,
+    open: impl FnOnce(&str) -> Result<(Option<String>, Capture)>,
+) -> std::result::Result<(Option<String>, Capture), Option<&'a str>> {
+    let Some(name) = id.and_then(|id| id.strip_prefix(crate::asio::PREFIX)) else { return Err(id) };
+    open(name).map_err(|error| {
+        tracing::warn!("ASIO, {name}: {error:#}");
+        (shared.callbacks.error)(format!(
+            "Драйвер ASIO не открылся, звук идёт через обычное устройство: {error:#}"
+        ));
+        None
+    })
+}
+
+#[cfg(windows)]
+fn open_card_driver(
+    commands: &mpsc::Sender<Command>,
+    name: &str,
+) -> Result<Arc<crate::asio::Driver>> {
+    let commands = commands.clone();
+    crate::asio::Driver::open(name, move || drop(commands.send(Command::Card)))
+}
+
+/// Все входы карты сразу. Пока своей смеси нет, слышны первые два: дальше у многих карт идёт звук
+/// самого компьютера, и собеседник услышал бы себя.
+#[cfg(windows)]
+fn open_asio_microphone(
+    shared: &Arc<Shared>,
+    commands: &mpsc::Sender<Command>,
+    name: &str,
+) -> Result<(Option<String>, Capture)> {
+    let driver = open_card_driver(commands, name)?;
+    let channels = driver.inputs();
+    if channels == 0 {
+        bail!("у карты нет входов");
+    }
+    let id = format!("{}{name}", crate::asio::PREFIX);
+    let mut state = MicrophoneState::new(shared.clone());
+    let deliver = move |frame: &[f32]| {
+        if let Ok(frame) = frame.try_into() {
+            state.process(frame);
+        }
+    };
+    shared.channels.opened(Some(&id), channels.min(2), driver.names().to_vec());
+    let mix = Some(shared.clone());
+    let (mut sink, worker) =
+        pipe(driver.rate(), channels, 1, Role::Input, mix, Vec::new(), deliver)?;
+    let attached = driver.listen(move |block| sink.accept(block));
+    Ok((Some(id), Capture::Asio { _attached: attached, _worker: Some(worker) }))
+}
+
+#[cfg(windows)]
+fn open_asio_output(
+    shared: &Arc<Shared>,
+    commands: &mpsc::Sender<Command>,
+    name: &str,
+) -> Result<(Option<String>, Capture)> {
+    let driver = open_card_driver(commands, name)?;
+    let channels = driver.outputs();
+    if channels == 0 {
+        bail!("у карты нет выходов");
+    }
+    let mut source = PlaybackSource::new(shared, driver.rate(), channels);
+    let attached = driver.play(move |block| source.fill(block));
+    let id = format!("{}{name}", crate::asio::PREFIX);
+    Ok((Some(id), Capture::Asio { _attached: attached, _worker: None }))
 }
 
 /// Микрофон и соседние входы той же карты: их каналы можно свести вместе.
@@ -471,6 +555,11 @@ pub(super) fn open_output(
         let actual = Some(pulse::id_of(&sink.name));
         return Ok((actual, Capture::Pulse { _streams: vec![stream], _worker: None }));
     }
+    #[cfg(windows)]
+    let id = match through_asio(shared, id, |name| open_asio_output(shared, commands, name)) {
+        Ok(opened) => return Ok(opened),
+        Err(other) => other,
+    };
     let device = devices::find(id, false).context("динамики не найдены")?;
     let actual = devices::id_of(&device);
     let supported = device.default_output_config()?;

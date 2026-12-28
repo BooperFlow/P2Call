@@ -74,7 +74,7 @@ export function channels(read, write) {
       const meter = h("i");
       return { on, loud, meter, row: h("div.channel", h("label.row", on, h("span.cut", { title }, title)), h("div.meter", { "aria-hidden": "true" }, meter), loud) };
     });
-    host.replaceChildren(hint, h("div.channels", rows.map(({ row }) => row)), now.names.length > now.own && h("p.soft.small", tr("Входы этой же карты, которые система показывает отдельными микрофонами, тоже здесь.")) || "", even);
+    host.replaceChildren(hint, h("div.channels", rows.map(({ row }) => row)), now.names.length > now.own && !now.device.startsWith("asio:") && h("p.soft.small", tr("Входы этой же карты, которые система показывает отдельными микрофонами, тоже здесь.")) || "", even);
     mark();
   };
   const look = async () => {
