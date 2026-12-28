@@ -31,6 +31,7 @@ use crate::carry::{Stuck, words};
 use crate::core::{Core, Online, now};
 use crate::files;
 use crate::mail::{Packet, Parcel};
+use crate::open::OPEN;
 
 /// Сколько бутылка плавает.
 const KEEP: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -39,7 +40,9 @@ const HOUR: i64 = 60 * 60 * 1000;
 const MAX_BOTTLES: usize = 4000;
 const MAX_BYTES: usize = 6 << 20;
 /// Своих в пути.
-const MAX_SENT: usize = 600;
+const MAX_SENT: usize = 4000;
+/// Из них тех, что ещё лежат только у нас.
+const MAX_HELD: usize = 600;
 const MAX_BOTTLE: usize = 58 << 10;
 /// Сколько отдаём одному соединению за одну его просьбу.
 const PORTION: usize = 2 << 20;
@@ -87,6 +90,11 @@ struct Kept {
 }
 
 impl Kept {
+    /// Своё и ещё не дошедшее.
+    fn is_held(&self) -> bool {
+        self.by.is_empty() && !self.bottle.data.is_empty()
+    }
+
     /// Можно ли показать её этому соседу.
     fn is_for(&self, hop: &Hop) -> bool {
         let zone = self.zones.get(&hop.zone());
@@ -147,6 +155,9 @@ pub(crate) struct Mesh {
     rates: HashMap<String, (Instant, usize)>,
 }
 
+/// Что почта рассказывает о бутылке, пока её не попросили: номер, соль и метка.
+pub(crate) type Listed = (String, String, String);
+
 /// Сосед: тот, с кем открыто соединение.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Hop {
@@ -182,11 +193,11 @@ fn short(data: &[u8]) -> String {
     encode(&digest(data)[..16])
 }
 
-fn end_of(key: &str) -> String {
+pub(crate) fn end_of(key: &str) -> String {
     short(format!("p2call/mesh/end/1\n{key}").as_bytes())
 }
 
-fn tag_of(secret: &Secret, to: &str, salt: &str) -> String {
+pub(crate) fn tag_of(secret: &Secret, to: &str, salt: &str) -> String {
     encode(&secret.place("mesh", &format!("{to}\n{salt}"), 0)[..16])
 }
 
@@ -209,6 +220,20 @@ fn step(hops: u8) -> u8 {
 }
 
 impl Bottle {
+    /// Объявление для всей группы. В чужие руки оно не идёт, а лежит только в почте.
+    pub(crate) fn board(salt: String, tag: String, key: &str, until: i64, data: String) -> Self {
+        Self { salt, tag, end: end_of(key), until, hops: 1, data }
+    }
+
+    /// Метка и содержимое, если это объявление под этим секретом.
+    pub(crate) fn as_board(&self, secret: &Secret, circle: &str) -> Option<&str> {
+        (tag_of(secret, circle, &self.salt) == self.tag).then_some(&*self.data)
+    }
+
+    pub(crate) fn until(&self) -> i64 {
+        self.until
+    }
+
     /// Номер зависит от содержимого: подменить бутылку под прежним номером нельзя.
     fn id(&self) -> String {
         let Self { salt, tag, end, until, data, .. } = self;
@@ -267,9 +292,8 @@ impl Mesh {
         self.rates.retain(|_, (since, _)| since.elapsed() < FLASH_WINDOW);
     }
 
-    /// Письмо с этим ключом дошло: так говорят в круге `zone`. Возвращает, новость ли это для нас, и
-    /// чьё оно.
-    fn end(&mut self, key: &str, zone: &str, mine: bool) -> (bool, Option<Sent>) {
+    /// Письмо с этим ключом дошло: так говорят в круге `zone`. Возвращает, новость ли это для нас.
+    fn end(&mut self, key: &str, zone: &str, mine: bool) -> bool {
         let end = end_of(key);
         let sent = self.store.sent.remove(&end);
         let mut known = mine || sent.is_some();
@@ -284,13 +308,13 @@ impl Mesh {
         }
         // Про незнакомое не рассказываем: иначе соседи могли бы гонять по сети что угодно.
         if !known {
-            return (false, None);
+            return false;
         }
         self.dirty = true;
         self.store.untold.remove(key);
         let fresh = || Ended { until: now() + KEEP, zones: BTreeSet::new() };
         let ended = self.store.ended.entry(key.to_owned()).or_insert_with(fresh);
-        (ended.zones.insert(zone.to_owned()) || sent.is_some(), sent)
+        ended.zones.insert(zone.to_owned()) || sent.is_some()
     }
 
     /// Не слишком ли часто сосед присылает просьбы.
@@ -354,6 +378,13 @@ impl Core {
         let mesh = self.mesh.lock();
         let full = mesh.store.bottles.iter().filter(|(_, kept)| !kept.bottle.data.is_empty());
         full.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Сколько своих писем в пути и сколько из них есть только у нас: для проверок.
+    #[doc(hidden)]
+    pub fn posted(&self) -> (usize, usize) {
+        let store = &self.mesh.lock().store;
+        (store.sent.len(), store.bottles.values().filter(|kept| kept.is_held()).count())
     }
 
     /// Раз в пару секунд: сказать о полученном, забыть старое, сохранить.
@@ -595,20 +626,28 @@ impl Core {
     }
 
     /// Письмо с этим ключом дошло: выбрасываем бутылку и говорим соседям.
-    fn end_bottle(&self, key: &str, zone: &str, mine: bool, from: Option<&Hop>) {
-        let (news, sent) = self.mesh.lock().end(key, zone, mine);
+    pub(crate) fn end_bottle(&self, key: &str, zone: &str, mine: bool, from: Option<&Hop>) {
+        // Сначала — расписка: пока письмо числится в пути, второй раз его никто не бросит.
+        let sent = self.mesh.lock().store.sent.get(&end_of(key)).cloned();
+        if let Some(sent) = sent {
+            let online = self.everywhere().into_iter().find(|one| one.account == sent.account);
+            if let Some(online) = online
+                && let Err(error) = self.receipt(&online, &sent.device, sent.letter, sent.own)
+            {
+                tracing::warn!("расписка: {error:#}");
+            }
+        }
+        let news = self.mesh.lock().end(key, zone, mine);
         if !news {
             return;
         }
+        if zone == OPEN
+            && let Ok(online) = self.online(OPEN)
+        {
+            self.tell_post(&online, &[key.to_owned()]);
+        }
         for hop in self.some_hops(usize::MAX, zone, from) {
             self.say_hop(&hop, &json!({ "t": "mesh", "ended": [key] }));
-        }
-        let Some(sent) = sent else { return };
-        let online = self.everywhere().into_iter().find(|online| online.account == sent.account);
-        if let Some(online) = online
-            && let Err(error) = self.delivered(&online, &sent.device, sent.letter, sent.own)
-        {
-            tracing::warn!("расписка: {error:#}");
         }
     }
 
@@ -616,19 +655,38 @@ impl Core {
 
     /// Бросает в бутылках письма тем, до кого не достучались.
     pub(crate) fn cast(&self, online: &Online, own: &str, stuck: &[Stuck]) -> Result<()> {
-        if stuck.is_empty() || !self.carries() {
+        if stuck.is_empty() {
             return Ok(());
         }
         let mut fresh = Vec::new();
         let mut given = Vec::new();
         for one in stuck {
-            // Без общего секрета метку не сделать: с этим устройством мы ещё ни разу не говорили.
-            let Some((_, secret)) = self.common_secret(online, &one.device, None) else {
+            let posted = self.has_post(online, &one.user);
+            if !posted && !self.carries() {
+                continue;
+            }
+            // Без общего секрета метку не сделать: с этим устройством мы ещё ни разу не говорили. В
+            // группе с почтой вместо него — секрет, который знают участники.
+            let secret = self.common_secret(online, &one.device, None).map(|(_, secret)| secret);
+            let pair = || self.pair_secrets(online, own, Some(&one.device)).pop();
+            let Some(secret) = secret.or_else(|| pair().filter(|_| posted).map(|one| one.1)) else {
                 tracing::debug!("общего секрета с получателем ещё нет");
                 continue;
             };
             for parcel in &one.parcels {
                 if !self.mesh.lock().may_cast(online, &one.device, parcel) {
+                    continue;
+                }
+                // Пока разбирали очередь, оно могло и дойти.
+                let waits = self.account(online, |account| {
+                    let mut waiting = account.outbox.iter();
+                    waiting.any(|known| {
+                        known.id == parcel.id
+                            && known.is_own() == parcel.is_own()
+                            && !known.done.contains(&one.device)
+                    })
+                });
+                if !waits {
                     continue;
                 }
                 let (bottle, key) = self.cork(online, own, one, parcel, &secret)?;
@@ -659,6 +717,10 @@ impl Core {
         // Письмо ушло из рук: правку теперь надо отправлять отдельно.
         online.mail.lock().sent(&given);
         tracing::info!("писем брошено в бутылках: {}", fresh.len());
+        self.offer_post(online);
+        if !self.carries() {
+            return Ok(());
+        }
         self.offer_bottles(&fresh, &online.base, None);
         if self.hops().is_empty() {
             self.everywhere().iter().for_each(|online| online.relays.notify_one());
@@ -712,16 +774,10 @@ impl Core {
     async fn uncork(self: &Arc<Self>, bottle: &Bottle) -> Result<Option<String>> {
         for online in self.everywhere() {
             let Some(own) = online.device() else { continue };
-            let found = self.account(&online, |account| {
-                account.seals.iter().find_map(|(device, seals)| {
-                    seals.iter().find_map(|seal| {
-                        let secret = seal.secret()?;
-                        let ours = tag_of(&secret, &own, &bottle.salt) == bottle.tag;
-                        ours.then(|| (device.clone(), secret))
-                    })
-                })
-            });
-            let Some((device, secret)) = found else { continue };
+            let mut secrets = self.tag_secrets(&online, &own).into_iter();
+            let ours =
+                |(_, secret): &(String, Secret)| tag_of(secret, &own, &bottle.salt) == bottle.tag;
+            let Some((device, secret)) = secrets.find(ours) else { continue };
             let (user, key) = self.owner_of(&online, &device).context("отправитель неизвестен")?;
             if user != online.user && !self.may_ring(&online, &user) {
                 bail!("отправитель нам не знаком");
@@ -740,6 +796,110 @@ impl Core {
             return Ok(Some(key));
         }
         Ok(None)
+    }
+
+    // ---------------------------------------------------------------- почта группы
+
+    /// Секреты, которыми нам могли пометить письмо, и от кого оно тогда.
+    fn tag_secrets(&self, online: &Online, own: &str) -> Vec<(String, Secret)> {
+        let seals = self.account(online, |account| {
+            let seals = account.seals.iter();
+            let all = seals.flat_map(|(device, seals)| seals.iter().map(move |one| (device, one)));
+            all.filter_map(|(device, seal)| Some((device.clone(), seal.secret()?))).collect()
+        });
+        let mut all: Vec<(String, Secret)> = seals;
+        all.extend(self.pair_secrets(online, own, None));
+        all
+    }
+
+    /// Секреты пар в группах, у которых есть почта. Знают их все участники, поэтому содержимое
+    /// закрыто ещё и ключами двоих. Устройство у человека без аккаунта одно, и зовут его так же.
+    fn pair_secrets(
+        &self,
+        online: &Online,
+        own: &str,
+        only: Option<&str>,
+    ) -> Vec<(String, Secret)> {
+        self.account(online, |account| {
+            let circles = account.circles.values();
+            let posted = circles.filter(|one| one.closed_at.is_none() && one.lend().is_some());
+            posted.flat_map(|circle| circle.pairs(own, only)).collect()
+        })
+    }
+
+    /// Свои письма, которые есть только у нас, и кому они.
+    pub(crate) fn held_mail(&self, online: &Online) -> Vec<(String, String)> {
+        let mesh = self.mesh.lock();
+        let ours = mesh.store.bottles.iter().filter(|(_, kept)| kept.is_held());
+        ours.filter_map(|(id, kept)| {
+            let sent = mesh.store.sent.get(&kept.bottle.end)?;
+            (sent.account == online.account).then(|| (id.clone(), sent.device.clone()))
+        })
+        .collect()
+    }
+
+    pub(crate) fn held_bottles(&self, ids: &[String]) -> Vec<Value> {
+        let mesh = self.mesh.lock();
+        let held = ids.iter().filter_map(|id| mesh.store.bottles.get(id));
+        held.filter(|kept| kept.is_held()).map(|kept| json!(kept.bottle)).collect()
+    }
+
+    /// Почта приняла их на хранение: держать письма ещё и у себя незачем.
+    pub(crate) fn drop_held(&self, ids: &[String]) {
+        let mut mesh = self.mesh.lock();
+        for id in ids {
+            if mesh.store.bottles.get(id).is_some_and(Kept::is_held) {
+                mesh.store.bottles.remove(id);
+                mesh.dirty = true;
+            }
+        }
+    }
+
+    pub(crate) fn ended_keys(&self) -> Vec<String> {
+        let mesh = self.mesh.lock();
+        let ended = mesh.store.ended.iter().filter(|(_, one)| one.zones.contains(OPEN));
+        ended.map(|(key, _)| key.clone()).collect()
+    }
+
+    /// Делит письма из почты на свои и остальные: у каждого — номер, соль и метка. `boards` —
+    /// группы и секреты их объявлений.
+    pub(crate) async fn ours_among(
+        &self,
+        online: &Online,
+        list: Vec<Listed>,
+        boards: Vec<(String, Secret)>,
+    ) -> (Vec<Listed>, Vec<Listed>) {
+        let Some(own) = online.device() else { return (Vec::new(), list) };
+        let mut secrets: Vec<(String, Secret)> = boards;
+        let mine = self.tag_secrets(online, &own).into_iter();
+        secrets.extend(mine.map(|(_, secret)| (own.clone(), secret)));
+        // Писем бывают тысячи, и у каждого надо примерить все секреты.
+        let look = tokio::task::spawn_blocking(move || {
+            let ours = |salt: &str, tag: &str| {
+                secrets.iter().any(|(to, secret)| tag_of(secret, to, salt) == tag)
+            };
+            list.into_iter().partition(|(_, salt, tag)| ours(salt, tag))
+        });
+        look.await.unwrap_or_default()
+    }
+
+    /// Читает письма из почты и возвращает их ключи: по ним почта выбросит бутылки.
+    pub(crate) async fn take_from_post(self: &Arc<Self>, bottles: Vec<Bottle>) -> Vec<Value> {
+        let mut keys = Vec::new();
+        for bottle in bottles.into_iter().filter(Bottle::is_sound) {
+            match self.uncork(&bottle).await {
+                Ok(Some(key)) => {
+                    let mut mesh = self.mesh.lock();
+                    mesh.store.untold.insert(key.clone(), OPEN.to_owned());
+                    mesh.later.push((self.calm(), key.clone(), OPEN.to_owned()));
+                    keys.push(json!(key));
+                }
+                Ok(None) => {}
+                Err(error) => tracing::info!("письмо из почты: {error:#}"),
+            }
+        }
+        tracing::info!("писем из почты группы: {}", keys.len());
+        keys
     }
 
     // ---------------------------------------------------------------- просьбы соединиться
@@ -776,7 +936,9 @@ impl Core {
 impl Mesh {
     fn may_cast(&self, online: &Online, device: &str, parcel: &Parcel) -> bool {
         let sent = &self.store.sent;
+        let held = self.store.bottles.values().filter(|kept| kept.is_held());
         sent.len() < MAX_SENT
+            && held.count() < MAX_HELD
             && !sent.values().any(|sent| {
                 sent.letter == parcel.id
                     && sent.own == parcel.is_own()
@@ -822,9 +984,9 @@ mod tests {
         let mut mesh = Mesh::default();
         let (anna, one) = (known("b", "anna"), bottle(10, "key"));
         assert!(mesh.put(&anna, one.clone()) && !mesh.put(&known("b", "boris"), one.clone()));
-        assert!(!mesh.end("other", "b", false).0, "о чужом не рассказываем");
+        assert!(!mesh.end("other", "b", false), "о чужом не рассказываем");
         assert!(mesh.store.ended.is_empty() && mesh.store.bottles[&one.id()].is_for(&anna));
-        assert!(mesh.end("key", "b", false).0 && !mesh.end("key", "b", false).0);
+        assert!(mesh.end("key", "b", false) && !mesh.end("key", "b", false));
         assert!(!mesh.store.bottles[&one.id()].is_for(&anna));
         assert!(!mesh.put(&anna, one), "второй раз не берём");
     }
@@ -846,7 +1008,7 @@ mod tests {
         assert!(!sees(&mesh, &two, &friend) && !sees(&mesh, &two, &other));
         assert!(sees(&mesh, &two, &far));
         // О доставке услышали от помощника, а друг пусть узнаёт сам: на вид ничего не изменилось.
-        assert!(mesh.end("one", &stranger.zone(), false).0);
+        assert!(mesh.end("one", &stranger.zone(), false));
         assert!(sees(&mesh, &one, &friend) && !sees(&mesh, &one, &stranger));
         assert!(!friend.may_hear(&stranger.zone()) && !friend.may_hear("work"));
         assert!(far.may_hear("home"));

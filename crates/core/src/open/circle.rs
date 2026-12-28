@@ -15,12 +15,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use p2c_crypto::{Binding, Hall, Identity, PublicKey, Secret, Signer, decode, digest, is_signed};
+use p2c_crypto::{
+    Binding, Hall, Identity, PublicKey, Secret, Signer, decode, digest, encode, is_signed,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{clean_name, friend_nodes, user_id};
 use crate::model::{Channel, ChannelKind, Profile, Server, Whereabouts};
+use crate::road::MediaServer;
 
 /// Каждый соединяется с каждым, поэтому толпе здесь не место: для неё есть базы.
 pub(crate) const MAX_MEMBERS: usize = 100;
@@ -33,6 +36,7 @@ const AHEAD: i64 = 10 * 60 * 1000;
 const CHARTER: &str = "p2call/charter/1";
 const WORD: &str = "p2call/word/1";
 const LEAVE: &str = "p2call/leave/1";
+const MEDIA: &str = "media";
 
 /// Участник, каким он себя назвал.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +114,50 @@ pub(crate) struct Charter {
     /// Новичкам отдают сообщения, написанные до них.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub past: bool,
+    /// Медиасервер группы ([`Lend`]), закрытый её нынешним ключом: устав слышат и исключённые.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+}
+
+/// Медиасервер, который владелец дал всей группе.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Lend {
+    /// Ссылка из P2Call Media.
+    pub link: String,
+    /// Участники соединяются только через него и не видят адресов друг друга.
+    #[serde(default)]
+    pub hide: bool,
+}
+
+impl Lend {
+    pub fn new(link: &str, hide: bool) -> Result<Self> {
+        let MediaServer { host, user, password, .. } = MediaServer::parse(link, "", "", false)?;
+        ensure!(host.len() + user.len() + password.len() <= 400, "Ссылка слишком длинная");
+        ensure!(!link.trim().contains(char::is_whitespace), "Не похоже на адрес медиасервера");
+        Ok(Self { link: format!("turn:{user}:{password}@{host}"), hide })
+    }
+
+    fn read(data: &[u8]) -> Result<Self> {
+        let Self { link, hide } = serde_json::from_slice(data)?;
+        Self::new(&link, hide)
+    }
+
+    /// Строка для ссылки в группу: сначала — прятать ли адреса.
+    fn line(&self) -> String {
+        format!("{}{}", if self.hide { '-' } else { '+' }, self.link)
+    }
+
+    fn parse(line: &str) -> Result<Self> {
+        match (line.strip_prefix('-'), line.strip_prefix('+')) {
+            (Some(link), _) => Self::new(link, true),
+            (_, Some(link)) => Self::new(link, false),
+            _ => bail!("Ссылка создана в более новой версии: обновите приложение"),
+        }
+    }
+
+    pub fn server(&self) -> Result<MediaServer> {
+        MediaServer::parse(&self.link, "", "", false)
+    }
 }
 
 /// Имя группы, которое нельзя присвоить: отпечаток ключа подписи её владельца.
@@ -165,7 +213,7 @@ pub(crate) struct Changed {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Heard {
     /// `news` — узнали ли мы о человеке что-то новое.
-    Word { user: String, word: Word, news: bool },
+    Word { user: String, word: Box<Word>, news: bool },
     /// Подписано не тем ключом, который мы знаем. Он ли это, скажет только прямое соединение.
     Doubt(String),
 }
@@ -196,6 +244,9 @@ pub(crate) struct Circle {
     /// Прежние сообщения уже здесь, или их некому было бы отдать.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub told: bool,
+    /// Медиасервер группы: из устава, а пока его нет — из ссылки.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lend: Option<Lend>,
 }
 
 /// Сторона, которая сейчас говорит: мы.
@@ -236,6 +287,7 @@ impl Circle {
             gifts: BTreeMap::new(),
             closed: false,
             past: false,
+            media: None,
         };
         circle.told = true;
         circle.charter = Some(Signed::new(&seal, CHARTER, &charter)?);
@@ -251,6 +303,7 @@ impl Circle {
             voice: Signer::generate()?.to_text(),
             halls: BTreeMap::from([(invite.epoch, invite.hall.to_text())]),
             epoch: invite.epoch,
+            lend: invite.lend.clone(),
             ..Self::default()
         };
         circle.enter(me, at)?;
@@ -333,6 +386,22 @@ impl Circle {
         Some(hall.pair(&self.id, own, other))
     }
 
+    /// Секреты пар под всеми ключами, какие ещё помним; последний — нынешний. `only` — лишь с ним.
+    pub fn pairs(&self, own: &str, only: Option<&str>) -> Vec<(String, Secret)> {
+        let others = self
+            .cards
+            .keys()
+            .filter(|user| user.as_str() != own && only.is_none_or(|only| only == user.as_str()));
+        let others: Vec<&String> = others.collect();
+        let halls = self.halls();
+        halls
+            .flat_map(|(_, hall)| {
+                let pair = |user: &&String| ((*user).clone(), hall.pair(&self.id, own, user));
+                others.iter().map(pair).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     // ---------------------------------------------------------------- владелец
 
     /// Меняет устав и подписывает его заново.
@@ -347,10 +416,30 @@ impl Circle {
         Ok(())
     }
 
+    /// Медиасервер группы.
+    pub fn lend(&self) -> Option<&Lend> {
+        self.lend.as_ref()
+    }
+
+    /// Даёт группе медиасервер или забирает его.
+    pub fn lend_out(&mut self, lend: Option<Lend>) -> Result<()> {
+        ensure!(self.is_mine(), "Это может только владелец группы");
+        let media = self.seal_lend(lend.as_ref())?;
+        self.lend = lend;
+        self.amend(|charter| charter.media = media)
+    }
+
+    fn seal_lend(&self, lend: Option<&Lend>) -> Result<Option<String>> {
+        let hall = self.hall().context("нет ключа группы")?;
+        let seal = |lend| anyhow::Ok(encode(&hall.seal_word(MEDIA, &serde_json::to_vec(lend)?)?));
+        lend.map(seal).transpose()
+    }
+
     /// Распускает группу. Устав остаётся коротким: его услышат прямо у двери.
     pub fn close(&mut self, at: i64) -> Result<()> {
         self.amend(|charter| {
             charter.closed = true;
+            charter.media = None;
             (charter.channels, charter.stayed) = Default::default();
             charter.gifts.clear();
         })?;
@@ -379,8 +468,10 @@ impl Circle {
         self.epoch = epoch;
         self.enter(me, 0)?;
         let stayed = self.cards.values().cloned().collect();
+        let media = self.seal_lend(self.lend.as_ref())?;
         self.amend(|charter| {
             (charter.epoch, charter.stayed, charter.gifts) = (epoch, stayed, gifts);
+            charter.media = media;
         })?;
         self.forget_halls();
         Ok(())
@@ -413,6 +504,22 @@ impl Circle {
     pub fn news(&self) -> News {
         let cards = self.cards.values().cloned().collect();
         News { charter: self.charter.clone(), cards, gone: self.gone.clone() }
+    }
+
+    /// То же частями, которые пройдут одним словом.
+    pub fn news_parts(&self) -> Vec<News> {
+        const PART: usize = 40;
+        let News { charter, cards, gone } = self.news();
+        let mut parts = vec![News { charter, ..News::default() }];
+        parts.extend(
+            cards.chunks(PART).map(|part| News { cards: part.to_vec(), ..News::default() }),
+        );
+        let gone: Vec<(String, Signed)> = gone.into_iter().collect();
+        parts.extend(
+            gone.chunks(PART)
+                .map(|part| News { gone: part.iter().cloned().collect(), ..News::default() }),
+        );
+        parts
     }
 
     /// Принимает новости от участника. Чему верить, решают подписи и пропуска, а не он. О себе он
@@ -484,6 +591,11 @@ impl Circle {
             }
             self.enter(me, 0)?;
             self.forget_halls();
+        }
+        // Ссылка могла быть новее этого устава, и тогда его ключа у нас нет.
+        if let Some(hall) = self.hall_of(charter.epoch) {
+            let open = |media: &String| Lend::read(&hall.open_word(MEDIA, &decode(media)?)?);
+            self.lend = charter.media.as_ref().map(open).transpose()?;
         }
         self.title = charter.name.clone();
         self.charter = Some(signed);
@@ -590,7 +702,7 @@ impl Circle {
             (known.name, known.nodes) = (card.name, card.nodes);
             news = true;
         }
-        Ok(Heard::Word { user, word, news })
+        Ok(Heard::Word { user, word: Box::new(word), news })
     }
 
     /// Каким его покажет интерфейс.
@@ -630,6 +742,7 @@ impl Circle {
             epoch: self.epoch,
             hall: self.hall()?,
             name: self.title.clone(),
+            lend: self.lend.clone(),
             nodes,
         };
         invite.write().ok()
@@ -642,6 +755,8 @@ pub(crate) struct CircleInvite {
     pub epoch: u32,
     pub hall: Hall,
     pub name: String,
+    /// Без него новичок показал бы свой адрес раньше, чем узнал бы, что здесь его прячут.
+    pub lend: Option<Lend>,
     pub nodes: Vec<String>,
 }
 
@@ -652,10 +767,10 @@ const CHECK: usize = 4;
 
 impl CircleInvite {
     fn write(&self) -> Result<String> {
-        let words =
-            [&[self.name.as_str()], &self.nodes.iter().map(String::as_str).collect::<Vec<_>>()[..]]
-                .concat()
-                .join("\n");
+        let lend = self.lend.as_ref().map(Lend::line).unwrap_or_default();
+        let nodes = self.nodes.iter().map(String::as_str);
+        let words: Vec<&str> = [self.name.as_str(), &lend].into_iter().chain(nodes).collect();
+        let words = words.join("\n");
         let id = Uuid::parse_str(&self.id)?;
         let epoch = self.epoch.to_be_bytes();
         let mut bytes =
@@ -696,6 +811,7 @@ impl CircleInvite {
             epoch: u32::from_be_bytes(*epoch),
             hall: Hall::from_bytes(hall)?,
             name: words.next().unwrap_or_default().to_owned(),
+            lend: words.next().filter(|line| !line.is_empty()).map(Lend::parse).transpose()?,
             nodes: friend_nodes(words.map(str::to_owned).collect()),
         })
     }
@@ -780,6 +896,40 @@ mod tests {
         tell((&a, &anna), (&mut v, &vera));
         assert_eq!(v.server("", &[]).name, "Дача");
         assert!(v.amend(|charter| charter.name = "Моё".into()).is_err());
+    }
+
+    #[test]
+    fn a_media_server_is_known_to_members_only() {
+        let [anna, boris, vera] = ["Анна", "Борис", "Вера"].map(One::new);
+        let mut a = Circle::found("Дом", first_channels(), &anna.me(), 1).unwrap();
+        let (mut b, mut v) = (enter(&a, &anna, &boris, 2), enter(&a, &anna, &vera, 2));
+        for (circle, one) in [(&mut b, &boris), (&mut v, &vera)] {
+            tell((circle, one), (&mut a, &anna));
+            tell((&a, &anna), (circle, one));
+        }
+        let first = Lend::new("turn:ann:s-e_c@media.example", true).unwrap();
+        assert!(b.lend_out(Some(first.clone())).is_err());
+        a.lend_out(Some(first.clone())).unwrap();
+        tell((&a, &anna), (&mut b, &boris));
+        tell((&a, &anna), (&mut v, &vera));
+        assert_eq!((b.lend(), v.lend()), (Some(&first), Some(&first)));
+        assert!(!a.news().charter.unwrap().text.contains("s-e_c"));
+        // Новичок узнаёт о сервере ещё до встречи с кем-либо.
+        assert_eq!(enter(&b, &boris, &One::new("Глеб"), 3).lend(), Some(&first));
+
+        // Веру исключили, а ссылку сменили: новая ей не видна.
+        a.rekey(&anna.me(), Some(&vera.user)).unwrap();
+        assert_eq!(a.lend(), Some(&first), "со сменой ключа сервер остаётся");
+        let second = Lend::new("turn:ann:new@media.example:99", false).unwrap();
+        a.lend_out(Some(second.clone())).unwrap();
+        tell((&a, &anna), (&mut b, &boris));
+        assert_eq!(b.lend(), Some(&second));
+        assert!(tell((&a, &anna), (&mut v, &vera)).expelled);
+        assert_eq!(v.lend(), Some(&first));
+        a.lend_out(None).unwrap();
+        tell((&a, &anna), (&mut b, &boris));
+        assert_eq!(b.lend(), None);
+        assert!(Lend::new("turn:ann:a b@media.example\n", true).is_err());
     }
 
     #[test]

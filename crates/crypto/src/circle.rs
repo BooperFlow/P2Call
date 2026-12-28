@@ -53,6 +53,12 @@ fn words(purpose: &str, text: &str) -> Vec<u8> {
     [&length[..], purpose.as_bytes(), text.as_bytes()].concat()
 }
 
+/// Открытый ключ Ed25519 к этому секрету: им сервер подтверждает, что ссылка — от него.
+pub fn sign_key(seed: [u8; 32]) -> Result<[u8; 32]> {
+    let signer = Signer::from_seed(Zeroizing::new(seed))?;
+    signer.pair.public_key().as_ref().try_into().map_err(|_| anyhow!("ключ подписи не той длины"))
+}
+
 pub fn is_signed(mark: &str, purpose: &str, text: &str, sign: &str) -> bool {
     let (Ok(mark), Ok(sign)) = (decode(mark), decode(sign)) else { return false };
     UnparsedPublicKey::new(&ED25519, mark).verify(&words(purpose, text), &sign).is_ok()

@@ -438,7 +438,7 @@ textarea:focus-visible, input[type="text"]:focus-visible, input[type="password"]
 .live-bar.away .badge { max-width: 100%; margin-top: 4px; }
 .head .badge { max-width: 60%; }
 /* В шапке важнее имя сервера: метка ужимается первой, вплоть до значка. */
-.nav-top .fold.server { flex: 1 0.001 auto; min-width: 0; }
+.nav-top .fold.server { flex: 1 1 auto; min-width: 0; }
 .nav-top .badge { flex: 0 1000 auto; min-width: 27px; overflow: hidden; }
 .head .row { gap: 8px; min-width: 0; }
 .ring .badge { align-self: center; }

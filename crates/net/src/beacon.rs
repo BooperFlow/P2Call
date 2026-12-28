@@ -77,14 +77,16 @@ struct Dated<'a> {
     at: i64,
 }
 
+/// Выводит из ссылки отдельный ключ для каждого дела.
+pub(crate) fn derive(user: &str, password: &str, what: &str) -> Result<[u8; 32]> {
+    let keys = Hkdf::<Sha256>::new(Some(SALT), format!("{user}:{password}").as_bytes());
+    let mut key = [0; 32];
+    keys.expand(what.as_bytes(), &mut key).map(|()| key).map_err(|_| anyhow!("нет ключа"))
+}
+
 impl Beacon {
     pub fn new(user: &str, password: &str) -> Result<Self> {
-        let secret = format!("{user}:{password}");
-        let keys = Hkdf::<Sha256>::new(Some(SALT), secret.as_bytes());
-        let derive = |what: &str| {
-            let mut key = [0; 32];
-            keys.expand(what.as_bytes(), &mut key).map(|()| key).map_err(|_| anyhow!("нет ключа"))
-        };
+        let derive = |what: &str| derive(user, password, what);
         let sign = SigningKey::from_slice(&derive("sign")?).map_err(|_| anyhow!("нет ключа"))?;
         Ok(Self {
             author: hex(&sign.verifying_key().to_bytes()),

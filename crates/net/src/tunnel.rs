@@ -25,9 +25,14 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-/// Так на дороге отмечены пакеты базы.
-const MARK: u8 = 0xC6;
-const PROTOCOL: &[u8] = b"p2call-base/1";
+/// Кто на другом конце дороги: на дороге его пакеты отмечены, чтобы не спутать с чужими.
+#[derive(Clone, Copy)]
+pub(crate) struct Lane {
+    pub mark: u8,
+    pub protocol: &'static [u8],
+}
+
+const BASE: Lane = Lane { mark: 0xC6, protocol: b"p2call-base/1" };
 const PACKET: usize = 1600;
 
 type Asked<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -135,7 +140,7 @@ impl Inner {
         {
             return Ok(link.clone());
         }
-        let link = connect(door, self.print).await?;
+        let link = connect(door, BASE, Trust::Print(self.print)).await?;
         *known = Some((door, link.clone()));
         Ok(link)
     }
@@ -160,15 +165,19 @@ async fn refuse(mut visitor: TcpStream, code: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(5), answer).await;
 }
 
-async fn connect(door: SocketAddrV4, print: [u8; 32]) -> Result<quinn::Connection> {
+pub(crate) async fn connect(
+    door: SocketAddrV4,
+    lane: Lane,
+    trust: Trust,
+) -> Result<quinn::Connection> {
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(Pinned { print, provider }))
+        .with_custom_certificate_verifier(Arc::new(Pinned { trust, provider }))
         .with_no_client_auth();
-    tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+    tls.alpn_protocols = vec![lane.protocol.to_vec()];
     let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls)?;
     let mut config = quinn::ClientConfig::new(Arc::new(tls));
     let mut transport = quinn::TransportConfig::default();
@@ -181,20 +190,28 @@ async fn connect(door: SocketAddrV4, print: [u8; 32]) -> Result<quinn::Connectio
     config.transport_config(Arc::new(transport));
 
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let socket = Arc::new(Marked(socket));
+    let socket = Arc::new(Marked { socket, mark: lane.mark });
     let runtime = Arc::new(TokioRuntime);
     let endpoint =
         Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)?;
     let connecting = endpoint.connect_with(config, door.into(), "p2call.invalid")?;
-    // Дорога уже есть, поэтому долгое молчание значит, что базу выключили.
+    // Дорога уже есть, поэтому долгое молчание значит, что сервер выключили.
     let link = tokio::time::timeout(Duration::from_secs(6), connecting).await;
-    link.context("база молчит")?.context("база не впустила")
+    link.context("сервер молчит")?.context("сервер не впустил")
 }
 
-/// Верим не удостоверяющим центрам, а отпечатку из кода подключения.
+/// Верим не удостоверяющим центрам, а тому, что знали заранее.
+#[derive(Debug)]
+pub(crate) enum Trust {
+    /// Отпечаток сертификата: он лежит в коде подключения к базе.
+    Print([u8; 32]),
+    /// Ключ Ed25519, выведенный из ссылки на медиасервер. Что написано в сертификате, неважно.
+    Key([u8; 32]),
+}
+
 #[derive(Debug)]
 struct Pinned {
-    print: [u8; 32],
+    trust: Trust,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -207,10 +224,13 @@ impl ServerCertVerifier for Pinned {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if Sha256::digest(cert.as_ref())[..] == self.print {
-            return Ok(ServerCertVerified::assertion());
+        match self.trust {
+            Trust::Print(print) if Sha256::digest(cert.as_ref())[..] != print => {
+                Err(CertificateError::ApplicationVerificationFailure.into())
+            }
+            // Ключом проверим саму подпись.
+            Trust::Print(_) | Trust::Key(_) => Ok(ServerCertVerified::assertion()),
         }
-        Err(CertificateError::ApplicationVerificationFailure.into())
     }
 
     fn verify_tls12_signature(
@@ -229,24 +249,40 @@ impl ServerCertVerifier for Pinned {
         signed: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         let known = &self.provider.signature_verification_algorithms;
-        rustls::crypto::verify_tls13_signature(message, cert, signed, known)
+        let Trust::Key(key) = &self.trust else {
+            return rustls::crypto::verify_tls13_signature(message, cert, signed, known);
+        };
+        let ours = known.mapping.iter().find(|(scheme, _)| *scheme == SignatureScheme::ED25519);
+        let check = ours
+            .and_then(|(_, ways)| ways.first())
+            .filter(|_| signed.scheme == SignatureScheme::ED25519);
+        check
+            .and_then(|check| check.verify_signature(key, message, signed.signature()).ok())
+            .map(|()| HandshakeSignatureValid::assertion())
+            .ok_or_else(|| CertificateError::BadSignature.into())
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
+        match self.trust {
+            Trust::Print(_) => self.provider.signature_verification_algorithms.supported_schemes(),
+            Trust::Key(_) => vec![SignatureScheme::ED25519],
+        }
     }
 }
 
-/// Обычный порт, который ставит на каждый пакет отметку базы.
+/// Обычный порт, который ставит на каждый пакет отметку.
 #[derive(Debug)]
-struct Marked(UdpSocket);
+struct Marked {
+    socket: UdpSocket,
+    mark: u8,
+}
 
 #[derive(Debug)]
 struct Ready(Arc<Marked>);
 
 impl UdpPoller for Ready {
     fn poll_writable(self: Pin<&mut Self>, cx: &mut Cx<'_>) -> Poll<io::Result<()>> {
-        self.0.0.poll_send_ready(cx)
+        self.0.socket.poll_send_ready(cx)
     }
 }
 
@@ -256,8 +292,8 @@ impl AsyncUdpSocket for Marked {
     }
 
     fn try_send(&self, packet: &Transmit<'_>) -> io::Result<()> {
-        let marked = [&[MARK], packet.contents].concat();
-        self.0.try_send_to(&marked, packet.destination).map(drop)
+        let marked = [&[self.mark], packet.contents].concat();
+        self.socket.try_send_to(&marked, packet.destination).map(drop)
     }
 
     fn poll_recv(
@@ -269,13 +305,13 @@ impl AsyncUdpSocket for Marked {
         loop {
             let mut data = [0; PACKET];
             let mut buffer = ReadBuf::new(&mut data);
-            let from = match ready!(self.0.poll_recv_from(cx, &mut buffer)) {
+            let from = match ready!(self.socket.poll_recv_from(cx, &mut buffer)) {
                 Ok(from) => from,
                 // Дорогу перекладывают: Windows так сообщает о пакете, который не дошёл.
                 Err(error) if error.kind() == io::ErrorKind::ConnectionReset => continue,
                 Err(error) => return Poll::Ready(Err(error)),
             };
-            let Some(packet) = buffer.filled().strip_prefix(&[MARK]) else { continue };
+            let Some(packet) = buffer.filled().strip_prefix(&[self.mark]) else { continue };
             if packet.is_empty() || packet.len() > buffers[0].len() {
                 continue;
             }
@@ -287,6 +323,6 @@ impl AsyncUdpSocket for Marked {
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.0.local_addr()
+        self.socket.local_addr()
     }
 }

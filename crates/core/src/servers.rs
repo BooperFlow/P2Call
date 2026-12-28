@@ -262,6 +262,7 @@ impl Core {
             shown: account.shown_to.get(&server.id).copied(),
             guard: account.guard_of(server),
             outside: account.outside(server, &online.user),
+            lent: online.lent_view(&server.id),
             past: account.circles.get(&server.id).is_some_and(Circle::tells_past),
         }
     }
@@ -308,7 +309,7 @@ impl Core {
 
     pub async fn delete_server(self: &Arc<Self>, base: &str, server: &str) -> Result<()> {
         if base == OPEN {
-            return self.close_circle(server);
+            return self.close_circle(server).await;
         }
         self.act(base, "delete_server", json!({ "p_server": server })).await
     }

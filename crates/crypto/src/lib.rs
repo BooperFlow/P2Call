@@ -25,7 +25,7 @@ use snow::{Builder, HandshakeState};
 use zeroize::Zeroizing;
 
 pub use backup::{PasswordKeys, open_backup, password_keys, seal_backup};
-pub use circle::{Signer, is_signed};
+pub use circle::{Signer, is_signed, sign_key};
 pub use friend::{FriendMark, friend_code, read_friend_code};
 pub use hall::{Hall, is_sealed_name};
 pub use meeting::{Channel, MAX_SIGNAL, Meeting, Secret, seal_hello};

@@ -5,7 +5,7 @@
 //! в группе людей. Всё остальное идёт внутри прямых соединений.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::circle::{
-    Changed, Charter, Circle, CircleInvite, Heard, MAX_MEMBERS, Me, News, Signed, Word,
+    Changed, Charter, Circle, CircleInvite, Heard, Lend, MAX_MEMBERS, Me, News, Signed, Word,
     first_channels, greeters,
 };
 use super::{OPEN, PERIOD, Rendezvous, Tag, hex};
@@ -36,13 +36,17 @@ const GREETERS: usize = 3;
 const AGAIN: Duration = Duration::from_secs(20);
 /// Новичок сначала должен услышать наше имя, а потом уже нас.
 const POLITE: Duration = Duration::from_millis(600);
-/// Столько карточек или слов помещается в одно сообщение.
+/// Правила о сетевых адресах сменились: прежние соединения закроются не раньше этого.
+const LAST_WORDS: Duration = Duration::from_millis(1500);
+/// Столько слов помещается в одно сообщение.
 const PART: usize = 40;
 /// Дольше закрытие приложения ждать не заставляем.
 const GOODBYE: Duration = Duration::from_millis(700);
 /// Больше прежних сообщений из одного канала новичок не забирает, а молчащего не ждёт.
 const STORY: usize = 1000;
 const SILENT: Duration = Duration::from_secs(20);
+/// Когда снова спросить того, кто промолчал.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// Слово у двери дополняется до ровной длины.
 const EVEN: usize = 256;
 const MAX_CIRCLES: usize = 50;
@@ -57,9 +61,14 @@ pub(super) struct Round {
     /// Есть что сказать, не дожидаясь своего часа.
     news: bool,
     called: HashMap<String, Instant>,
+    /// Кого ещё позвать, когда пройдёт пауза.
+    later: BTreeSet<String>,
     /// Какие новости каждому уже отдали.
     told: HashMap<String, String>,
     story: Option<Story>,
+    /// Эти отдали прежние сообщения, но сами знают не все. Спросим снова, когда они скажут, что
+    /// дослушали, а тех, кто промолчал или отказал, — в указанный срок.
+    partly: HashMap<String, Option<Instant>>,
 }
 
 /// Прежние сообщения идут сюда: канал за каналом, каждый с конца.
@@ -70,6 +79,8 @@ struct Story {
     before: Option<usize>,
     got: Vec<Message>,
     count: usize,
+    /// Рассказчик и сам знает всё.
+    whole: bool,
 }
 
 impl Story {
@@ -142,7 +153,7 @@ impl Core {
         let now = open.nodes.now();
         let usual = open.usual.clone();
         let (own, me) = (&online.user, open.me(online));
-        let mut renamed = Vec::new();
+        let (mut renamed, mut turned) = (Vec::new(), Vec::new());
         let saved = self.change_account(online, |account| {
             for circle in account.circles.values_mut() {
                 if circle.introduce(&me) {
@@ -161,6 +172,15 @@ impl Core {
                 account.keep_key(&id, &hall, epoch);
             }
             meet_members(account, own);
+            // Видят ли участники адреса друг друга, решает владелец: без сервера иначе нельзя.
+            for circle in account.circles.values().filter(|circle| circle.closed_at.is_none()) {
+                let open = !circle.lend().is_some_and(|lend| lend.hide);
+                let before = account.shown_to.insert(circle.id.clone(), open);
+                if before.is_some_and(|before| before != open) {
+                    let others = circle.cards().keys().filter(|user| *user != own).cloned();
+                    turned.push((others.collect::<Vec<_>>(), open));
+                }
+            }
             account.settle_halls();
             let servers = account.servers.iter().map(|server| server.id.clone());
             let all: Vec<String> = account.circles.keys().cloned().collect();
@@ -178,6 +198,15 @@ impl Core {
         servers.iter().for_each(|id| self.show_present(online, open, id));
         renamed.iter().for_each(|id| open.moved(id));
         open.places_moved();
+        self.settle_lent(online);
+        if !turned.is_empty() {
+            // Новость о перемене ещё должна разойтись по прежним соединениям.
+            let (core, online) = (self.clone(), online.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(LAST_WORDS).await;
+                turned.iter().for_each(|(users, open)| core.meet_again(&online, users, *open));
+            });
+        }
         self.sweep_crests(online);
         self.seek_crests(online);
         online.mailbox.notify_one();
@@ -255,6 +284,7 @@ impl Core {
                 at
             };
             self.show_present(online, open, &id);
+            wake = self.seek_story(online, open, &id).map_or(wake, |at| wake.min(at));
             if due > now {
                 wake = wake.min(due);
                 continue;
@@ -367,7 +397,7 @@ impl Core {
             let present = round.present.keys().chain([&online.user]);
             let chosen = greeters(present, &user, GREETERS).contains(&online.user);
             match word.place {
-                Some(_) => drop(round.present.insert(user.clone(), (signed, word.clone()))),
+                Some(_) => drop(round.present.insert(user.clone(), (signed, (*word).clone()))),
                 None => drop(round.present.remove(&user)),
             }
             (came && word.place.is_some(), chosen)
@@ -394,20 +424,25 @@ impl Core {
         id: &str,
         user: String,
     ) {
+        if online.mail.lock().is_up(&user) {
+            return self.meet_member(online, &user);
+        }
         let turn = {
             let mut inside = open.inside.lock();
             let round = inside.rounds.entry(id.to_owned()).or_default();
             round.called.retain(|_, at| at.elapsed() < AGAIN);
-            if round.called.contains_key(&user) {
+            if let Some(at) = round.called.get(&user) {
+                // Звали только что, но новость могла появиться и после этого.
+                if round.later.insert(user.clone()) {
+                    let place = (Arc::downgrade(self), Arc::downgrade(online), id.to_owned());
+                    tokio::spawn(call_later(place, user, *at + AGAIN));
+                }
                 return;
             }
             round.called.insert(user.clone(), Instant::now());
             // Наше слово уйдёт не раньше, чем кончится пауза после прошлого.
             round.said.map_or(Duration::ZERO, |said| (said + GAP).duration_since(Instant::now()))
         };
-        if online.mail.lock().is_up(&user) {
-            return self.meet_member(online, &user);
-        }
         tracing::debug!("{}: зовём участника {}", online.user, user);
         open.moved(id);
         let (core, online) = (self.clone(), online.clone());
@@ -431,12 +466,13 @@ impl Core {
         self.share_friend_secret(online, user);
         let shared = self.account(online, |account| {
             let shared = account.circles.values().filter(|circle| circle.has(user));
-            shared.map(|circle| (circle.id.clone(), circle.summary())).collect::<Vec<_>>()
+            let marks = shared.map(|circle| (circle.id.clone(), circle.summary(), circle.told));
+            marks.collect::<Vec<_>>()
         });
-        for (id, mark) in shared {
-            say(online, user, &json!({ "t": "circle", "id": id, "mark": mark }));
+        for (id, mark, whole) in shared {
+            say(online, user, &json!({ "t": "circle", "id": id, "mark": mark, "whole": whole }));
             self.tell_present(online, open, &id, user);
-            self.seek_story(online, open, &id, user);
+            self.seek_story(online, open, &id);
         }
     }
 
@@ -467,6 +503,12 @@ impl Core {
         if !circle.has(user) {
             return Ok(());
         }
+        if body["whole"] == true && body["past"].is_null() {
+            if let Some(round) = open.inside.lock().rounds.get_mut(&id) {
+                round.partly.remove(user);
+            }
+            self.seek_story(online, open, &id);
+        }
         if let Some(mark) = body["mark"].as_str() {
             if mark != circle.summary() {
                 self.tell_news(online, open, &circle, user);
@@ -475,7 +517,19 @@ impl Core {
             let news = serde_json::from_value(body["news"].take())?;
             self.take_news(online, open, circle, news, user)?;
         } else if let Some(channel) = body["get"].as_str() {
-            self.tell_story(online, &circle, user, channel, body["before"].as_u64())?;
+            let before = body["before"].as_u64();
+            if let Err(error) = self.tell_story(online, &circle, user, channel, before) {
+                // Пусть спросит у другого, а не ждёт.
+                say(online, user, &json!({ "t": "circle", "id": id, "none": true }));
+                return Err(error);
+            }
+        } else if body["none"] == true {
+            if let Some(round) = open.inside.lock().rounds.get_mut(&id)
+                && round.story.take_if(|story| story.from == user).is_some()
+            {
+                round.partly.insert(user.to_owned(), Some(Instant::now() + ASK_AGAIN));
+            }
+            self.seek_story(online, open, &id);
         } else if body["past"].is_array() {
             self.on_story(online, open, &circle, user, body)?;
         } else if body["words"].is_array() {
@@ -500,22 +554,12 @@ impl Core {
                 return;
             }
         }
-        let News { charter, cards, gone } = circle.news();
-        let mut parts = vec![News { charter, ..News::default() }];
-        parts.extend(
-            cards.chunks(PART).map(|part| News { cards: part.to_vec(), ..News::default() }),
-        );
-        let gone: Vec<(String, Signed)> = gone.into_iter().collect();
-        parts.extend(
-            gone.chunks(PART)
-                .map(|part| News { gone: part.iter().cloned().collect(), ..News::default() }),
-        );
-        for news in parts {
+        for news in circle.news_parts() {
             say(online, user, &json!({ "t": "circle", "id": circle.id, "news": news }));
         }
     }
 
-    fn take_news(
+    pub(crate) fn take_news(
         self: &Arc<Self>,
         online: &Arc<Online>,
         open: &Arc<Rendezvous>,
@@ -549,38 +593,56 @@ impl Core {
             open.moved(&id);
         }
         self.spread(online, open, &id, from);
-        if !from.is_empty() {
-            self.seek_story(online, open, &id, from);
-        }
+        self.seek_story(online, open, &id);
         Ok(changed)
     }
 
     // ---------------------------------------------------------------- прежние сообщения
 
     /// Новичок просит у соседа то, что написали до него, если владелец это разрешил.
-    fn seek_story(&self, online: &Online, open: &Rendezvous, id: &str, user: &str) {
-        let Ok(circle) = self.circle(online, id) else { return };
-        let Some(charter) = circle.charter().filter(|charter| charter.past) else { return };
+    /// Возвращает, когда заглянуть снова.
+    fn seek_story(&self, online: &Online, open: &Rendezvous, id: &str) -> Option<Instant> {
+        let circle = self.circle(online, id).ok()?;
+        let charter = circle.charter().filter(|charter| charter.past)?;
         if circle.told || charter.channels.is_empty() {
-            return;
+            return None;
         }
-        let word = {
+        let near: Vec<String> = {
+            let near = online.mail.lock().near();
+            near.into_iter().map(|(user, _)| user).filter(|user| circle.has(user)).collect()
+        };
+        let now = Instant::now();
+        let (user, word) = {
             let mut inside = open.inside.lock();
             let round = inside.rounds.entry(id.to_owned()).or_default();
-            if round.story.as_ref().is_some_and(|story| story.heard.elapsed() < SILENT) {
-                return;
+            if let Some(story) = &round.story {
+                let until = story.heard + SILENT;
+                if until > now && near.contains(&story.from) {
+                    return Some(until);
+                }
+                round.partly.insert(story.from.clone(), Some(now + ASK_AGAIN));
+                round.story = None;
             }
+            round.partly.retain(|_, until| until.is_none_or(|until| until > now));
+            let Some(user) = near.iter().find(|user| !round.partly.contains_key(*user)) else {
+                let waits = near.iter().filter_map(|user| *round.partly.get(user)?);
+                return waits.min();
+            };
             let story = Story {
-                from: user.to_owned(),
-                heard: Instant::now(),
+                from: user.clone(),
+                heard: now,
                 channels: charter.channels.into_iter().map(|channel| channel.id).collect(),
                 before: None,
                 got: Vec::new(),
                 count: 0,
+                whole: true,
             };
-            round.story.insert(story).word(id)
+            (user.clone(), round.story.insert(story).word(id))
         };
-        say(online, user, &word);
+        say(online, &user, &word);
+        // Пусть часы заведут заново: молчащего долго не ждём.
+        open.bell.notify_one();
+        Some(now + SILENT)
     }
 
     fn tell_story(
@@ -598,7 +660,7 @@ impl Core {
         }
         let (start, past) = self.story(online, channel, before.map(|before| before as usize))?;
         let word = json!({ "t": "circle", "id": circle.id, "past": past, "channel": channel,
-            "before": before, "start": start });
+            "before": before, "start": start, "whole": circle.told });
         say(online, user, &word);
         Ok(())
     }
@@ -627,6 +689,7 @@ impl Core {
             };
             let Some(story) = round.story.as_mut().filter(expected) else { return Ok(()) };
             story.heard = Instant::now();
+            story.whole &= body["whole"] == true;
             story.got.splice(0..0, past);
             if start > 0 && story.got.len() < STORY {
                 story.before = Some(start);
@@ -643,24 +706,35 @@ impl Core {
         }
         let Some((channel, got)) = ready else { return Ok(()) };
         let fresh = self.adopt_story(online, &channel, since, got)?;
-        let (word, count) = {
+        let (count, whole) = {
             let mut inside = open.inside.lock();
             let round = inside.rounds.entry(id.clone()).or_default();
             let Some(story) = round.story.as_mut() else { return Ok(()) };
             story.count += fresh;
-            if story.channels.is_empty() {
-                (None, round.story.take().map_or(0, |story| story.count))
-            } else {
-                (Some(story.word(id)), 0)
+            if !story.channels.is_empty() {
+                let word = story.word(id);
+                drop(inside);
+                say(online, user, &word);
+                return Ok(());
             }
+            let told = (story.count, story.whole);
+            round.story = None;
+            if !told.1 {
+                round.partly.insert(user.to_owned(), None);
+            }
+            told
         };
-        if let Some(word) = word {
-            say(online, user, &word);
-            return Ok(());
+        if whole {
+            self.change_account(online, |account| {
+                account.circles.get_mut(id).into_iter().for_each(|circle| circle.told = true);
+            })?;
+            let others = circle.cards().keys().filter(|user| **user != online.user);
+            others.for_each(|user| {
+                say(online, user, &json!({ "t": "circle", "id": id, "whole": true }));
+            });
+        } else {
+            self.seek_story(online, open, id);
         }
-        self.change_account(online, |account| {
-            account.circles.get_mut(id).into_iter().for_each(|circle| circle.told = true);
-        })?;
         if count > 0 {
             let name = self.person(online, user).unwrap_or_default().name;
             self.notice(false, format!("Прежние сообщения группы передал участник «{name}»"));
@@ -719,8 +793,8 @@ impl Core {
         Ok(())
     }
 
-    /// Группа без базы держится на прямых соединениях, поэтому участники видят адреса друг друга:
-    /// об этом страница говорит до вступления. Выключатель «ни от кого» остаётся главным.
+    /// Участники видят адреса друг друга, если владелец не дал группе медиасервер, который их
+    /// прячет: об этом страница говорит до вступления. Выключатель «ни от кого» остаётся главным.
     fn enter_with(
         self: &Arc<Self>,
         online: &Arc<Online>,
@@ -728,7 +802,6 @@ impl Core {
         circle: Circle,
     ) -> Result<()> {
         let id = circle.id.clone();
-        self.change_account(online, |account| account.shown_to.insert(id.clone(), true))?;
         self.keep_circle(online, circle)?;
         open.friends_changed();
         open.moved(&id);
@@ -777,10 +850,45 @@ impl Core {
         Ok(())
     }
 
-    pub(crate) fn close_circle(self: &Arc<Self>, id: &str) -> Result<()> {
+    pub(crate) async fn lend_out(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        id: &str,
+        lend: Option<Lend>,
+        old: Option<&str>,
+    ) -> Result<()> {
+        let open = online.open().context("это не база")?;
+        let mut circle = self.circle(online, id)?;
+        circle.lend_out(lend)?;
+        self.last_board(online, &circle, old).await?;
+        self.keep_circle(online, circle)?;
+        self.spread(online, open, id, "");
+        open.moved(id);
+        Ok(())
+    }
+
+    /// Группа уходит с этого сервера: оставляем на нём весть для тех, кого сейчас нет.
+    async fn last_board(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        circle: &Circle,
+        link: Option<&str>,
+    ) -> Result<()> {
+        let Some(link) = link else { return Ok(()) };
+        self.change_account(online, |account| {
+            account.circles.insert(circle.id.clone(), circle.clone())
+        })?;
+        self.tend_boards(online, link)?;
+        tokio::time::sleep(GOODBYE).await;
+        Ok(())
+    }
+
+    pub(crate) async fn close_circle(self: &Arc<Self>, id: &str) -> Result<()> {
         let (online, open) = self.rendezvous()?;
         let mut circle = self.circle(&online, id)?;
+        let old = circle.lend().map(|lend| lend.link.clone());
         circle.close(open.nodes.now())?;
+        self.last_board(&online, &circle, old.as_deref()).await?;
         self.keep_circle(&online, circle)?;
         open.moved(id);
         Ok(())
@@ -866,6 +974,24 @@ fn meet_members(account: &mut Account, own: &str) {
         if !person.contact {
             (person.name, person.nodes) = (card.name.clone(), card.nodes.clone());
         }
+    }
+}
+
+async fn call_later(place: (Weak<Core>, Weak<Online>, String), user: String, at: Instant) {
+    tokio::time::sleep_until(at).await;
+    let (Some(core), Some(online)) = (place.0.upgrade(), place.1.upgrade()) else { return };
+    let Some(open) = online.open() else { return };
+    let ahead = {
+        let mut inside = open.inside.lock();
+        let Some(round) = inside.rounds.get_mut(&place.2) else { return };
+        round.later.remove(&user);
+        round.present.get(&user).map(|(_, word)| word.version)
+    };
+    // За это время новости могли прийти и другим путём.
+    if let (Some(version), Ok(circle)) = (ahead, core.circle(&online, &place.2))
+        && version != circle.version()
+    {
+        core.invite_member(&online, open, &place.2, user);
     }
 }
 

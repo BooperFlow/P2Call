@@ -330,5 +330,8 @@
  "Эту группу распустили": "Questo gruppo è stato sciolto",
  "Групп слишком много: выйдите из ненужных": "Troppi gruppi: esci da quelli che non ti servono",
  "Владелец не может выйти: он может только удалить группу": "Il proprietario non può uscire: può solo eliminare il gruppo",
- "Прежние сообщения группы передал участник «{0}»": "I messaggi precedenti del gruppo sono stati passati da «{0}»"
+ "Прежние сообщения группы передал участник «{0}»": "I messaggi precedenti del gruppo sono stati passati da «{0}»",
+ "Группе нужна программа P2Call Media 0.5.0 или новее": "Il gruppo ha bisogno di P2Call Media 0.5.0 o più recente",
+ "Медиасервер не отвечает": "Il server multimediale non risponde",
+ "Ссылка слишком длинная": "Il link è troppo lungo"
 }

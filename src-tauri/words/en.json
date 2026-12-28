@@ -330,5 +330,8 @@
  "Эту группу распустили": "This group was closed",
  "Групп слишком много: выйдите из ненужных": "Too many groups: leave the ones you do not need",
  "Владелец не может выйти: он может только удалить группу": "The owner cannot leave: they can only delete the group",
- "Прежние сообщения группы передал участник «{0}»": "Earlier group messages were passed on by “{0}”"
+ "Прежние сообщения группы передал участник «{0}»": "Earlier group messages were passed on by “{0}”",
+ "Группе нужна программа P2Call Media 0.5.0 или новее": "The group needs P2Call Media 0.5.0 or newer",
+ "Медиасервер не отвечает": "The media server is not responding",
+ "Ссылка слишком длинная": "The link is too long"
 }

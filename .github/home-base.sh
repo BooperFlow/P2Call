@@ -5,7 +5,7 @@
 set -euo pipefail
 export P2CALL_MEDIA_PROGRAM=$1
 shift
-cargo test -p p2c-core --test homebase --test live --test media --no-run
+cargo test -p p2c-core --test homebase --test live --test media --test lent --no-run
 cargo test -p p2c-core --test homebase -- --nocapture
 
 work=$(mktemp -d)
@@ -20,6 +20,8 @@ panel() {
 }
 P2CALL_TURN=127.0.0.1:34780 P2CALL_MEDIA=127.0.0.1:34780 \
   cargo test -p p2c-core --test media -- --nocapture same_device one_link everything
+# Группа без базы, которой владелец дал этот сервер.
+P2CALL_POST=127.0.0.1:34780 cargo test -p p2c-core --test lent -- --nocapture
 address=http://$(jq -r .address "$work/panel.json")
 P2CALL_TEST_CODE=$(panel -d '{"on": true}' "$address/api/base/power" | jq -r .base.text)
 # Без узлов: проверке незачем стучаться к чужим. P2CALL_TEST_URL остаётся второй базой.

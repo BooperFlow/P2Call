@@ -138,7 +138,7 @@ export async function safety(person) {
 export function newGroup(given = "") {
   const [link, title] = [text({ autocapitalize: "off", placeholder: "p2call:…", value: given, maxLength: 4000 }), text({ maxLength: 60, placeholder: tr("Например, Друзья") })];
   const dialog = form(tr("Группа без базы"), [
-    h("p.soft", tr("Группа живёт только на устройствах участников: базы у неё нет. Участники увидят имена и IP-адреса друг друга.")),
+    h("p.soft", tr("Группа живёт только на устройствах участников: базы у неё нет. Участники увидят имена друг друга, а IP-адреса — если владелец не спрятал их за своим медиасервером.")),
     h("label.field", tr("Ссылка"), link),
   ], tr("Вступить"), () => ask("join_server", { base: OPEN, invite: link.value }));
   if (!given) {
@@ -227,7 +227,7 @@ export function serverCard(server) {
     if (await confirmed(title, about, yes)) please(name, { base, server: id });
   };
   const kick = async (person) => {
-    if (await confirmed(tr`Исключить ${person.name}?`, group ? tr("Ключ группы и ссылка сменятся, и по старой вернуться не получится.") : tr("Приглашение сменится, и по старому коду вернуться не получится."), tr("Исключить"))) please("kick", { base, server: id, user: person.id });
+    if (await confirmed(tr`Исключить ${person.name}?`, group ? [tr("Ключ группы и ссылка сменятся, и по старой вернуться не получится."), server.lent && tr("Ссылку на медиасервер группы участник уже знает: выпустите в P2Call Media новую и замените её здесь.")].filter(Boolean).join(" ") : tr("Приглашение сменится, и по старому коду вернуться не получится."), tr("Исключить"))) please("kick", { base, server: id, user: person.id });
   };
   const title = text({ maxLength: 60, value: server.name });
   const name = server.mine
@@ -237,6 +237,7 @@ export function serverCard(server) {
   const picture = crestPart(server, { open, button });
   const invite = invitation(server);
   const hall = h("div", hallPart(server));
+  const lent = h("section", group ? lentPart(server) : []);
   const amount = h("h3");
   const list = h("div.choices");
   const find = h("input", { type: "text", placeholder: tr("Найти участника"), "aria-label": tr("Найти участника"), autocomplete: "off", spellcheck: false, oninput: () => draw(server) });
@@ -260,6 +261,7 @@ export function serverCard(server) {
     if (now.name !== server.name && title.value === server.name) title.value = now.name;
     if (now.face !== server.face) picture.draw(now);
     if (now.guard !== server.guard) hall.replaceChildren(hallPart(now));
+    if (group && !same(now.lent, server.lent)) lent.replaceChildren(...lentPart(now));
     invite.code.textContent = now.invite;
     draw(now);
   };
@@ -272,6 +274,7 @@ export function serverCard(server) {
     h("section", h("h3", tr("Приглашение")), invite.part),
     group && h("section", h("label.row", h("input", { type: "checkbox", checked: server.past === true, disabled: !server.mine, onchange: (event) => please("share_past", { server: id, on: event.target.checked }) }),
       h("span.grow", tr("Новички видят прежние сообщения"), h("div.soft.small", tr("Их передаёт любой участник, который сейчас в сети."))))),
+    group && lent,
     h("section", h("h3", tr("Защита")), hall, server.outside?.length > 0 && h("p.soft.small", tr("«Без ключа» — участник ещё не доказал, что ключ у него есть: у него старая версия или его вписала база. Сообщения каналов ему не уходят."))),
     h("section", amount, find, list),
     !group && h("section", h("label.row", h("input", { type: "checkbox", checked: server.shown === true, onchange: (event) => please("show_address", { base, server: id, on: event.target.checked }) }),
@@ -284,6 +287,37 @@ export function serverCard(server) {
         ? button(tr("Выйти из группы"), act(tr`Выйти из «${server.name}»?`, tr("Вернуться можно будет по приглашению."), tr("Выйти"), "leave_server"), "danger")
         : button(tr("Выйти с сервера"), act(tr`Выйти с «${server.name}»?`, tr("Вернуться можно будет по приглашению."), tr("Выйти"), "leave_server"), "danger"))),
   ], { onclose: () => document.removeEventListener("state", follow) });
+}
+
+const same = (one, two) => JSON.stringify(one ?? null) === JSON.stringify(two ?? null);
+
+const HIDE = () => [tr("Прятать IP-адреса участников друг от друга"), h("div.soft.small", tr("Всё пойдёт через сервер, и без него связи не будет."))];
+
+/** Медиасервер, который владелец дал группе без базы. */
+function lentPart({ id, mine, lent }) {
+  const title = h("h3", tr("Медиасервер группы"));
+  const about = h("p.soft.small", tr("Сообщения тем, кого нет в сети, ждут на нём до недели. Прочесть их он не может."));
+  if (!lent) {
+    return mine ? [title, about, h("div.actions", button(tr("Подключить"), () => lendMedia(id)))] : [];
+  }
+  const state = h("p", lent.found ? tr("Сервер на связи") : tr("Сервер не отвечает"));
+  if (!mine) return [title, state, about, h("p.soft.small", lent.hide ? tr("IP-адреса участников друг от друга спрятаны.") : tr("Участники видят IP-адреса друг друга."))];
+  const hide = h("input", { type: "checkbox", checked: lent.hide, onchange: () => please("lend_media", { server: id, link: "", hide: hide.checked }) });
+  return [title, state, about, h("label.row", hide, h("span.grow", HIDE())), h("div.actions",
+    button(tr("Другая ссылка"), () => lendMedia(id, lent.hide)),
+    button(tr("Отключить"), async () => {
+      if (await confirmed(tr("Отключить медиасервер группы?"), tr("Участники снова будут соединяться напрямую и увидят IP-адреса друг друга, а сообщения будут ждать у отправителя."), tr("Отключить"))) please("lend_media", { server: id, link: null, hide: false });
+    }))];
+}
+
+function lendMedia(server, hidden = true) {
+  const link = text({ autocapitalize: "off", maxLength: 500, placeholder: tr("turn:логин:пароль@адрес") });
+  const hide = h("input", { type: "checkbox", checked: hidden });
+  form(tr("Медиасервер группы"), [
+    h("p.soft", tr("Нужна программа P2Call Media 0.5.0 или новее. Заведите в ней для группы отдельную ссылку: её получат все участники, а с ней и право пользоваться сервером.")),
+    h("label.field", tr("Ссылка"), link),
+    h("label.check", hide, h("span", HIDE())),
+  ], tr("Подключить"), () => ask("lend_media", { server, link: link.value, hide: hide.checked }));
 }
 
 // ------------------------------------------------------------------ базы

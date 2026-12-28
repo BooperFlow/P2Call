@@ -28,6 +28,8 @@ use crate::road::Road;
 use crate::store::Account;
 
 /// Дольше письма не хранятся: человек, скорее всего, больше не вернётся.
+/// В группе с почтой ждать попутчика не нужно: письмо сразу ложится туда.
+const POST_AFTER: Duration = Duration::from_secs(3);
 const KEEP: i64 = 30 * 24 * 60 * 60 * 1000;
 /// Отдельно для собеседников и отдельно для своих устройств.
 const MAX_WAITING: usize = 2000;
@@ -78,7 +80,7 @@ pub(crate) struct Parcel {
     /// Кто ещё ждёт.
     to: BTreeSet<String>,
     /// Устройства, которые уже получили.
-    done: BTreeSet<String>,
+    pub(crate) done: BTreeSet<String>,
     /// Сколько раз исправили, пока оно лежало здесь.
     #[serde(default)]
     edition: u32,
@@ -838,7 +840,10 @@ impl Core {
                         continue;
                     }
                     // Совсем свежее письмо, возможно, сейчас уйдёт и само.
-                    let after = self.options.lend_after;
+                    let after = match self.has_post(online, user) {
+                        true => self.options.lend_after.min(POST_AFTER),
+                        false => self.options.lend_after,
+                    };
                     let (ripe, fresh): (Vec<&Parcel>, Vec<&Parcel>) =
                         parcels.into_iter().partition(|p| p.at + after.as_millis() as i64 <= now());
                     if !fresh.is_empty() {
@@ -1567,6 +1572,13 @@ impl Core {
         id: Uuid,
         own: bool,
     ) -> Result<()> {
+        self.receipt(online, device, id, own)?;
+        self.uncast(online, id, own, device);
+        Ok(())
+    }
+
+    /// Помечает письмо дошедшим. О бутылке, в которой оно плыло, заботится тот, кто позвал.
+    pub(crate) fn receipt(&self, online: &Online, device: &str, id: Uuid, own: bool) -> Result<()> {
         let first = self.change_account(online, |account| {
             let mut parcels = account.outbox.iter_mut();
             let parcel = parcels.find(|p| p.id == id && p.is_own() == own)?;
@@ -1578,7 +1590,6 @@ impl Core {
             self.emit(Event::Delivered { base: online.base.clone(), chat, id });
         }
         self.unlend(online, id, own, device);
-        self.uncast(online, id, own, device);
         online.mailbox.notify_one();
         Ok(())
     }

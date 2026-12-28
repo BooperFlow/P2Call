@@ -4,6 +4,7 @@ mod beacon;
 mod client;
 mod code;
 mod node;
+mod post;
 mod realtime;
 mod tunnel;
 
@@ -13,6 +14,7 @@ pub use beacon::{Beacon, Knock, Whereabouts};
 pub use client::{ApiError, Client, Session, explain, is_missing, read_page};
 pub use code::{Connection, Home};
 pub use node::{NODES, NodeNews, Nodes, node_address};
+pub use post::Post;
 pub use realtime::{News, Presence, Realtime};
 pub use tunnel::{Closed, Door, Tunnel};
 

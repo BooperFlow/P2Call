@@ -1562,6 +1562,48 @@ export default {
     await page.until("document.querySelector('dialog[open] input')?.value === 'p2call:zzz'");
   },
 
+  "группа без базы: медиасервер от владельца": async (page, assert) => {
+    const card = async (kind, size) => {
+      await page.open(`?open&group=${kind}`, size);
+      await page.click("button.spot[title^='Тихий дом']");
+      await page.click("button.fold.server");
+      await page.click("[role=menuitem]", "О группе");
+      await page.until("!!document.querySelector('dialog[open]')");
+    };
+    const lend = "window.mock.state.bases.find((one) => one.id === '~').servers[0].id";
+    for (const size of [undefined, phone]) {
+      const name = size ? "-phone" : "";
+      await card("mine", size);
+      await page.click("dialog button", "Подключить");
+      await page.until("document.querySelectorAll('dialog[open]').length > 1 || !!document.querySelector('dialog[open] input[placeholder^=turn]')");
+      await page.type("dialog input[placeholder^=turn]", "turn:pabc:secret@media.example");
+      assert.ok(await page.run(inside));
+      await page.shot(`group-lend${name}`);
+      await page.click("dialog:last-of-type button[type=submit]", "Подключить");
+      await page.until("window.mock.calls.some(([n]) => n === 'lend_media')");
+      const id = await page.run(lend);
+      assert.deepEqual((await page.called("lend_media"))[0], { server: id, link: "turn:pabc:secret@media.example", hide: true });
+      await page.until("document.querySelector('dialog[open]')?.textContent.includes('Сервер на связи')", "карточка обновилась сама");
+      assert.ok(await page.run(inside));
+      await page.shot(`group-lent${name}`);
+      await page.run("[...document.querySelectorAll('dialog[open] label.row')].find((one) => one.textContent.includes('Прятать IP')).querySelector('input').click()");
+      await page.until("window.mock.calls.filter(([n]) => n === 'lend_media').length === 2");
+      assert.deepEqual((await page.called("lend_media"))[1], { server: id, link: "", hide: false });
+      await page.click("dialog button", "Отключить");
+      await page.click("dialog:last-of-type button", "Отключить");
+      await page.until("window.mock.calls.filter(([n]) => n === 'lend_media').length === 3");
+      assert.deepEqual((await page.called("lend_media"))[2], { server: id, link: null, hide: false });
+
+      // Участник сервер видит, но не меняет.
+      await card("other", size);
+      assert.doesNotMatch(await page.text("dialog"), /Медиасервер/);
+      await page.run("void mock.change({ bases: mock.state.bases.map((base) => ({ ...base, servers: base.servers.map((one) => ({ ...one, lent: { hide: true, found: true } })) })) })");
+      await page.until("document.querySelector('dialog[open]')?.textContent.includes('спрятаны')");
+      assert.doesNotMatch(await page.text("dialog"), /Другая ссылка|Отключить/);
+      await page.shot(`group-lent-other${name}`);
+    }
+  },
+
   "группа без базы: создать, вступить по ссылке, позвать и удалить": async (page, assert) => {
     const group = "p2call:AgAAAAFzzzz";
     for (const size of [undefined, phone]) {
@@ -1569,7 +1611,7 @@ export default {
       await page.open("?open", size);
       await page.click("button.item", "Создать группу или вступить");
       await page.until("!!document.querySelector('dialog[open]')");
-      assert.match(await page.text("dialog"), /IP-адреса друг друга/, "об адресах говорим до вступления");
+      assert.match(await page.text("dialog"), /IP-адреса/, "об адресах говорим до вступления");
       assert.ok(await page.run(inside));
       await page.shot(`group-new${name}`);
       await page.type("dialog section input", "Дача");
@@ -1602,7 +1644,7 @@ export default {
         await page.click("[role=menuitem]", "О группе");
         await page.until("!!document.querySelector('dialog[open]')");
         const text = await page.text("dialog");
-        assert.doesNotMatch(text, /владел\S* базы|сервер/i, "о базе в группе речи нет");
+        assert.doesNotMatch(text, /владел\S* базы|о сервере|(удалить|настройки) сервер/i, "о базе в группе речи нет");
         assert.match(text, kind === "mine" ? /Удалить группу/ : /Выйти из группы/);
         assert.ok(await page.run(inside));
         await page.shot(`group-card-${kind}${name}`);

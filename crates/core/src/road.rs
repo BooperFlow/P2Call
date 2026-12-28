@@ -215,6 +215,12 @@ impl MediaServer {
         Ok(self.along(road))
     }
 
+    /// Где он для всех, кто идёт к нему по этой дороге.
+    pub(crate) fn behind(&self, road: Arc<p2c_cast::Road>) -> (RelayServer, Option<Place>) {
+        let Settled { relay, cast, .. } = self.along(road);
+        (relay, cast)
+    }
+
     /// Для всех, кто пользуется сервером, он теперь на этом устройстве — у входа в дорогу.
     fn along(&self, road: Arc<p2c_cast::Road>) -> Settled {
         let relay = self.relay(road.door().into());
@@ -782,12 +788,19 @@ impl Core {
 
     /// Можно ли вообще соединиться с ним, не раскрывая адреса без разрешения.
     pub(crate) fn can_meet(&self, online: &Online, user: &str) -> bool {
-        online.has_relay() || self.shows_address(online, user)
+        online.has_relay()
+            || self.shows_address(online, user)
+            || self.lent_relay(online, user).is_some()
     }
 
     /// Как искать дорогу к этому человеку. Все соединения начинаются отсюда.
     pub(crate) fn plan_for(&self, online: &Online, user: &str) -> Plan {
-        let plan = online.plan(self.voice.stun(online), self.shows_address(online, user));
+        let mut plan = online.plan(self.voice.stun(online), self.shows_address(online, user));
+        if let Some((relay, hides)) = self.lent_relay(online, user)
+            && (hides || plan.relay.is_none())
+        {
+            plan.relay = Some(relay);
+        }
         Plan { guest: online.pass(), ..plan }
     }
 
@@ -800,7 +813,14 @@ impl Core {
             owners.map(|(user, _)| user.clone()).collect()
         });
         let open = !owners.is_empty() && owners.iter().all(|user| self.shows_address(online, user));
-        online.detours(device, open)
+        let (mut servers, direct) = online.detours(device, open);
+        // Те, кто прячет адреса, встречаются на одном сервере, и он идёт первым.
+        for user in &owners {
+            if let Some((relay, _)) = self.lent_relay(online, user) {
+                servers.insert(0, ice(relay.address, (relay.user, relay.password)));
+            }
+        }
+        (servers, direct)
     }
 
     /// Показывать ли свой адрес участникам сервера, с которыми мы не знакомы.
@@ -827,7 +847,7 @@ impl Core {
     }
 
     /// Правило сменилось: прежние соединения ему уже не подходят.
-    fn meet_again(self: &Arc<Self>, online: &Arc<Online>, users: &[String], open: bool) {
+    pub(crate) fn meet_again(self: &Arc<Self>, online: &Arc<Online>, users: &[String], open: bool) {
         users.iter().for_each(|user| online.mail.lock().hang_up(Some(user)));
         if open {
             // Их приглашения мы до сих пор пропускали, и зовут они нас уже редко.

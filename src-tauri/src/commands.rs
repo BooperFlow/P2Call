@@ -333,6 +333,12 @@ pub enum Ask {
         server: String,
         title: String,
     },
+    /// Медиасервер для группы без базы: пустая ссылка — прежний сервер, без ссылки — забрать.
+    LendMedia {
+        server: String,
+        link: Option<String>,
+        hide: bool,
+    },
     /// Видят ли новички группы без базы то, что написали до них.
     SharePast {
         server: String,
@@ -796,6 +802,9 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         }
         Ask::RenameServer { base, server, title } => {
             json!(core.rename_server(&base, &server, &title).await?)
+        }
+        Ask::LendMedia { server, link, hide } => {
+            json!(core.lend_media(&server, link.as_deref(), hide).await?)
         }
         Ask::SharePast { server, on } => json!(core.share_past(&server, on)?),
         Ask::RekeyServer { base, server } => json!(core.rekey_server(&base, &server).await?),

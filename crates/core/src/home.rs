@@ -14,7 +14,7 @@ use p2c_net::{Beacon, Closed, Connection, Home, Knock, Tunnel};
 use tokio::time::sleep;
 
 use crate::core::Core;
-use crate::road::{PORT, beside, knock};
+use crate::road::{MediaServer, PORT, beside, knock};
 
 /// Сколько ждать сервер там, где он назван в коде или был в прошлый раз.
 const NEAR: Duration = Duration::from_secs(2);
@@ -27,7 +27,8 @@ pub(crate) struct Place {
     way: Arc<Way>,
 }
 
-struct Way {
+/// Дорога к одному серверу: базе или медиасерверу группы.
+pub(crate) struct Way {
     core: Weak<Core>,
     home: Home,
     road: tokio::sync::Mutex<Option<Arc<Road>>>,
@@ -90,19 +91,29 @@ impl Core {
 }
 
 impl Way {
+    /// Дорога к медиасерверу, который владелец дал группе.
+    pub(crate) fn to(core: &Arc<Core>, server: &MediaServer) -> Arc<Self> {
+        let MediaServer { host, user, password, .. } = server.clone();
+        let home = Home { user, password, host, print: [0; 32] };
+        Arc::new(Self { core: Arc::downgrade(core), home, road: tokio::sync::Mutex::default() })
+    }
+
     async fn door(self: Arc<Self>) -> Result<SocketAddrV4> {
+        Ok(self.road().await?.door())
+    }
+
+    pub(crate) async fn road(self: &Arc<Self>) -> Result<Arc<Road>> {
         let mut road = self.road.lock().await;
         if let Some(road) = road.as_ref().filter(|road| road.alive()) {
-            return Ok(road.door());
+            return Ok(road.clone());
         }
         let core = self.core.upgrade().context("приложение закрывается")?;
         let made = match self.cross(&core, road.clone()).await {
             Err(error) if error.is::<Refused>() => return Err(Closed("home_refused").into()),
             made => made?,
         };
-        let door = made.door();
-        *road = Some(made);
-        Ok(door)
+        *road = Some(made.clone());
+        Ok(made)
     }
 
     async fn cross(self: &Arc<Self>, core: &Core, old: Option<Arc<Road>>) -> Result<Arc<Road>> {
@@ -140,7 +151,7 @@ impl Way {
         let names: Vec<&str> = nodes.iter().map(String::as_str).collect();
         let note = Beacon::new(user, password)?.look(&names).await;
         let Some(note) = note else {
-            return Err(refused.unwrap_or_else(|| anyhow!("адрес базы не нашёлся")));
+            return Err(refused.unwrap_or_else(|| anyhow!("адрес сервера не нашёлся")));
         };
         let at = note.local.into_iter().chain(note.external).collect();
         let far = Far { at, external: note.external, six: note.six, hard: note.hard };

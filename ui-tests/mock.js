@@ -158,6 +158,7 @@
     mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: window.mock.testing ? [0.05, 0.8, 0.3, 0] : [0, 0, 0, 0], names: ["Вход 1", "Вход 2", "", ""], own: 2, open: Boolean(window.mock.testing) }),
     set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),
     set_crest: ({ base: home, server, data }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, face: data ? `m${data.length}` : null } : known)) } : one)) }),
+    lend_media: ({ server, link, hide }) => change({ bases: state.bases.map((one) => (one.id === "~" ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, lent: link === null ? null : { hide, found: true } } : known)) } : one)) }),
     rename_server: ({ base: home, server, title }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, name: title } : known)) } : one)) }),
     set_look: ({ base: home, tint, about }) => dressUp(home, { tint, about }),
     sound: () => ({

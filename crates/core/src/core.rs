@@ -139,6 +139,8 @@ pub(crate) struct Online {
     pub roads: Arc<Notify>,
     /// Свой медиасервер.
     pub media: Mutex<Media>,
+    /// Медиасерверы, которые владельцы групп дали участникам.
+    pub lent: Mutex<crate::lent::LentAll>,
     /// Дороги к медиасерверам собеседников.
     pub visits: Mutex<Visits>,
     /// Перенос переписки между своими устройствами.
@@ -187,6 +189,7 @@ impl Online {
             lorry: Arc::default(),
             roads: Arc::default(),
             media: Mutex::default(),
+            lent: Mutex::default(),
             visits: Mutex::default(),
             past: Mutex::default(),
             ice: RwLock::default(),
@@ -730,6 +733,7 @@ impl Core {
         self.homes_moved();
         for online in self.everywhere() {
             online.media_moved();
+            online.lent_moved();
             online.mail.lock().hang_up(None);
             match &online.way {
                 Way::Base { realtime, .. } => realtime.reconnect(),

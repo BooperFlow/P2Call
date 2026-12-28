@@ -419,6 +419,8 @@ pub struct ServerView {
     pub outside: Vec<String>,
     /// Группа без базы отдаёт новичкам то, что написали до них.
     pub past: bool,
+    /// Её медиасервер, если владелец его дал.
+    pub lent: Option<crate::lent::LentView>,
 }
 
 #[derive(Debug, Clone, Serialize)]

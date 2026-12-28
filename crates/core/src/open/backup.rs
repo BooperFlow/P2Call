@@ -212,7 +212,6 @@ impl Core {
                 chat.last = chat.last.max(now());
             }
             for (id, circle) in copy.circles {
-                account.shown_to.entry(id.clone()).or_insert(true);
                 account.circles.entry(id).or_insert(circle);
             }
             // Ключ теперь работает здесь: прежнее устройство, если оно живо, остановится.

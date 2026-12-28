@@ -33,7 +33,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-pub(crate) use self::circle::{Circle, CircleInvite};
+pub(crate) use self::circle::{Circle, CircleInvite, Lend, News};
 use self::line::{Line, Note, STALE};
 use self::link::Invite;
 pub use self::link::picture;

@@ -82,7 +82,7 @@ impl Room {
         else {
             return;
         };
-        let Some(server) = home.cast_server() else {
+        let Some(server) = self.cast_server(&home) else {
             // Сервер мог проснуться только что: поищем его один раз за стрим.
             if matches!(self.hosting, Hosting::Off) && home.has_relay() {
                 home.look_for_media();
@@ -230,6 +230,7 @@ impl Room {
     pub(super) fn sit(&mut self, id: LinkId, key: &[u8], sealed: &str) -> Result<()> {
         let voice = self.voice.upgrade().context("приложение закрывается")?;
         let (core, home) = (self.core()?, self.home()?);
+        let trusted = home.trusted_servers();
         let link = self.links.get_mut(&id).context("соединение уже закрыто")?;
         let peer = self.talk.as_ref().and_then(|talk| talk.peers.get(&link.device));
         let hidden = peer.is_none_or(|peer| core.plan_for(&home, &peer.user).only_relay);
@@ -237,10 +238,10 @@ impl Room {
         let mut ticket: Ticket = pair.open(&format!("ticket/{}", link.name), sealed)?;
         // Сервер стримера увидел бы наш адрес, а стоять он может у стримера дома. От кого мы
         // прячемся, у того смотрим только через сервер, которому доверяем и сами.
-        if hidden && !ticket.only(&home.trusted_servers()) {
+        if hidden && !ticket.only(&trusted) {
             bail!("чужому медиасерверу адрес не показываем");
         }
-        if let Some((door, known)) = home.media.lock().road() {
+        for (door, known) in home.lent_roads().into_iter().chain(home.media.lock().road()) {
             ticket.through(door, &known);
         }
         let reach = Reach {
@@ -325,6 +326,19 @@ impl Room {
         links.map(|(id, _)| *id).collect()
     }
 
+    /// Кто раздаст наш стрим: свой сервер, а в группе — тот, что дал её владелец.
+    fn cast_server(&self, home: &Online) -> Option<Server> {
+        let own = home.media.lock().cast();
+        let Some(Place::Channel { server, .. }) = self.talk.as_ref().map(|talk| &talk.place) else {
+            return own;
+        };
+        match home.lent_cast(server) {
+            // Там, где адреса прячут, свой сервер выдал бы нас.
+            Some((lent, true)) => Some(lent),
+            lent => own.or(lent.map(|(lent, _)| lent)),
+        }
+    }
+
     /// Кому отдавать кадры экрана.
     pub(super) fn screens(&self) -> Vec<LinkId> {
         if self.shared() { vec![SHARED] } else { self.directly(Kind::Show) }
@@ -337,13 +351,11 @@ impl Room {
 }
 
 impl Online {
-    fn cast_server(&self) -> Option<Server> {
-        self.media.lock().cast()
-    }
-
     /// Адреса медиасерверов, которыми мы и так пользуемся: своего и назначенного владельцем базы.
     fn trusted_servers(&self) -> Vec<SocketAddrV4> {
-        let mut known = self.cast_server().map(|server| server.at).unwrap_or_default();
+        let mut known = self.media.lock().cast().map(|server| server.at).unwrap_or_default();
+        // Серверу группы мы доверились, когда в неё вступили.
+        known.extend(self.lent_roads().into_iter().flat_map(|(_, real)| real));
         known.extend(self.media.lock().road().into_iter().flat_map(|(_, real)| real));
         if let Some(SocketAddr::V4(at)) = self.plan(Vec::new(), true).relay.map(|r| r.address) {
             known.push(at);
