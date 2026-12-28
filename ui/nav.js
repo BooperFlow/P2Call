@@ -2,7 +2,7 @@
 
 import { appear, h, icon, tool } from "./dom.js";
 import { crest, face } from "./faces.js";
-import { baseCard, newBase, newChannel, newPassword, newPerson, inviteCard, newServer, personCard, serverCard, signIn, lockForm } from "./dialogs.js";
+import { baseCard, newBase, newChannel, newGroup, newPassword, newPerson, inviteCard, newServer, personCard, serverCard, signIn, lockForm } from "./dialogs.js";
 import { ask, please } from "./link.js";
 import { appearance } from "./look.js";
 import { OPEN, begin, drawOpen, openCard } from "./open.js";
@@ -264,7 +264,7 @@ function drawHome() {
 const serverMenu = (event, server) => openMenu(event, server.name, [
   ["people", tr("Пригласить людей"), () => inviteCard(server)],
   server.mine && ["plus", tr("Новый канал"), () => newChannel(server)],
-  ["gear", server.mine ? tr("Настроить сервер") : tr("О сервере"), () => serverCard(server)],
+  ["gear", server.base === OPEN ? tr("О группе") : server.mine ? tr("Настроить сервер") : tr("О сервере"), () => serverCard(server)],
   reading(server.channels.filter((channel) => channel.unread).map((channel) => ({ base: server.base, chat: `ch:${channel.id}` }))),
 ]);
 
@@ -303,6 +303,9 @@ export function membersTool(server) {
   return button;
 }
 
+/** Вступили по ссылке, но о группе пока никто не рассказал. */
+const waits = (server) => server.base === OPEN && !server.owner;
+
 function drawServer(server) {
   const name = nameOf(server);
   const plus = () => server.mine && tool("plus", tr("Новый канал"), () => newChannel(server));
@@ -318,7 +321,7 @@ function drawServer(server) {
         h("button.button.main", { type: "button", data: { key: `${name}/guard` }, onclick: () => serverCard(server) }, server.guard === "lost" ? tr("Что делать") : tr("Закрыть"))), neverMind(about)),
     channels("text", tr("Текстовые каналы")),
     channels("voice", tr("Голосовые каналы")),
-    !server.channels.length && server.guard !== "lost" && h("p.hint", server.mine ? tr("Каналов пока нет. Создайте первый.") : tr("Каналов пока нет.")),
+    !server.channels.length && server.guard !== "lost" && h("p.hint", server.mine ? tr("Каналов пока нет. Создайте первый.") : waits(server) ? tr("Ждём, пока в сети появится кто-нибудь из участников: от него придут каналы и список людей.") : tr("Каналов пока нет.")),
     server.mine && !server.channels.length && h("button.item", { type: "button", data: { key: `${name}/new` }, onclick: () => newChannel(server) }, icon("plus"), h("span.grow.cut", tr("Новый канал"))),
     ...(beside(server) ? [] : members(server)),
   ].filter(Boolean);
@@ -345,6 +348,7 @@ function drawRail() {
       return one;
     })));
   const adding = (event) => openMenu(event, tr("Добавить"), [
+    baseOf(OPEN) && ["people", tr("Группа без базы"), () => newGroup()],
     ...app.state.bases.filter((base) => base.signed && !base.open).map((base) => ["plus", many() ? tr`Сервер в базе «${base.name}»` : tr("Создать сервер или войти"), () => newServer(base)]),
     !baseOf(OPEN) && ["people", tr("Друзья без аккаунта"), begin],
     ["base", tr("Подключить базу"), newBase],

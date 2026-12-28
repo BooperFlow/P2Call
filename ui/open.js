@@ -3,7 +3,7 @@
 import { h, icon, tool } from "./dom.js";
 import { lookPart } from "./faces.js";
 import { app, ask, baseOf, copied, field, notice, please } from "./app.js";
-import { button, confirmed, form, mediaPart, open, text } from "./dialogs.js";
+import { button, confirmed, form, mediaPart, newGroup, open, text } from "./dialogs.js";
 import { locale, tr } from "./words.js";
 
 /** Под этим именем жизнь без аккаунта стоит среди баз. */
@@ -73,6 +73,7 @@ export function drawOpen(base, { item, folding, isQuiet, neverMind, many, people
   }),
   h("section.group",
     !base.chats.length && !meets.length && h("p.hint", tr("Отправьте другу одноразовую ссылку или найдите его рядом.")),
+    !base.servers.length && h("button.item", { type: "button", data: { key: `${OPEN}/group` }, onclick: () => newGroup() }, icon("plus"), h("span.grow.cut", tr("Создать группу или вступить"))),
     unsaved && base.chats.length > 0 && !isQuiet(`${OPEN}/backup`) && [
       h("button.item.warm", { type: "button", data: { key: `${OPEN}/backup` }, onclick: () => backUp() }, icon("shield"),
         h("span.grow.small", backup ? tr("Обновите резервную копию: друзья изменились") : tr("Сделайте резервную копию: друзья хранятся только здесь"))),
@@ -95,14 +96,22 @@ function code(rows) {
   return canvas;
 }
 
+/** Ссылка в группу, а не для знакомства: их различает первый байт. */
+const toGroup = (link) => /p2call:\s*A[g-v]/.test(link);
+
 export function addFriend(given = "") {
   if (!life()) return notice(tr("Сначала выберите имя в разделе «Без аккаунта»"), true);
+  if (toGroup(given)) return newGroup(given);
   document.querySelectorAll("dialog.friend").forEach((dialog) => dialog.close());
   const mine = h("div.stack");
   const link = text({ autocapitalize: "off", placeholder: "p2call:…", value: given, maxLength: 4000 });
   const problem = h("p.bad", { role: "alert", hidden: true });
   const use = async (value) => {
     problem.hidden = true;
+    if (toGroup(value)) {
+      dialog.close();
+      return newGroup(value);
+    }
     try {
       await ask("use_link", { link: value });
       dialog.close();

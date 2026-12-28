@@ -417,6 +417,8 @@ pub struct ServerView {
     pub guard: HallView,
     /// Участники, чьи устройства ещё не показали пропуска: им ничего не уходит.
     pub outside: Vec<String>,
+    /// Группа без базы отдаёт новичкам то, что написали до них.
+    pub past: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

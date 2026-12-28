@@ -333,6 +333,11 @@ pub enum Ask {
         server: String,
         title: String,
     },
+    /// Видят ли новички группы без базы то, что написали до них.
+    SharePast {
+        server: String,
+        on: bool,
+    },
     RenewInvite {
         base: String,
         server: String,
@@ -792,6 +797,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::RenameServer { base, server, title } => {
             json!(core.rename_server(&base, &server, &title).await?)
         }
+        Ask::SharePast { server, on } => json!(core.share_past(&server, on)?),
         Ask::RekeyServer { base, server } => json!(core.rekey_server(&base, &server).await?),
         Ask::RenewInvite { base, server } => json!(core.renew_invite(&base, &server).await?),
         Ask::Kick { base, server, user } => json!(core.kick(&base, &server, &user).await?),

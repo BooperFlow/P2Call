@@ -107,6 +107,9 @@ pub(crate) struct Charter {
     /// Группу распустили.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// Новичкам отдают сообщения, написанные до них.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub past: bool,
 }
 
 /// Имя группы, которое нельзя присвоить: отпечаток ключа подписи её владельца.
@@ -190,6 +193,9 @@ pub(crate) struct Circle {
     /// Когда группу распустили. Какое-то время помним её, чтобы сказать остальным.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<i64>,
+    /// Прежние сообщения уже здесь, или их некому было бы отдать.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 /// Сторона, которая сейчас говорит: мы.
@@ -229,7 +235,9 @@ impl Circle {
             stayed: Vec::new(),
             gifts: BTreeMap::new(),
             closed: false,
+            past: false,
         };
+        circle.told = true;
         circle.charter = Some(Signed::new(&seal, CHARTER, &charter)?);
         circle.enter(me, at)?;
         Ok(circle)
@@ -296,8 +304,17 @@ impl Circle {
         self.charter().map_or(0, |charter| charter.version)
     }
 
+    pub fn tells_past(&self) -> bool {
+        self.charter().is_some_and(|charter| charter.past)
+    }
+
     pub fn is_mine(&self) -> bool {
         self.seal.is_some()
+    }
+
+    /// Когда человек вступил.
+    pub fn since(&self, user: &str) -> Option<i64> {
+        self.cards.get(user).map(|card| card.since)
     }
 
     pub fn has(&self, user: &str) -> bool {

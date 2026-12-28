@@ -90,6 +90,10 @@ impl Taking {
     }
 }
 
+fn is_told(message: &Message) -> bool {
+    matches!(message.body, Body::Text { .. } | Body::File { .. })
+}
+
 fn is_chat(chat: &str) -> bool {
     let id = chat.strip_prefix("dm:").or_else(|| chat.strip_prefix("ch:"));
     id.is_some_and(|id| Uuid::parse_str(id).is_ok())
@@ -292,6 +296,39 @@ impl Core {
             self.emit(Event::Refilled { base: online.base.clone(), chat });
         }
         Ok(fresh.len())
+    }
+
+    // ---------------------------------------------------------------- новичок в группе без базы
+
+    /// Часть канала для того, кто вступил позже: только написанное людьми.
+    pub(crate) fn story(
+        &self,
+        online: &Online,
+        channel: &str,
+        before: Option<usize>,
+    ) -> Result<(usize, Vec<Message>)> {
+        let (start, mut talk) =
+            self.talk(online, &format!("ch:{channel}"), before, AT_ONCE, PORTION)?;
+        talk.messages.retain(is_told);
+        Ok((start, talk.messages))
+    }
+
+    /// `since` — когда вступили сами: позже этого всё приходит от самих авторов.
+    pub(crate) fn adopt_story(
+        &self,
+        online: &Online,
+        channel: &str,
+        since: i64,
+        mut messages: Vec<Message>,
+    ) -> Result<usize> {
+        // Своих слов до вступления быть не может, а чужие придумать участник, увы, способен.
+        messages.retain(|one| is_told(one) && one.from != online.user && one.at < since);
+        messages.iter_mut().for_each(|one| one.late = false);
+        let last = messages.iter().map(|one| one.at).max().unwrap_or(0);
+        self.adopt_talk(
+            online,
+            Talk { chat: format!("ch:{channel}"), last, messages, ..Talk::default() },
+        )
     }
 
     // ---------------------------------------------------------------- старое устройство

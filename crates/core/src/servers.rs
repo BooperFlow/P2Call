@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::chat::FRESH;
 use crate::core::{Core, Online, Way, channel};
 use crate::model::*;
-use crate::open::{CircleInvite, OPEN};
+use crate::open::{Circle, CircleInvite, OPEN};
 use crate::store::Account;
 
 fn check_name(name: &str) -> Result<&str> {
@@ -262,6 +262,7 @@ impl Core {
             shown: account.shown_to.get(&server.id).copied(),
             guard: account.guard_of(server),
             outside: account.outside(server, &online.user),
+            past: account.circles.get(&server.id).is_some_and(Circle::tells_past),
         }
     }
 

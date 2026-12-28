@@ -49,6 +49,15 @@
     chats: query.get("open") === "none" ? [] : [chat(friend)],
     open: { paused: false, link: null, meets: [], near: null, nodes: [{ address: "wss://one.example", ready: true }, { address: "wss://two.example", ready: false }], usual_nodes: true, backup: null, unsaved: query.get("open") !== "none" },
   };
+  // Группа без базы: своя, чужая или та, о которой ещё никто не рассказал.
+  if (query.has("group")) {
+    const [mine, waits] = [query.get("group") === "mine", query.get("group") === "waits"];
+    open.servers = [{
+      id: "g1", name: "Тихий дом", guard: "sealed", outside: [], mine, owner: waits ? "" : mine ? "self" : "f1", invite: "p2call:AgAAAAFzzzz", shown: true, here: [],
+      members: [open.me, ...(waits ? [] : [friend, person("n1", "Соседка", { username: "" })])],
+      channels: waits ? [] : [{ id: "gt", name: "общий", kind: "text", unread: 0, people: [] }, { id: "gv", name: "Голосовой", kind: "voice", unread: 0, people: [] }],
+    }];
+  }
   if (query.has("open")) state.bases.push(open);
   if (query.has("alone")) state.bases = [open];
 

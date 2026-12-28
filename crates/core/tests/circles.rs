@@ -241,3 +241,54 @@ async fn neighbours_become_friends_and_a_backup_keeps_the_group() {
     .await;
     [anna, boris, phone, vera].into_iter().for_each(App::close);
 }
+
+/// Прежние сообщения новичок видит, только если так решил владелец, и отдать их может любой.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn newcomers_get_the_past_only_when_the_owner_allows() {
+    trace();
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let boris = App::new("Борис", &[&relay]).await;
+    let id = anna.core.create_server(OPEN, "Дом").await.unwrap();
+    let link = home(&anna.view()).unwrap().invite.clone();
+    boris.core.join_server(OPEN, &link).await.unwrap();
+    together(&[&anna, &boris]).await;
+    let text = channel(&anna, ChannelKind::Text);
+    // Больше, чем помещается в одну часть.
+    let long = "о".repeat(3000);
+    for number in 0..12 {
+        say(&anna, &text, &format!("{number}: {long}")).await;
+    }
+    hears(&boris, &text, &format!("11: {long}")).await;
+    say(&boris, &text, "последнее").await;
+    hears(&anna, &text, "последнее").await;
+
+    let vera = App::new("Вера", &[&relay]).await;
+    vera.core.join_server(OPEN, &link).await.unwrap();
+    together(&[&anna, &boris, &vera]).await;
+    sleep(Duration::from_secs(2)).await;
+    assert!(!heard(&vera, &text, "последнее"), "без разрешения прежнего не отдают");
+
+    assert!(boris.core.share_past(&id, true).is_err(), "решает владелец");
+    anna.core.share_past(&id, true).unwrap();
+    boris.until("разрешено", |view| home(view).unwrap().past).await;
+    // Владельца нет: прежнее отдаёт другой участник.
+    let anna = leave(anna).await;
+    let gleb = App::new("Глеб", &[&relay]).await;
+    gleb.core.join_server(OPEN, &link).await.unwrap();
+    for app in [&gleb, &vera] {
+        hears(app, &text, "последнее").await;
+        hears(app, &text, &format!("0: {long}")).await;
+        let page = app.core.history(OPEN, &format!("ch:{text}"), None).unwrap();
+        let starts = page.messages.iter().map(|one| match &one.body {
+            Body::Text { text } => text.chars().take(2).collect(),
+            other => format!("{other:?}"),
+        });
+        let starts: Vec<String> = starts.collect();
+        let numbers = (0..12).map(|number| format!("{number}:").chars().take(2).collect());
+        let wanted: Vec<String> = numbers.chain(["по".to_owned()]).collect();
+        assert_eq!(starts, wanted, "{}: по порядку и без повторов", app.name);
+    }
+    drop(anna);
+    [boris, vera, gleb].into_iter().for_each(App::close);
+}

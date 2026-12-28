@@ -319,5 +319,16 @@
  "Откройте P2Call и решите, отдавать ли её": "Open P2Call and decide whether to send them",
  "На другом устройстве отказались отдавать переписку": "The other device refused to send the messages",
  "P2Call-переписка": "P2Call-messages",
- "Разрешите P2Call запись экрана: Системные настройки → Конфиденциальность и безопасность. Потом откройте P2Call заново": "Allow P2Call to record the screen: System Settings → Privacy & Security. Then reopen P2Call"
+ "Разрешите P2Call запись экрана: Системные настройки → Конфиденциальность и безопасность. Потом откройте P2Call заново": "Allow P2Call to record the screen: System Settings → Privacy & Security. Then reopen P2Call",
+ "Это может только владелец группы": "Only the group owner can do this",
+ "Каналов слишком много": "Too many channels",
+ "Себя исключить нельзя": "You cannot remove yourself",
+ "Это не ссылка в группу P2Call": "This is not a P2Call group link",
+ "Этой группы больше нет": "This group no longer exists",
+ "Группа «{0}» сменила ключ, и вас в ней больше нет": "The group “{0}” changed its key, and you are no longer in it",
+ "Группу «{0}» распустили": "The group “{0}” was closed",
+ "Эту группу распустили": "This group was closed",
+ "Групп слишком много: выйдите из ненужных": "Too many groups: leave the ones you do not need",
+ "Владелец не может выйти: он может только удалить группу": "The owner cannot leave: they can only delete the group",
+ "Прежние сообщения группы передал участник «{0}»": "Earlier group messages were passed on by “{0}”"
 }

@@ -319,5 +319,16 @@
  "Откройте P2Call и решите, отдавать ли её": "Ouvrez P2Call et décidez s'il faut les envoyer",
  "На другом устройстве отказались отдавать переписку": "L'autre appareil a refusé d'envoyer les messages",
  "P2Call-переписка": "P2Call-messages",
- "Разрешите P2Call запись экрана: Системные настройки → Конфиденциальность и безопасность. Потом откройте P2Call заново": "Autorisez P2Call à enregistrer l'écran : Réglages Système → Confidentialité et sécurité. Puis rouvrez P2Call"
+ "Разрешите P2Call запись экрана: Системные настройки → Конфиденциальность и безопасность. Потом откройте P2Call заново": "Autorisez P2Call à enregistrer l'écran : Réglages Système → Confidentialité et sécurité. Puis rouvrez P2Call",
+ "Это может только владелец группы": "Seul le propriétaire du groupe peut le faire",
+ "Каналов слишком много": "Trop de canaux",
+ "Себя исключить нельзя": "Vous ne pouvez pas vous exclure vous-même",
+ "Это не ссылка в группу P2Call": "Ce n'est pas un lien vers un groupe P2Call",
+ "Этой группы больше нет": "Ce groupe n'existe plus",
+ "Группа «{0}» сменила ключ, и вас в ней больше нет": "Le groupe « {0} » a changé de clé, et vous n'en faites plus partie",
+ "Группу «{0}» распустили": "Le groupe « {0} » a été dissous",
+ "Эту группу распустили": "Ce groupe a été dissous",
+ "Групп слишком много: выйдите из ненужных": "Trop de groupes : quittez ceux dont vous n'avez pas besoin",
+ "Владелец не может выйти: он может только удалить группу": "Le propriétaire ne peut pas quitter le groupe : il peut seulement le supprimer",
+ "Прежние сообщения группы передал участник «{0}»": "Les messages précédents du groupe ont été transmis par « {0} »"
 }

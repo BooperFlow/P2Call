@@ -84,7 +84,7 @@ export async function personCard(person, device) {
     await work();
   };
   const talk = act(async () => {
-    if (base === OPEN || (await please("open_chat", { base, user: person.id }))) openChat(dm(person));
+    if ((base === OPEN && chat) || (await please("open_chat", { base, user: person.id }))) openChat(dm(person));
   });
   const forget = act(async () => {
     if (await confirmed(tr`Удалить переписку с ${person.name}?`, tr("Она исчезнет с этого устройства. У собеседника останется."), tr("Удалить"))) please("remove_contact", { base, user: person.id });
@@ -134,7 +134,25 @@ export async function safety(person) {
 
 // ------------------------------------------------------------------ серверы
 
+/** Группа живёт без базы. `given` — ссылка, которой открыли приложение. */
+export function newGroup(given = "") {
+  const [link, title] = [text({ autocapitalize: "off", placeholder: "p2call:…", value: given, maxLength: 4000 }), text({ maxLength: 60, placeholder: tr("Например, Друзья") })];
+  const dialog = form(tr("Группа без базы"), [
+    h("p.soft", tr("Группа живёт только на устройствах участников: базы у неё нет. Участники увидят имена и IP-адреса друг друга.")),
+    h("label.field", tr("Ссылка"), link),
+  ], tr("Вступить"), () => ask("join_server", { base: OPEN, invite: link.value }));
+  if (!given) {
+    dialog.querySelector(".inner").append(h("section", h("h3", tr("Или создайте свою")), h("form.stack", {
+      onsubmit: async (event) => {
+        event.preventDefault();
+        if (await please("create_server", { base: OPEN, title: title.value })) dialog.close();
+      },
+    }, h("label.field", tr("Название"), title), h("div.actions", h("button.button", { type: "submit" }, tr("Создать группу"))))));
+  }
+}
+
 export function newServer({ id: base }) {
+  if (base === OPEN) return newGroup();
   const [invite, title] = [text({ autocapitalize: "off", placeholder: tr("Код приглашения") }), text({ maxLength: 60, placeholder: tr("Например, Друзья") })];
   form(tr("Войти на сервер"), h("label.field", tr("Приглашение"), invite), tr("Войти"), () => ask("join_server", { base, invite: invite.value }))
     .querySelector(".inner").append(h("section", h("h3", tr("Или создайте свой")), h("form.stack", {
@@ -163,9 +181,10 @@ export function renameChannel(server, channel) {
 function invitation(server) {
   const code = h("div.code", server.invite);
   if (server.guard === "lost") return { part: h("p.soft", tr("Приглашать пока нечем: на этом устройстве нет ключа сервера.")), code };
-  const part = h("div.stack", h("p.soft", tr("Передайте код. На сервер входят через «+» в полосе слева. Подойдёт он тем, у кого подключена эта же база.")), code,
-    server.guard === "sealed" && h("p.soft.small", tr("В коде лежит и ключ сервера, которого база не знает. Отправляйте его там, где не прочтут чужие.")),
-    h("div.actions", server.mine && button(tr("Сменить код"), async () => {
+  const group = server.base === OPEN;
+  const part = h("div.stack", h("p.soft", group ? tr("Передайте ссылку тем, кого зовёте. Имя в разделе «Без аккаунта» им понадобится, а база нет. В ссылке ключ группы, поэтому отправляйте её там, где не прочтут чужие.") : tr("Передайте код. На сервер входят через «+» в полосе слева. Подойдёт он тем, у кого подключена эта же база.")), code,
+    !group && server.guard === "sealed" && h("p.soft.small", tr("В коде лежит и ключ сервера, которого база не знает. Отправляйте его там, где не прочтут чужие.")),
+    h("div.actions", server.mine && button(group ? tr("Сменить ссылку") : tr("Сменить код"), async () => {
       const got = await please("renew_invite", { base: server.base, server: server.id });
       if (got) code.textContent = got.value;
     }), button(tr("Скопировать"), () => copied(code.textContent, true), "main")));
@@ -175,6 +194,7 @@ function invitation(server) {
 /** Кто может прочесть названия сервера и вписать в него человека. */
 function hallPart(server) {
   const { base, id, mine, members } = server;
+  if (base === OPEN) return h("p.soft", tr("Названия, сообщения и список участников знают только сами участники. Публичные узлы, через которые вы находите друг друга, видят лишь зашифрованные сигналы."));
   // Ключ получат все, кто числится в сервере, а вписать туда человека могла и сама база.
   const names = members.map((one) => (one.username ? `${one.name} (@${one.username})` : one.name)).join(", ");
   const renew = (title, about, yes) => async (event) => {
@@ -201,12 +221,13 @@ export const inviteCard = (server) => open(tr`Пригласить в «${server
 
 export function serverCard(server) {
   const { base, id } = server;
+  const group = base === OPEN;
   const act = (title, about, yes, name) => async () => {
     dialog.close();
     if (await confirmed(title, about, yes)) please(name, { base, server: id });
   };
   const kick = async (person) => {
-    if (await confirmed(tr`Исключить ${person.name}?`, tr("Приглашение сменится, и по старому коду вернуться не получится."), tr("Исключить"))) please("kick", { base, server: id, user: person.id });
+    if (await confirmed(tr`Исключить ${person.name}?`, group ? tr("Ключ группы и ссылка сменятся, и по старой вернуться не получится.") : tr("Приглашение сменится, и по старому коду вернуться не получится."), tr("Исключить"))) please("kick", { base, server: id, user: person.id });
   };
   const title = text({ maxLength: 60, value: server.name });
   const name = server.mine
@@ -244,18 +265,24 @@ export function serverCard(server) {
   };
   draw(server);
   document.addEventListener("state", follow);
-  const dialog = open(server.mine ? tr("Настройки сервера") : tr("О сервере"), [
+  const dialog = open(group ? tr("О группе") : server.mine ? tr("Настройки сервера") : tr("О сервере"), [
     badge(base),
     h("div.portrait", picture.look, h("div.grow.stack", name, picture.acts)),
-    server.mine && h("p.soft.small", tr("Картинка сжимается до 20 КБ и расходится между участниками напрямую. В базе хранится только её отпечаток.")),
+    server.mine && !group && h("p.soft.small", tr("Картинка сжимается до 20 КБ и расходится между участниками напрямую. В базе хранится только её отпечаток.")),
     h("section", h("h3", tr("Приглашение")), invite.part),
+    group && h("section", h("label.row", h("input", { type: "checkbox", checked: server.past === true, disabled: !server.mine, onchange: (event) => please("share_past", { server: id, on: event.target.checked }) }),
+      h("span.grow", tr("Новички видят прежние сообщения"), h("div.soft.small", tr("Их передаёт любой участник, который сейчас в сети."))))),
     h("section", h("h3", tr("Защита")), hall, server.outside?.length > 0 && h("p.soft.small", tr("«Без ключа» — участник ещё не доказал, что ключ у него есть: у него старая версия или его вписала база. Сообщения каналов ему не уходят."))),
     h("section", amount, find, list),
-    h("section", h("label.row", h("input", { type: "checkbox", checked: server.shown === true, onchange: (event) => please("show_address", { base, server: id, on: event.target.checked }) }),
+    !group && h("section", h("label.row", h("input", { type: "checkbox", checked: server.shown === true, onchange: (event) => please("show_address", { base, server: id, on: event.target.checked }) }),
       h("span.grow", tr("Показывать участникам мой IP-адрес"), h("div.soft.small", tr("Нужно для прямого соединения. Тем, с кем у вас есть личная переписка, он виден и так."))))),
     h("section", h("div.actions", server.mine
-      ? button(tr("Удалить сервер"), act(tr`Удалить «${server.name}»?`, tr("Сервер и его каналы исчезнут у всех участников."), tr("Удалить сервер"), "delete_server"), "danger")
-      : button(tr("Выйти с сервера"), act(tr`Выйти с «${server.name}»?`, tr("Вернуться можно будет по приглашению."), tr("Выйти"), "leave_server"), "danger"))),
+      ? group
+        ? button(tr("Удалить группу"), act(tr`Удалить «${server.name}»?`, tr("Группа и её каналы исчезнут у всех участников."), tr("Удалить группу"), "delete_server"), "danger")
+        : button(tr("Удалить сервер"), act(tr`Удалить «${server.name}»?`, tr("Сервер и его каналы исчезнут у всех участников."), tr("Удалить сервер"), "delete_server"), "danger")
+      : group
+        ? button(tr("Выйти из группы"), act(tr`Выйти из «${server.name}»?`, tr("Вернуться можно будет по приглашению."), tr("Выйти"), "leave_server"), "danger")
+        : button(tr("Выйти с сервера"), act(tr`Выйти с «${server.name}»?`, tr("Вернуться можно будет по приглашению."), tr("Выйти"), "leave_server"), "danger"))),
   ], { onclose: () => document.removeEventListener("state", follow) });
 }
 

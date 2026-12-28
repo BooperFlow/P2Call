@@ -20,6 +20,7 @@ use super::circle::{
 };
 use super::{OPEN, PERIOD, Rendezvous, Tag, hex};
 use crate::core::{Core, Online};
+use crate::history::Message;
 use crate::model::{Here, Whereabouts};
 use crate::store::{Account, Person};
 
@@ -39,6 +40,9 @@ const POLITE: Duration = Duration::from_millis(600);
 const PART: usize = 40;
 /// Дольше закрытие приложения ждать не заставляем.
 const GOODBYE: Duration = Duration::from_millis(700);
+/// Больше прежних сообщений из одного канала новичок не забирает, а молчащего не ждёт.
+const STORY: usize = 1000;
+const SILENT: Duration = Duration::from_secs(20);
 /// Слово у двери дополняется до ровной длины.
 const EVEN: usize = 256;
 const MAX_CIRCLES: usize = 50;
@@ -55,6 +59,24 @@ pub(super) struct Round {
     called: HashMap<String, Instant>,
     /// Какие новости каждому уже отдали.
     told: HashMap<String, String>,
+    story: Option<Story>,
+}
+
+/// Прежние сообщения идут сюда: канал за каналом, каждый с конца.
+struct Story {
+    from: String,
+    heard: Instant,
+    channels: Vec<String>,
+    before: Option<usize>,
+    got: Vec<Message>,
+    count: usize,
+}
+
+impl Story {
+    fn word(&self, id: &str) -> Value {
+        let channel = self.channels.last();
+        json!({ "t": "circle", "id": id, "get": channel, "before": self.before })
+    }
 }
 
 impl Round {
@@ -414,6 +436,7 @@ impl Core {
         for (id, mark) in shared {
             say(online, user, &json!({ "t": "circle", "id": id, "mark": mark }));
             self.tell_present(online, open, &id, user);
+            self.seek_story(online, open, &id, user);
         }
     }
 
@@ -451,6 +474,10 @@ impl Core {
         } else if body["news"].is_object() {
             let news = serde_json::from_value(body["news"].take())?;
             self.take_news(online, open, circle, news, user)?;
+        } else if let Some(channel) = body["get"].as_str() {
+            self.tell_story(online, &circle, user, channel, body["before"].as_u64())?;
+        } else if body["past"].is_array() {
+            self.on_story(online, open, &circle, user, body)?;
         } else if body["words"].is_array() {
             let words: Vec<Signed> = serde_json::from_value(body["words"].take())?;
             for word in words.into_iter().take(PART) {
@@ -522,7 +549,130 @@ impl Core {
             open.moved(&id);
         }
         self.spread(online, open, &id, from);
+        if !from.is_empty() {
+            self.seek_story(online, open, &id, from);
+        }
         Ok(changed)
+    }
+
+    // ---------------------------------------------------------------- прежние сообщения
+
+    /// Новичок просит у соседа то, что написали до него, если владелец это разрешил.
+    fn seek_story(&self, online: &Online, open: &Rendezvous, id: &str, user: &str) {
+        let Ok(circle) = self.circle(online, id) else { return };
+        let Some(charter) = circle.charter().filter(|charter| charter.past) else { return };
+        if circle.told || charter.channels.is_empty() {
+            return;
+        }
+        let word = {
+            let mut inside = open.inside.lock();
+            let round = inside.rounds.entry(id.to_owned()).or_default();
+            if round.story.as_ref().is_some_and(|story| story.heard.elapsed() < SILENT) {
+                return;
+            }
+            let story = Story {
+                from: user.to_owned(),
+                heard: Instant::now(),
+                channels: charter.channels.into_iter().map(|channel| channel.id).collect(),
+                before: None,
+                got: Vec::new(),
+                count: 0,
+            };
+            round.story.insert(story).word(id)
+        };
+        say(online, user, &word);
+    }
+
+    fn tell_story(
+        &self,
+        online: &Online,
+        circle: &Circle,
+        user: &str,
+        channel: &str,
+        before: Option<u64>,
+    ) -> Result<()> {
+        let charter = circle.charter().filter(|charter| charter.past);
+        let charter = charter.context("прежних сообщений новичкам не отдают")?;
+        if !charter.channels.iter().any(|known| known.id == channel) {
+            bail!("такого канала нет");
+        }
+        let (start, past) = self.story(online, channel, before.map(|before| before as usize))?;
+        let word = json!({ "t": "circle", "id": circle.id, "past": past, "channel": channel,
+            "before": before, "start": start });
+        say(online, user, &word);
+        Ok(())
+    }
+
+    fn on_story(
+        &self,
+        online: &Online,
+        open: &Rendezvous,
+        circle: &Circle,
+        user: &str,
+        mut body: Value,
+    ) -> Result<()> {
+        let id = &circle.id;
+        let past: Vec<Message> = serde_json::from_value(body["past"].take())?;
+        let start = body["start"].as_u64().context("часть без места")? as usize;
+        let since = circle.since(&online.user).context("нас в группе нет")?;
+        let (ready, word) = {
+            let mut inside = open.inside.lock();
+            let round = inside.rounds.entry(id.clone()).or_default();
+            // Принимаем только то, что сами просили, и только по порядку.
+            let expected = |story: &&mut Story| {
+                story.from == user
+                    && body["channel"].as_str() == story.channels.last().map(String::as_str)
+                    && body["before"].as_u64() == story.before.map(|before| before as u64)
+                    && story.before.is_none_or(|before| start < before)
+            };
+            let Some(story) = round.story.as_mut().filter(expected) else { return Ok(()) };
+            story.heard = Instant::now();
+            story.got.splice(0..0, past);
+            if start > 0 && story.got.len() < STORY {
+                story.before = Some(start);
+                (None, Some(story.word(id)))
+            } else {
+                story.before = None;
+                let got = std::mem::take(&mut story.got);
+                (story.channels.pop().map(|channel| (channel, got)), None)
+            }
+        };
+        if let Some(word) = word {
+            say(online, user, &word);
+            return Ok(());
+        }
+        let Some((channel, got)) = ready else { return Ok(()) };
+        let fresh = self.adopt_story(online, &channel, since, got)?;
+        let (word, count) = {
+            let mut inside = open.inside.lock();
+            let round = inside.rounds.entry(id.clone()).or_default();
+            let Some(story) = round.story.as_mut() else { return Ok(()) };
+            story.count += fresh;
+            if story.channels.is_empty() {
+                (None, round.story.take().map_or(0, |story| story.count))
+            } else {
+                (Some(story.word(id)), 0)
+            }
+        };
+        if let Some(word) = word {
+            say(online, user, &word);
+            return Ok(());
+        }
+        self.change_account(online, |account| {
+            account.circles.get_mut(id).into_iter().for_each(|circle| circle.told = true);
+        })?;
+        if count > 0 {
+            let name = self.person(online, user).unwrap_or_default().name;
+            self.notice(false, format!("Прежние сообщения группы передал участник «{name}»"));
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// Владелец решает, видят ли новички то, что написали до них.
+    pub fn share_past(self: &Arc<Self>, id: &str, on: bool) -> Result<()> {
+        let (online, _) = self.rendezvous()?;
+        self.amend_circle(&online, id, |charter| charter.past = on)
     }
 
     /// Новость расходится дальше по всем открытым соединениям.

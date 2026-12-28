@@ -1065,7 +1065,7 @@ function ring(person) {
   if (!person) return;
   const answer = (name) => async () => {
     if ((await please(name)) && name === "accept") {
-      if (person.base !== OPEN) await please("open_chat", { base: person.base, user: person.id });
+      if (person.base !== OPEN || !baseOf(OPEN).chats.some((chat) => chat.id === person.id)) await please("open_chat", { base: person.base, user: person.id });
       openChat(id);
     }
   };

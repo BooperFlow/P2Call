@@ -1562,6 +1562,63 @@ export default {
     await page.until("document.querySelector('dialog[open] input')?.value === 'p2call:zzz'");
   },
 
+  "группа без базы: создать, вступить по ссылке, позвать и удалить": async (page, assert) => {
+    const group = "p2call:AgAAAAFzzzz";
+    for (const size of [undefined, phone]) {
+      const name = size ? "-phone" : "";
+      await page.open("?open", size);
+      await page.click("button.item", "Создать группу или вступить");
+      await page.until("!!document.querySelector('dialog[open]')");
+      assert.match(await page.text("dialog"), /IP-адреса друг друга/, "об адресах говорим до вступления");
+      assert.ok(await page.run(inside));
+      await page.shot(`group-new${name}`);
+      await page.type("dialog section input", "Дача");
+      await page.click("dialog section button", "Создать группу");
+      await page.until("!document.querySelector('dialog[open]')");
+      assert.deepEqual(await page.called("create_server"), [{ base: "~", title: "Дача" }]);
+
+      // Ссылка в группу, вставленная туда, где ждут ссылку друга, не теряется.
+      await page.click("button[aria-label='Добавить друга']");
+      await page.type("dialog input", group);
+      await page.click("dialog button[type=submit]", "Добавить");
+      await page.until("document.querySelector('dialog[open] h2')?.textContent.includes('Группа без базы')");
+      assert.deepEqual(await page.called("join_server"), [], "сначала вопрос");
+      await page.click("dialog button[type=submit]", "Вступить");
+      await page.until("window.mock.calls.some(([n]) => n === 'join_server')");
+      assert.deepEqual(await page.called("join_server"), [{ base: "~", invite: group }]);
+
+      await page.open(`?open&invite=${group}`, size);
+      await page.until(`document.querySelector('dialog[open] input')?.value === '${group}'`, "ссылку открыла система");
+
+      for (const kind of ["mine", "other", "waits"]) {
+        await page.open(`?open&group=${kind}`, size);
+        await page.click("button.spot[title^='Тихий дом']");
+        if (kind === "waits") await page.until("document.body.innerText.includes('Ждём, пока в сети появится')");
+        else await page.until("document.body.innerText.includes('Голосовой')");
+        assert.ok(await page.run("document.querySelector('button.fold.server .cut').clientWidth > 60"), "имя группы в шапке видно");
+        assert.ok(await page.run(inside));
+        await page.shot(`group-${kind}${name}`);
+        await page.click("button.fold.server");
+        await page.click("[role=menuitem]", "О группе");
+        await page.until("!!document.querySelector('dialog[open]')");
+        const text = await page.text("dialog");
+        assert.doesNotMatch(text, /владел\S* базы|сервер/i, "о базе в группе речи нет");
+        assert.match(text, kind === "mine" ? /Удалить группу/ : /Выйти из группы/);
+        assert.ok(await page.run(inside));
+        await page.shot(`group-card-${kind}${name}`);
+      }
+      // Сосед по группе — ещё не друг: сначала заводим переписку.
+      await page.open("?open&group=other", size);
+      await page.click("button.spot[title^='Тихий дом']");
+      await page.until("document.body.innerText.includes('Голосовой')");
+      await page.run("void [...document.querySelectorAll('button.fold')].filter((one) => one.getAttribute('aria-expanded') === 'false').forEach((one) => one.click())");
+      await page.click("button.item", "Соседка");
+      await page.click("dialog button", "Написать");
+      await page.until("window.mock.calls.some(([n]) => n === 'open_chat')");
+      assert.deepEqual(await page.called("open_chat"), [{ base: "~", user: "n1" }]);
+    }
+  },
+
   "файлы: фото видно сразу, а файл сохраняется и показывает скорость": async (page, assert) => {
     for (const size of [undefined, phone]) {
       await page.open(`?chat=${base}/dm:vera`, size);
