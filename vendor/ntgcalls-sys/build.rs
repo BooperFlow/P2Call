@@ -53,10 +53,59 @@ fn download_lib(out: &PathBuf) -> PathBuf {
         assert_eq!(sum, checksum(name), "{url} is not the file we trust");
         let reader = std::io::Cursor::new(bytes);
         let mut zip = zip::ZipArchive::new(reader).expect("open zip");
-        fs::create_dir_all(&dir).unwrap();
-        zip.extract(&dir).expect("extract zip");
+        let draft = out.join("ntgcalls-draft");
+        let _ = fs::remove_dir_all(&draft);
+        zip.extract(&draft).expect("extract zip");
+        let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+        let lib = draft.join("lib").join(if windows { "ntgcalls.lib" } else { "libntgcalls.a" });
+        let mut archive = fs::read(&lib).expect("read library");
+        prefer_h264(&mut archive);
+        fs::write(&lib, archive).expect("write library");
+        // Готовая папка появляется под своим именем только целиком.
+        fs::rename(&draft, &dir).unwrap();
     }
     dir.join("lib")
+}
+
+/// P2Call: если видеокарта умеет H265, библиотека выбирает его, а общий поток стрима и лёгкий
+/// просмотр понимают только H264. Порядок в ней не настраивается, зато задан в одном месте двумя
+/// именами одинаковой длины. Ставим второе вместо первого: видеокарта сжимает по-прежнему сама.
+fn prefer_h264(archive: &mut [u8]) {
+    const PLACE: &str = "outgoing_video_channel.cpp.o";
+    let number = |bytes: &[u8]| -> usize {
+        std::str::from_utf8(bytes).unwrap().trim().parse().expect("number in the archive")
+    };
+    assert!(archive.starts_with(b"!<arch>\n"), "not a static library");
+    let (mut at, mut long_names, mut changed) = (8, 0..0, 0);
+    while at + 60 <= archive.len() {
+        let name = String::from_utf8_lossy(&archive[at..at + 16]).trim_end().to_owned();
+        let body = at + 60;
+        let end = body + number(&archive[at + 48..at + 58]);
+        at = end + end % 2;
+        // Длинное имя лежит в начале самого файла (Mac) или в общем списке (Linux и Windows).
+        let name = if name == "//" {
+            long_names = body..end;
+            continue;
+        } else if let Some(long) = name.strip_prefix("#1/") {
+            &archive[body..body + number(long.as_bytes())]
+        } else if let Some(from) = name.strip_prefix('/').filter(|from| !from.is_empty()) {
+            let names = &archive[long_names.clone()][number(from.as_bytes())..];
+            names.split(|byte| matches!(byte, 0 | b'\n')).next().unwrap()
+        } else {
+            continue;
+        };
+        if !String::from_utf8_lossy(name).contains(PLACE) {
+            continue;
+        }
+        let (from, to) = (b"kH265CodecName", b"kH264CodecName");
+        for start in body..end - from.len() {
+            if archive[start..].starts_with(from) {
+                archive[start..start + to.len()].copy_from_slice(to);
+                changed += 1;
+            }
+        }
+    }
+    assert_eq!(changed, 1, "the codec order inside the library is not where we expect it");
 }
 
 fn lib_dir() -> PathBuf {
