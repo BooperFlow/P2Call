@@ -5,6 +5,8 @@
 //!
 //! macOS о журнале не знает, но его ведут другие программы, и пометка у них общая.
 //!
+//! iPhone делится скопированным с другими устройствами человека, если не попросить обратного.
+//!
 //! Возвращают `false`, если пометить нечем: тогда копирует сама страница.
 
 use anyhow::Result;
@@ -37,6 +39,35 @@ pub async fn copy(text: String, secret: bool) -> Result<bool> {
         board.setString_forType(&NSString::new(), &mark);
     }
     Ok(done)
+}
+
+/// Другим устройствам человека скопированное не отсылаем, а код из памяти сам исчезает.
+#[cfg(target_os = "ios")]
+pub async fn copy(text: String, secret: bool) -> Result<bool> {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSArray, NSDate, NSDictionary, NSNumber, NSString};
+    use objc2_ui_kit::{
+        UIPasteboard, UIPasteboardOptionExpirationDate, UIPasteboardOptionLocalOnly,
+    };
+
+    const KEEP: f64 = 180.0;
+    let kind = NSString::from_str("public.utf8-plain-text");
+    let text = NSString::from_str(&text);
+    let item = NSDictionary::<NSString, AnyObject>::from_slices(&[&*kind], &[&*text]);
+    let (here, end) = (NSNumber::new_bool(true), NSDate::dateWithTimeIntervalSinceNow(KEEP));
+    // SAFETY: имена настроек — постоянные строки системы, а виды значений те, что она ждёт.
+    unsafe {
+        let mut names = vec![UIPasteboardOptionLocalOnly];
+        let mut values: Vec<&AnyObject> = vec![&here];
+        if secret {
+            names.push(UIPasteboardOptionExpirationDate);
+            values.push(&end);
+        }
+        let options = NSDictionary::from_slices(&names, &values);
+        let items = NSArray::from_retained_slice(&[item]);
+        UIPasteboard::generalPasteboard().setItems_options(&items, &options);
+    }
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]

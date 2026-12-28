@@ -65,6 +65,24 @@ impl ApiError {
     }
 }
 
+/// Небольшая открытая страница. Ни ключей, ни имён с просьбой не уходит.
+pub async fn read_page(url: &str) -> Result<String> {
+    const MOST: usize = 1 << 20;
+    let http = reqwest::Client::builder()
+        .tls_backend_preconfigured((**TLS).clone())
+        .https_only(true)
+        .timeout(Duration::from_secs(20))
+        .user_agent("P2Call")
+        .build()?;
+    let mut page = http.get(url).send().await?.error_for_status()?;
+    let mut text = Vec::new();
+    while let Some(part) = page.chunk().await? {
+        anyhow::ensure!(text.len() + part.len() <= MOST, "страница слишком большая");
+        text.extend_from_slice(&part);
+    }
+    Ok(String::from_utf8(text)?)
+}
+
 type OnSession = Box<dyn Fn(Option<&Session>) + Send + Sync>;
 
 pub struct Client {

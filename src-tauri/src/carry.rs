@@ -93,7 +93,7 @@ fn hand_over(
 }
 
 /// Как и в Linux, строка едет целиком.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn hand_over(
     window: &WebviewWindow,
     letter: u32,
@@ -102,10 +102,10 @@ fn hand_over(
 ) -> tauri::Result<()> {
     use base64::Engine;
     use base64::prelude::BASE64_STANDARD;
-    use objc2::MainThreadMarker;
     use objc2::runtime::AnyObject;
+    use objc2::{MainThreadMarker, msg_send};
     use objc2_foundation::{NSDictionary, NSError, NSNumber, NSString};
-    use objc2_web_kit::{WKContentWorld, WKWebView};
+    use objc2_web_kit::WKContentWorld;
 
     let frame = BASE64_STANDARD.encode(frame);
     window.with_webview(move |view| {
@@ -124,16 +124,18 @@ fn hand_over(
         });
         // SAFETY: замыкание выполняется в главном потоке, а окно живёт дольше него.
         unsafe {
-            let page = &*view.inner().cast::<WKWebView>();
-            page.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-                &NSString::from_str(
-                    "window.takeFrame(letter, Uint8Array.fromBase64(frame).buffer)",
-                ),
-                Some(&arguments),
-                None,
-                &WKContentWorld::pageWorld(main),
-                Some(&answer),
-            );
+            // Для iPhone самого WKWebView в objc2-web-kit нет.
+            let page = &*view.inner().cast::<AnyObject>();
+            let script =
+                NSString::from_str("window.takeFrame(letter, Uint8Array.fromBase64(frame).buffer)");
+            let _: () = msg_send![
+                page,
+                callAsyncJavaScript: &*script,
+                arguments: &*arguments,
+                inFrame: None::<&AnyObject>,
+                inContentWorld: &*WKContentWorld::pageWorld(main),
+                completionHandler: &*answer,
+            ];
         }
     })
 }

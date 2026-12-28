@@ -30,6 +30,8 @@ pub struct App {
     requested: Mutex<Option<String>>,
     #[cfg(target_os = "android")]
     staying: Mutex<Option<bool>>,
+    #[cfg(target_os = "ios")]
+    awake: AtomicBool,
     #[cfg(any(windows, target_os = "macos"))]
     hidden: AtomicBool,
 }
@@ -88,6 +90,8 @@ impl App {
             dropped: Mutex::default(),
             #[cfg(target_os = "android")]
             staying: Mutex::default(),
+            #[cfg(target_os = "ios")]
+            awake: AtomicBool::new(false),
             #[cfg(any(windows, target_os = "macos"))]
             hidden: AtomicBool::new(false),
         });
@@ -127,7 +131,7 @@ impl App {
     /// Язык сменили: страницы откроются заново, а меню и службы переименуются.
     pub fn new_language(&self, quiet: bool) {
         let Ok(handle) = self.handle() else { return };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(desktop)]
         if let Err(error) = crate::tray::rename(&handle) {
             tracing::warn!("меню значка: {error:#}");
         }
@@ -173,14 +177,14 @@ impl App {
                 };
                 let note = Note { key: RING.into(), title, text, ring: true };
                 spawn("звонок", async move { notify::show(note).await });
-                #[cfg(not(target_os = "android"))]
+                #[cfg(desktop)]
                 if self.core.settings().ring_flash {
                     crate::tray::flash(true);
                 }
             }
             Event::Ringing(None) => {
                 spawn("звонок", notify::hide(RING.into()));
-                #[cfg(not(target_os = "android"))]
+                #[cfg(desktop)]
                 crate::tray::flash(false);
             }
             _ => {}
@@ -215,9 +219,9 @@ impl App {
         let _unread: u32 = all.iter().map(|(_, unread)| unread).sum();
         let read = all.into_iter().filter(|(_, unread)| *unread == 0).map(|(chat, _)| chat);
         spawn("уведомления", notify::keep(read.collect()));
-        #[cfg(not(target_os = "android"))]
+        #[cfg(desktop)]
         crate::reserve::hold(state.call.is_some());
-        #[cfg(not(target_os = "android"))]
+        #[cfg(desktop)]
         if let Ok(handle) = self.handle() {
             crate::tray::set_unread(&handle, _unread);
             let people = state.call.iter().flat_map(|call| &call.people);
@@ -242,6 +246,12 @@ impl App {
                 }
             }
         }
+        #[cfg(target_os = "ios")]
+        if self.awake.swap(state.call.is_some(), Relaxed) != state.call.is_some()
+            && let Err(error) = crate::ios::stay_awake(self, state.call.is_some())
+        {
+            tracing::debug!("сон экрана: {error:#}");
+        }
         #[cfg(target_os = "android")]
         {
             let main = state.stage == p2c_core::Stage::Main || state.covered;
@@ -254,7 +264,7 @@ impl App {
     }
 
     /// Нельзя ли сейчас снимать экран приложения.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(desktop)]
     pub fn is_screen_hidden(&self) -> bool {
         self.core.settings().hide_screen || self.core.state().call.is_some_and(|call| call.stream)
     }
@@ -268,7 +278,7 @@ impl App {
     }
 
     /// Рассказывает странице, какие стримы ушли в отдельные окна.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(desktop)]
     pub fn tell_popped(&self) {
         if let Ok(handle) = self.handle() {
             let _ = handle.emit("popped", crate::windows::popped(&handle));
@@ -289,9 +299,9 @@ impl App {
 
     /// Окно открыто, пусть и без фокуса: на ПК рядом с ним работают в других программах.
     pub fn is_shown(&self) -> bool {
-        #[cfg(target_os = "android")]
+        #[cfg(mobile)]
         return self.is_visible();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(desktop)]
         {
             use tauri::Manager;
             let window = self.handle().ok().and_then(|h| h.get_webview_window("main"));

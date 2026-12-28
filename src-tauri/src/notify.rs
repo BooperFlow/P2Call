@@ -6,7 +6,7 @@ use anyhow::Result;
 use parking_lot::Mutex;
 
 #[cfg_attr(target_os = "linux", path = "notify/linux.rs")]
-#[cfg_attr(target_os = "macos", path = "notify/macos.rs")]
+#[cfg_attr(any(target_os = "macos", target_os = "ios"), path = "notify/apple.rs")]
 #[cfg_attr(windows, path = "notify/windows.rs")]
 #[cfg_attr(target_os = "android", path = "notify/android.rs")]
 mod platform;

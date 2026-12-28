@@ -26,15 +26,20 @@ fn file_name(day: &str, whole: bool) -> Result<String> {
     Ok(format!("{}-{day}", crate::words::say(name)))
 }
 
-/// Кладёт файл в «Загрузки» и говорит, куда именно. Прежние копии не затирает.
+/// Кладёт файл в «Загрузки», на iPhone — в папку P2Call, и говорит, куда именно. Прежние копии не затирает.
 #[cfg(not(target_os = "android"))]
 pub async fn save(app: &App, day: &str, whole: bool, data: Vec<u8>) -> Result<Option<String>> {
     use anyhow::Context;
     use std::io::Write;
+    #[cfg(not(target_os = "ios"))]
     use tauri::Manager;
 
     let name = file_name(day, whole)?;
+    #[cfg(not(target_os = "ios"))]
     let paths = app.handle()?;
+    #[cfg(target_os = "ios")]
+    let folder = crate::share::folder(app)?;
+    #[cfg(not(target_os = "ios"))]
     let folder = paths.path().download_dir().or_else(|_| paths.path().home_dir())?;
     let saved = tokio::task::spawn_blocking(move || -> Result<_> {
         std::fs::create_dir_all(&folder)?;

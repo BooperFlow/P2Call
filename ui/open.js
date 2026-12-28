@@ -115,7 +115,7 @@ export function addFriend(given = "") {
   const invite = h("section", h("h3", tr("Позвать друга")), mine);
   const come = h("section", h("h3", tr("Прийти по ссылке друга")), h("form.stack", { onsubmit: (event) => { event.preventDefault(); use(link.value); } },
     h("label.field", tr("Ссылка"), link), problem,
-    h("div.actions", app.platform === "android" && button(tr("Сканировать QR-код"), () => scan((found) => { link.value = found; use(found); })), h("button.button", { type: "submit" }, tr("Добавить")))));
+    h("div.actions", app.phone && button(tr("Сканировать QR-код"), () => scan((found) => { link.value = found; use(found); })), h("button.button", { type: "submit" }, tr("Добавить")))));
   const dialog = open(tr("Добавить друга"), [
     given ? [come, invite] : [invite, come],
     h("section", h("h3", tr("Друг рядом")), h("p.soft", tr("Если вы в одной сети, ссылка не нужна, и интернет тоже.")),

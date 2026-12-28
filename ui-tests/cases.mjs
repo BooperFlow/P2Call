@@ -2098,6 +2098,25 @@ export default {
     assert.ok(await page.run("document.querySelector('#far').getBoundingClientRect().bottom < document.querySelector('.messages').getBoundingClientRect().top"), "фото и правда за краем");
   },
 
+  "iPhone: файлы выбирает страница, а лишнего в ней нет": async (page, assert) => {
+    await page.open(`?os=ios&chat=${base}/dm:anna`, phone);
+    await page.until("document.querySelectorAll('.message').length > 30");
+    // Системное окно выбора: два файла, один больше куска, другой пустой.
+    await page.run("void (HTMLInputElement.prototype.click = function () { const data = new DataTransfer(); data.items.add(new File([new Uint8Array((4 << 20) + 7)], 'море и закат=1.jpg')); data.items.add(new File([], 'пусто.txt')); this.files = data.files; this.dispatchEvent(new Event('change')); })");
+    await page.click("button[aria-label='Отправить фото или файлы']");
+    await page.until("window.mock.calls.some(([n]) => n === 'send_dropped')");
+    assert.deepEqual(await page.run("window.mock.uploads"), [
+      { size: 4 << 20, name: "море и закат=1.jpg", at: "0", last: "0" },
+      { size: 7, name: "море и закат=1.jpg", at: String(4 << 20), last: "1" },
+      { size: 0, name: "пусто.txt", at: "0", last: "1" },
+    ]);
+    assert.deepEqual(await page.called("send_files"), []);
+    await page.run("void import('./settings.js').then(({ settings }) => settings('app'))");
+    await page.until("document.querySelector('dialog[open]')?.innerText.includes('iPhone усыпляет')");
+    assert.ok(!(await page.run("Boolean(document.querySelector('[data-to=overlay]'))")), "оверлея на iPhone нет");
+    await page.shot("iphone-settings");
+  },
+
   "файлы: скрепка, перетаскивание и вставка": async (page, assert) => {
     await page.open(`?chat=${base}/dm:anna`);
     await page.until("document.querySelectorAll('.message').length > 30");

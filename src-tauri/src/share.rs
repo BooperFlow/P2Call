@@ -5,6 +5,7 @@
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+#[cfg(desktop)]
 use serde::Serialize;
 
 use crate::app::App;
@@ -13,10 +14,14 @@ use crate::app::App;
 mod android;
 #[cfg(target_os = "android")]
 pub use android::{Places, copy, pick, place_for, show};
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 mod desktop;
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 pub use desktop::{drop_in, pick, place_for, show};
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::{folder, pick, place_for, show, take, tidy};
 
 /// Место файла и его имя.
 pub type Picked = (String, String);
@@ -25,6 +30,7 @@ pub type Picked = (String, String);
 const MAX_PASTE: usize = 70 << 20;
 
 /// Файл, который бросили на окно: страница покажет его и спросит, отправлять ли.
+#[cfg(desktop)]
 #[derive(Clone, Serialize)]
 pub struct Dropped {
     name: String,

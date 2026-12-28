@@ -10,7 +10,7 @@ mod tunnel;
 use std::sync::{Arc, LazyLock};
 
 pub use beacon::{Beacon, Knock, Whereabouts};
-pub use client::{ApiError, Client, Session, explain, is_missing};
+pub use client::{ApiError, Client, Session, explain, is_missing, read_page};
 pub use code::{Connection, Home};
 pub use node::{NODES, NodeNews, Nodes, node_address};
 pub use realtime::{News, Presence, Realtime};

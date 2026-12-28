@@ -963,4 +963,8 @@ export default {
   "Напоминания": "Reminders",
   "Часть напоминаний вы скрыли.": "You have hidden some reminders.",
   "Показывать снова": "Show them again",
+  "Файлы не отправились: {0}": "The files weren't sent: {0}",
+  "iPhone усыпляет приложение вскоре после того, как его свернули. Звонки и сообщения приходят, пока P2Call открыт, а начатый разговор продолжается и в фоне.": "iPhone puts the app to sleep soon after you leave it. Calls and messages arrive while P2Call is open, and a call you have started continues in the background.",
+  "Открыть страницу выпуска": "Open the release page",
+  "Проверять обновления": "Check for updates automatically",
 };

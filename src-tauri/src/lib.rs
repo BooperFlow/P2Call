@@ -5,21 +5,23 @@ mod backup;
 mod carry;
 mod clip;
 mod commands;
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 mod crash;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "android")]
 mod java;
 #[cfg(target_os = "android")]
 mod logcat;
 mod notify;
 mod overlay;
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 mod reserve;
 mod share;
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 mod tray;
 mod update;
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 mod windows;
 mod words;
 
@@ -55,7 +57,7 @@ fn keep_com_alive() {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
         // Второй экземпляр испортил бы хранилище, поэтому просто показываем первый.
@@ -66,23 +68,25 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(all(unix, not(target_os = "android")))]
+    #[cfg(all(unix, desktop))]
     crash::keep_memory();
     start_logging();
     #[cfg(windows)]
     keep_com_alive();
     let builder = tauri::Builder::default();
-    #[cfg(not(target_os = "android"))]
+    #[cfg(desktop)]
     let builder = desktop_plugins(builder);
 
     let running = builder
         .plugin(tauri_plugin_opener::init())
         .setup(|handle| {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             crash::watch(&handle.path().app_data_dir()?);
             let app = App::boot(handle.path().app_data_dir()?)?;
             app.attach(handle.handle().clone());
-            #[cfg(not(target_os = "android"))]
+            #[cfg(target_os = "ios")]
+            ios::start(&app);
+            #[cfg(desktop)]
             {
                 let window = handle.handle();
                 if let Err(error) = tray::start(window, &app) {
@@ -101,7 +105,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // На Android окно приходит и уходит, а приложение остаётся на связи.
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             match event {
                 _ if window.label() != windows::MAIN => {
                     if let (tauri::WindowEvent::Destroyed, Some(app)) = (event, App::get()) {
@@ -130,7 +134,7 @@ pub fn run() {
                 }
                 _ => {}
             }
-            #[cfg(target_os = "android")]
+            #[cfg(mobile)]
             let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
@@ -140,7 +144,8 @@ pub fn run() {
             commands::photo,
             commands::face,
             commands::crest,
-            commands::wall
+            commands::wall,
+            commands::upload
         ])
         .build(tauri::generate_context!())
         .expect("не удалось запустить P2Call");

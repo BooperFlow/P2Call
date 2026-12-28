@@ -47,7 +47,7 @@ pub use p2c_audio::Cue;
 pub use p2c_audio::{list_devices, sounds};
 pub use p2c_calls as calls;
 pub use p2c_direct::Scope;
-pub use p2c_net::explain;
+pub use p2c_net::{explain, read_page};
 pub use p2c_shared as shared;
 pub use road::{MediaServer, MediaView};
 pub use shelf::{Disk, FileCard, Folders, file_name, free_place};

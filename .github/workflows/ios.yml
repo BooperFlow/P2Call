@@ -1,0 +1,63 @@
+name: iPhone
+
+# Одна сборка и для проверок, и для выпуска. Подписи Apple у приложения нет: его подписывает своим
+# Apple ID тот, кто ставит.
+on:
+  workflow_call:
+  push:
+    branches: [ios]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  app:
+    name: iPhone
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: engine
+        with:
+          path: target/ntgcalls-ios
+          key: ntgcalls-ios-${{ hashFiles('vendor/ntgcalls-ios/**') }}
+      - name: Собрать движок
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: |
+          command -v ninja || brew install ninja
+          vendor/ntgcalls-ios/build.sh target/ntgcalls-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Выпуск собирают с нуля.
+        if: github.ref_type != 'tag'
+        with:
+          cache-on-failure: true
+      - run: echo "NTGCALLS_LIB_DIR=$PWD/target/ntgcalls-ios/lib" >> "$GITHUB_ENV"
+      - name: Собрать для симулятора и запустить
+        run: |
+          .github/ios-app.sh simulator target/ios-app/simulator
+          .github/check-ios.sh target/ios-app/simulator/P2Call.app
+      - name: Собрать для iPhone
+        run: |
+          .github/ios-app.sh phone target/ios-app
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          mkdir -p out target/ios-app/Payload
+          mv target/ios-app/P2Call.app target/ios-app/Payload/
+          (cd target/ios-app && zip -qry "$OLDPWD/out/P2Call_${version}_ios.ipa" Payload)
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-screens
+          path: ios-shots
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-iPhone
+          path: out
+          if-no-files-found: error

@@ -23,6 +23,8 @@ const root = document.getElementById("app");
 export const app = {
   state: null,
   platform: "linux",
+  /** Android или iPhone. */
+  phone: false,
   version: "",
   visible: true,
   update: { state: "none" },
@@ -153,7 +155,7 @@ export function connection() {
   [key.hidden, open.hidden] = [true, true];
   const value = (part) => part.querySelector("input").value;
   return {
-    fields: [place, app.platform === "android" && h("div.actions", button(tr("Сканировать QR-код"), () => scan((found) => { place.querySelector("input").value = found; place.querySelector("input").dispatchEvent(new Event("input")); }))), key, open, h("p.soft.small", tr("Сервер может быть и вашим: на старом телефоне, компьютере или в Supabase. "), link(tr("Как его поднять"), () => please("open_link", { url: OWN_SERVER })))],
+    fields: [place, app.phone && h("div.actions", button(tr("Сканировать QR-код"), () => scan((found) => { place.querySelector("input").value = found; place.querySelector("input").dispatchEvent(new Event("input")); }))), key, open, h("p.soft.small", tr("Сервер может быть и вашим: на старом телефоне, компьютере или в Supabase. "), link(tr("Как его поднять"), () => please("open_link", { url: OWN_SERVER })))],
     submit: () => (isAddress(value(place)) ? ask("add_project", { url: value(place), key: value(key) }) : ask("add_base", { code: value(place) })),
   };
 }
@@ -275,7 +277,7 @@ function buildFrame() {
         if (last) { event.preventDefault(); startEditing(last); }
       }
       // На телефоне Enter переводит строку: для отправки там есть кнопка.
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && app.platform !== "android") {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !app.phone) {
         event.preventDefault();
         send();
       }
@@ -853,7 +855,8 @@ function renderCall() {
     round(call.muted ? "micOff" : "mic", call.muted ? tr("Включить микрофон") : tr("Выключить микрофон"), () => please("mute", { on: !call.muted }), call.muted ? "off" : ""),
     round(call.deafened ? "earOff" : "ear", call.deafened ? tr("Включить звук") : tr("Выключить звук"), () => please("deafen", { on: !call.deafened }), call.deafened ? "off" : ""),
     round("camera", call.camera ? tr("Выключить камеру") : tr("Включить камеру"), () => toggleCamera(call), call.camera ? "on" : ""),
-    round("screen", call.stream ? tr("Остановить стрим") : tr("Начать стрим"), () => (call.stream ? please("stream", { request: null }) : startStream()), call.stream ? "on" : ""),
+    // iPhone отдаёт приложению только его собственный экран.
+    ...(app.platform === "ios" ? [] : [round("screen", call.stream ? tr("Остановить стрим") : tr("Начать стрим"), () => (call.stream ? please("stream", { request: null }) : startStream()), call.stream ? "on" : "")]),
     ...(here && !leaveFull ? [round("chat", hidden ? tr("Показать чат") : tr("Скрыть чат"), () => { hidden = !hidden; renderCall(); }, hidden ? "" : "on")] : []),
     round("full", leaveFull ? tr("Выйти из полного экрана") : tr("На весь экран"), () => fullScreen(!leaveFull), leaveFull ? "on" : ""),
     round("hangUp", tr("Выйти"), () => please("leave"), "end"),
@@ -888,7 +891,7 @@ function fullScreen(on, id = null) {
 }
 
 const popOut = (device, pinned) => please("pop_out", { device, pinned });
-const canPopOut = () => app.platform !== "android";
+const canPopOut = () => !app.phone;
 
 /** Меню стрима: громкость, полный экран и отдельное окно. */
 function streamMenu(event, one, id) {
@@ -926,7 +929,7 @@ async function toggleCamera(call) {
   if (!cameras.length) return notice(problem ?? tr("Камера не найдена"), true);
   app.cameras = cameras;
   // Телефон каждый раз начинает с передней: внезапно показать комнату никто не хочет.
-  const camera = (app.platform !== "android" && cameras.find((one) => one.id === known.value.camera)) || cameras[0];
+  const camera = (!app.phone && cameras.find((one) => one.id === known.value.camera)) || cameras[0];
   please("camera", { device: camera.id });
 }
 
@@ -939,7 +942,7 @@ async function flipCamera(event, device) {
   const { cameras } = found.value;
   app.cameras = cameras;
   if (cameras.length < 2) return notice(tr("Другой камеры нет"));
-  if (app.platform !== "android" && cameras.length > 2) return cameraMenu(place, device);
+  if (!app.phone && cameras.length > 2) return cameraMenu(place, device);
   please("camera", { device: (device === cameras[0].id ? cameras[1] : cameras[0]).id });
 }
 
@@ -1258,8 +1261,8 @@ document.addEventListener("contextmenu", (event) => {
 ability().then(({ on, delay }) => please("light", { on, delay }));
 const start = await ask("start");
 adopt(start.state);
-Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
-if (app.platform === "android") colorBars();
+Object.assign(app, { platform: start.platform, phone: ["android", "ios"].includes(start.platform), version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
+if (app.phone) colorBars();
 colorOverlay();
 const readSettings = () => ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); adoptNav(options.nav); }, () => {});
 await readSettings();

@@ -98,14 +98,18 @@ pub async fn install(app: &App) -> Result<()> {
     }
     let version = found.version().to_owned();
     set_state(app, UpdateState::Installing { version: version.clone() });
+    #[cfg(not(target_os = "ios"))]
     app.core.voice().hang_up().await;
     let result = found.install(app).await;
+    #[cfg(target_os = "ios")]
+    set_state(app, UpdateState::Available { version });
+    #[cfg(not(target_os = "ios"))]
     // Сюда доходим при отказе, а на Android — ещё и пока система спрашивает согласие.
     set_state(app, UpdateState::Ready { version });
     result
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 mod platform {
     use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -207,6 +211,53 @@ mod platform {
         pub async fn install(&self, _: &App) -> Result<()> {
             let file = self.file.clone().context("обновление не скачано")?;
             phone::install_update(file).await
+        }
+    }
+}
+
+/// iPhone сам приложения со стороны не обновляет: показываем, где взять новую версию.
+#[cfg(target_os = "ios")]
+mod platform {
+    use tauri_plugin_opener::OpenerExt;
+
+    use super::*;
+
+    const MANIFEST: &str =
+        "https://github.com/BooperFlow/P2Call/releases/latest/download/latest.json";
+    const PAGE: &str = "https://github.com/BooperFlow/P2Call/releases/latest";
+
+    pub struct Found {
+        version: String,
+    }
+
+    pub async fn may_download() -> bool {
+        false
+    }
+
+    pub async fn find(_: &App) -> Result<Option<Found>> {
+        let manifest =
+            p2c_core::read_page(MANIFEST).await.context("Не удалось проверить обновления")?;
+        let manifest: serde_json::Value = serde_json::from_str(&manifest)?;
+        let version = manifest["version"].as_str().context("в описании релиза нет версии")?;
+        let newer = p2c_core::shared::is_newer(version, env!("CARGO_PKG_VERSION"));
+        Ok(newer.then(|| Found { version: version.into() }))
+    }
+
+    impl Found {
+        pub fn version(&self) -> &str {
+            &self.version
+        }
+
+        pub fn downloaded(&self) -> bool {
+            true
+        }
+
+        pub async fn download(&mut self) -> Result<()> {
+            bail!("обновление ставит сам человек")
+        }
+
+        pub async fn install(&self, app: &App) -> Result<()> {
+            app.handle()?.opener().open_url(PAGE, None::<&str>).context("Ссылка не открылась")
         }
     }
 }

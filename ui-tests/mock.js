@@ -310,7 +310,8 @@
   };
   window.__TAURI__ = {
     core: {
-      async invoke(command, args) {
+      async invoke(command, args, options) {
+        if (command === "upload") return void (window.mock.uploads ??= []).push({ size: args.length, ...options.headers, name: decodeURIComponent(options.headers.name) });
         const { name, args: inner = {} } = args.ask ?? {};
         // Просьба записывается сразу, а ответ, как и в жизни, приходит чуть позже.
         if (name) window.mock.calls.push([name, inner]);

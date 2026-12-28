@@ -4,8 +4,7 @@
 use anyhow::{Context, Result, anyhow};
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionCategoryAmbient, AVAudioSessionCategoryOptions,
-    AVAudioSessionCategoryPlayAndRecord, AVAudioSessionModeDefault,
-    AVAudioSessionSetActiveOptions,
+    AVAudioSessionCategoryPlayAndRecord, AVAudioSessionModeDefault, AVAudioSessionSetActiveOptions,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]

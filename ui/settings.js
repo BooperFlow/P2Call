@@ -34,6 +34,8 @@ let last = "accounts";
 /** `at` — раздел, который открыть сразу. */
 export async function settings(at) {
   const android = app.platform === "android";
+  const { phone } = app;
+  const iphone = phone && !android;
   // Второе нажатие, пока окошко готовится, открыло бы ещё одно.
   if (opening) return;
   opening = true;
@@ -153,7 +155,7 @@ export async function settings(at) {
     const { state, version } = app.update;
     const words = { none: tr("Установлена последняя версия или проверки ещё не было"), available: tr`Вышла версия ${version}`, downloading: tr`Скачиваем версию ${version}…`, ready: tr`Версия ${version} скачана`, installing: tr("Устанавливаем…") }[state];
     update.replaceChildren(h("p.soft", `P2Call ${app.version}. ${words}.`), h("div.actions", ["available", "ready"].includes(state)
-      ? button(tr("Обновить и перезапустить"), () => please("install_update"), "main")
+      ? button(app.platform === "ios" ? tr("Открыть страницу выпуска") : tr("Обновить и перезапустить"), () => please("install_update"), "main")
       : button(tr("Проверить обновления"), async () => {
         const got = await please("check_update");
         if (got?.value.state === "none") notice(tr("У вас последняя версия"));
@@ -177,7 +179,7 @@ export async function settings(at) {
       h("details", h("summary", tr("Показать запись")), h("p.code.small", report)),
       h("div.actions", button(tr("Скопировать"), () => copied(report)), button(tr("Забыть"), async () => { if (await please("forget_crashes")) crashes.hidden = true; })));
   });
-  const starts = !android && check(tr("Запускать вместе с системой"), null, false, (on) => please("autostart", { on }));
+  const starts = !phone && check(tr("Запускать вместе с системой"), null, false, (on) => please("autostart", { on }));
   if (starts) {
     const box = starts.querySelector("input");
     box.disabled = true;
@@ -206,22 +208,22 @@ export async function settings(at) {
     ["accounts", "people", tr("Аккаунты"), [part(null, bases, h("div.actions", button(tr("Подключить ещё одну базу"), () => { close(); newBase(); })))]],
     ["look", "brush", tr("Оформление"), [outfit.host, part(tr("Язык"), languages())]],
     ["mic", "mic", tr("Микрофон"), [
-      part(null, !android && later(please("devices"), wait(tr("Микрофон")), (devices) => h("div.stack", device(tr("Микрофон"), devices?.inputs ?? [], "input"), cards(devices?.inputs ?? []))),
+      part(null, !phone && later(please("devices"), wait(tr("Микрофон")), (devices) => h("div.stack", device(tr("Микрофон"), devices?.inputs ?? [], "input"), cards(devices?.inputs ?? []))),
         tester()),
       part(tr("Обработка голоса"), presetList, fine)]],
     ["sound", "ear", tr("Звук"), [
-      part(null, !android && later(please("devices"), wait(tr("Наушники или колонки")), (devices) => device(tr("Наушники или колонки"), devices?.outputs ?? [], "output")),
+      part(null, !phone && later(please("devices"), wait(tr("Наушники или колонки")), (devices) => device(tr("Наушники или колонки"), devices?.outputs ?? [], "output")),
         range(tr("Общая громкость"), audio, "output_volume", { min: 0, max: 200, step: 5, unit: "%", scale: 100 })),
       part(tr("Звуки действий"), cueSettings())]],
-    ["tone", "tone", tr("Эквалайзер"), [part(tr("Эквалайзер микрофона"), voiceTone.part), part(tr("Эквалайзер наушников"), heardTone.part), !android && part(tr("Каналы звуковой карты"), tester(), mixing.host)]],
+    ["tone", "tone", tr("Эквалайзер"), [part(tr("Эквалайзер микрофона"), voiceTone.part), part(tr("Эквалайзер наушников"), heardTone.part), !phone && part(tr("Каналы звуковой карты"), tester(), mixing.host)]],
     ["stream", "screen", tr("Стримы"), [
-      !android && part(tr("Свой стрим"),
+      !phone && part(tr("Свой стрим"),
         pick(tr("Качество"), sound.value.qualities.map((one) => [one.value, one.label]), options.quality, (value) => { options.quality = value; save(); }),
         later(please("video_cards"), wait(tr("Чем сжимать видео")), (cards) => encoder(cards ?? [], options.encoder ?? "")),
         flag(tr("Передавать звук компьютера"), null, options, "stream_sound")),
       part(tr("Чужие стримы"),
         flag(tr("Лёгкий просмотр стримов"), tr("Видео распаковывает видеокарта, как на сайтах. Выключите, если картинка идёт с ошибками."), options, "light_streams"))]],
-    ["overlay", "pin", tr("Оверлей"), [
+    !iphone && ["overlay", "pin", tr("Оверлей"), [
       part(null, h("p.soft", tr("Кто в разговоре и кто говорит — поверх игр и других программ. Нажатия проходят сквозь него, а пока открыт P2Call, он прячется.")),
         check(tr("Показывать оверлей"), null, options.overlay.on, (on) => { options.overlay.on = on; save(); if (on && android) please("overlay_allowed", { ask: true }).then(allowOverlay); }), noOverlay),
       part(tr("Вид"),
@@ -232,7 +234,7 @@ export async function settings(at) {
       part(tr("Сообщения"), flag(tr("Сообщать о новых сообщениях"), null, options, "notify"), flag(tr("Показывать текст сообщения"), tr("Его увидит каждый, кто смотрит на ваш экран"), options, "notify_text")),
       android
         ? later(please("ring_screen", { ask: false }), null, (rings) => rings === false && part(tr("Звонки"), h("p.soft", tr("Android не даёт показывать входящий звонок на весь экран: на заблокированном телефоне вы увидите только уведомление.")), h("div.actions", button(tr("Разрешить звонок на весь экран"), () => please("ring_screen", { ask: true })))))
-        : part(tr("Звонки"), check(tr("Звенеть, когда вам звонят"), null, options.ring_sound, (on) => { options.ring_sound = app.ringSound = on; save(); }), flag(tr("Подсвечивать приложение, когда вам звонят"), tr("Кнопка в панели задач и значок у часов мигают, пока вы не ответите"), options, "ring_flash"))]],
+        : part(tr("Звонки"), check(tr("Звенеть, когда вам звонят"), null, options.ring_sound, (on) => { options.ring_sound = app.ringSound = on; save(); }), !iphone && flag(tr("Подсвечивать приложение, когда вам звонят"), tr("Кнопка в панели задач и значок у часов мигают, пока вы не ответите"), options, "ring_flash"))]],
     ["network", "base", tr("Связь"), [
       part(tr("IP-адрес"), flag(tr("Никому не показывать мой IP-адрес"), tr("Соединяться будем только через медиасервер. В базах, где его нет, и с друзьями без аккаунта связи не будет. Идущий разговор не изменится."), options, "hide_address"),
         h("p.soft.small", tr("При прямом соединении собеседники видят IP-адреса друг друга. Прямо соединяемся только со знакомыми и с участниками серверов, где вы это разрешили."))),
@@ -241,13 +243,15 @@ export async function settings(at) {
       part(tr("Пароль на запуск"), lockPart(android, close),
         app.state.locked && [pick(tr("Закрывать паролем, когда меня нет"), PAUSES.map((minutes) => [String(minutes), minutes ? tr`Через ${minutes} мин.` : tr("Никогда")]), String(options.lock_after), (value) => { options.lock_after = Number(value); save(); }),
           h("p.soft.small", tr("Звонки и сообщения всё равно придут, но без имён и текста."))]),
-      app.platform !== "linux" && part(tr("Экран"), flag(tr("Запретить снимки экрана"), android ? tr("В списке недавних приложений тоже будет пусто") : tr("На снимке и в чужой записи экрана вместо окна будет пустота"), options, "hide_screen")),
+      !iphone && app.platform !== "linux" && part(tr("Экран"), flag(tr("Запретить снимки экрана"), android ? tr("В списке недавних приложений тоже будет пусто") : tr("На снимке и в чужой записи экрана вместо окна будет пустота"), options, "hide_screen")),
       part(tr("Ключ хранилища"), h("p.soft", guard))]],
     ["app", "gear", tr("Приложение"), [
-      part(android ? tr("Работа в фоне") : tr("Запуск"), android
+      part(phone ? tr("Работа в фоне") : tr("Запуск"), iphone
+        ? h("p.soft", tr("iPhone усыпляет приложение вскоре после того, как его свернули. Звонки и сообщения приходят, пока P2Call открыт, а начатый разговор продолжается и в фоне."))
+        : android
         ? [flag(tr("Оставаться на связи"), tr("Без этого звонки приходят, только пока приложение открыто"), options, "background"), later(please("background", { ask: false }), null, (allowed) => allowed === false && button(tr("Разрешить работу в фоне"), () => please("background", { ask: true })))]
         : [starts, flag(tr("Сразу прятаться в трей"), null, options, "start_hidden"), flag(tr("При закрытии окна оставаться на связи"), null, options, "tray")]),
-      part(tr("Обновления"), update, flag(tr("Скачивать обновления самому"), null, options, "auto_update")),
+      part(tr("Обновления"), update, flag(app.platform === "ios" ? tr("Проверять обновления") : tr("Скачивать обновления самому"), null, options, "auto_update")),
       quietCount() > 0 && part(tr("Напоминания"), h("p.soft", tr("Часть напоминаний вы скрыли.")), h("div.actions", button(tr("Показывать снова"), (event) => { remindAll(); event.target.closest("section").remove(); }))),
       crashes]],
   ].filter(Boolean).map(([id, picture, title, parts]) => ({ id, title, page: h("div.page", { data: { page: id }, hidden: true }, h("h2", title), parts),
@@ -272,7 +276,7 @@ export async function settings(at) {
     heading.textContent = now && narrow.matches ? now.title : tr("Настройки");
     if (now !== from) outfit.back();
     if (now && now !== from) holder.scrollTop = 0;
-    (now?.id ?? from?.id) === "tone" && now && !android ? mixing.start() : mixing.stop();
+    (now?.id ?? from?.id) === "tone" && now && !phone ? mixing.start() : mixing.stop();
     // Клавиатура и чтец с экрана остаются там, где человек нажал.
     if (narrow.matches) (now ? back : from?.row)?.focus();
   }

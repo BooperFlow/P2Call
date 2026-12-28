@@ -184,7 +184,7 @@ function look(base, id, file, src) {
   const dialog = h("dialog.viewer", { "aria-label": file.name, onclick: (event) => event.target.tagName !== "BUTTON" && !event.target.closest("button") && dialog.close() },
     h("img", { src, alt: file.name }),
     h("div.corner",
-      tool("download", tr("Сохранить"), async () => (await save(base, id, file)) && notice(app.platform === "android" ? tr("Сохранено") : tr("Сохранено в «Загрузках»"))),
+      tool("download", tr("Сохранить"), async () => (await save(base, id, file)) && notice(app.phone ? tr("Сохранено") : tr("Сохранено в «Загрузках»"))),
       tool("close", tr("Закрыть"), () => dialog.close())));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
@@ -193,7 +193,39 @@ function look(base, id, file, src) {
 
 // ------------------------------------------------------------------ отправка
 
-export const attach = async ({ base, chat }) => askAboutOdd(await please("send_files", { base, chat }), base, chat);
+/** По столько передаём приложению файл, выбранный на странице: целиком большой не поместился бы в память. */
+const PART = 4 << 20;
+
+function chosen() {
+  return new Promise((done) => {
+    const input = h("input", { type: "file", multiple: true, onchange: () => done([...input.files]), oncancel: () => done([]) });
+    input.click();
+  });
+}
+
+/** На iPhone системное окно со снимками, камерой и файлами открывает сама страница. */
+async function fromPage(base, chat) {
+  const files = await chosen();
+  if (!files.length) return;
+  try {
+    for (const file of files) {
+      let at = 0;
+      do {
+        const part = new Uint8Array(await file.slice(at, at + PART).arrayBuffer());
+        const last = at + part.length >= file.size;
+        await window.__TAURI__.core.invoke("upload", part, { headers: { name: encodeURIComponent(file.name), at: String(at), last: last ? "1" : "0" } });
+        at += part.length;
+      } while (at < file.size);
+    }
+  } catch (error) {
+    ask("drop_dropped").catch(() => {});
+    return void notice(tr`Файлы не отправились: ${error}`, true);
+  }
+  askAboutOdd(await please("send_dropped", { base, chat }), base, chat);
+}
+
+export const attach = async ({ base, chat }) => (app.platform === "ios" ? fromPage(base, chat)
+  : askAboutOdd(await please("send_files", { base, chat }), base, chat));
 
 /** В этих файлах остались скрытые данные: отправить их всё равно решает человек. */
 async function askAboutOdd(sent, base, chat) {

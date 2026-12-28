@@ -419,12 +419,14 @@ pub enum Ask {
     },
     // Окно, из которого просят
     Window,
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Full {
         on: bool,
         /// Телефон: повернуть экран набок.
         #[cfg_attr(not(target_os = "android"), allow(dead_code))]
         wide: bool,
     },
+    #[cfg_attr(mobile, allow(dead_code))]
     Pin {
         on: bool,
     },
@@ -606,6 +608,17 @@ pub async fn photo(base: String, id: Uuid) -> tauri::ipc::Response {
         tracing::info!("фото: {error:#}");
         Vec::new()
     }))
+}
+
+/// Кусок файла, который человек выбрал на самой странице. Так бывает только на iPhone.
+#[tauri::command]
+pub async fn upload(request: tauri::ipc::Request<'_>) -> std::result::Result<(), String> {
+    #[cfg(target_os = "ios")]
+    return uncovered()
+        .and_then(|app| share::take(&app, &request))
+        .map_err(|error| say(&format!("{error:#}")));
+    #[cfg(not(target_os = "ios"))]
+    Err(format!("{} байт не нужны", request.headers().len()))
 }
 
 /// Начинает сохранять файл; `false` — человек не выбрал место.
@@ -858,6 +871,8 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             let (_top, _bottom) = (paint(&top)?, paint(&bottom)?);
             #[cfg(target_os = "android")]
             crate::notify::bars_on(_top, _bottom).await?;
+            #[cfg(target_os = "ios")]
+            crate::ios::bar_on(app, _top)?;
             done
         }
         Ask::MicChannels => {
@@ -870,7 +885,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::RingScreen { ask } => ring_screen(ask).await?,
         Ask::Crashes => crashes(),
         Ask::ForgetCrashes => {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(desktop)]
             crate::crash::forget()?;
             done
         }
@@ -932,19 +947,19 @@ fn sound() -> Value {
     json!({ "presets": presets, "noise": noise, "qualities": qualities })
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn crashes() -> Value {
     json!(crate::crash::report())
 }
 
 /// О вылетах на телефоне Android рассказывает сам.
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn crashes() -> Value {
     json!("")
 }
 
 /// Отмечает то, на чём бывают вылеты.
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn mark(ask: &Ask) {
     let step = match ask {
         Ask::Screens => "список экранов",
@@ -967,7 +982,7 @@ fn mark(ask: &Ask) {
     crate::crash::step(step);
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn mark(_: &Ask) {}
 
 /// Цвет страницы `#rrggbb` для Android.
@@ -977,7 +992,7 @@ fn paint(color: &str) -> Result<i32> {
     Ok((color.context("это не цвет")? | 0xff00_0000) as i32)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn autostart(app: &App, on: Option<bool>) -> Result<Value> {
     let handle = app.handle()?;
     if let Some(on) = on {
@@ -988,51 +1003,51 @@ fn autostart(app: &App, on: Option<bool>) -> Result<Value> {
 }
 
 /// Android сам поднимает приложение после перезагрузки.
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn autostart(_: &App, _: Option<bool>) -> Result<Value> {
     Ok(json!(true))
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn popped(app: &App) -> Vec<String> {
     app.handle().map(|handle| crate::windows::popped(&handle)).unwrap_or_default()
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 use crate::windows::can_pin;
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn can_pin() -> bool {
     false
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn pop_in(app: &App, device: &str) -> Result<Value> {
     Ok(json!(crate::windows::pop_in(app, device)?))
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn pop_in(_: &App, _: &str) -> Result<Value> {
     Ok(Value::Null)
 }
 
 /// На телефоне окно одно.
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn popped(_: &App) -> Vec<String> {
     Vec::new()
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 fn pop_out(app: &App, device: &str, pinned: bool) -> Result<Value> {
     Ok(json!(crate::windows::pop_out(app, device, pinned)?))
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 fn pop_out(_: &App, _: &str, _: bool) -> Result<Value> {
     bail!("На телефоне окно одно")
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 async fn steer(window: &tauri::WebviewWindow, ask: Ask) -> Result<Value> {
     match ask {
         Ask::Full { on, .. } => window.set_fullscreen(on)?,
@@ -1040,6 +1055,11 @@ async fn steer(window: &tauri::WebviewWindow, ask: Ask) -> Result<Value> {
         Ask::CloseWindow => window.close()?,
         _ => return crate::windows::look(window),
     }
+    Ok(Value::Null)
+}
+
+#[cfg(target_os = "ios")]
+async fn steer(_: &tauri::WebviewWindow, _: Ask) -> Result<Value> {
     Ok(Value::Null)
 }
 

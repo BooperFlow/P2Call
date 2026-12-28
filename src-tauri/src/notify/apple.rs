@@ -1,4 +1,4 @@
-//! Уведомления macOS.
+//! Уведомления macOS и iOS.
 
 use std::ptr::NonNull;
 
@@ -61,6 +61,7 @@ define_class!(
             };
             let key = response.notification().request().identifier().to_string();
             if let Some(app) = App::get() {
+                #[cfg(desktop)]
                 if choice != Choice::Decline
                     && let Ok(handle) = app.handle()
                 {
