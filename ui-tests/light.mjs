@@ -142,6 +142,9 @@ const boxes = (data) => {
   assert.ok(slow.length === 1 && slow[0] >= 380 && slow[0] < 600, `${slow}`);
   assert.ok(!classes.has("loading"));
   stop();
+  // Плеер ещё ждёт ответа: без него проверка не закончилась бы.
+  answers.push(new ArrayBuffer(0));
+  await pause(20);
   Object.assign(globalThis, old);
 }
 assert.deepEqual(await ability(), { on: false, delay: 100 }, "без плеера стримы идут по-старому");
