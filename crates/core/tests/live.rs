@@ -50,8 +50,10 @@ fn code() -> Option<String> {
 }
 
 fn key() -> String {
-    let home = || p2c_net::Connection::parse(&code().unwrap()).unwrap().key;
-    std::env::var("P2CALL_TEST_KEY").unwrap_or_else(|_| home())
+    if at_home() {
+        return p2c_net::Connection::parse(&code().unwrap()).unwrap().key;
+    }
+    std::env::var("P2CALL_TEST_KEY").unwrap()
 }
 
 /// База дома у друга: вместе с ней есть и медиасервер.

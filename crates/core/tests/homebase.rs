@@ -50,6 +50,31 @@ impl Server {
         }
     }
 
+    /// Просьба с файлом: туда или обратно.
+    fn raw(&self, method: &str, path: &str, body: &[u8]) -> Vec<u8> {
+        let door = std::fs::read(self.dir.join("panel.json")).unwrap();
+        let door: Value = serde_json::from_slice(&door).unwrap();
+        let (address, token) = (door["address"].as_str().unwrap(), door["token"].as_str().unwrap());
+        let mut wire = TcpStream::connect(address).unwrap();
+        let long = body.len();
+        write!(
+            wire,
+            "{method} /api/{path} HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\
+             Content-Length: {long}\r\n\r\n"
+        )
+        .unwrap();
+        wire.write_all(body).unwrap();
+        let mut answer = Vec::new();
+        wire.read_to_end(&mut answer).unwrap();
+        assert!(
+            answer.starts_with(b"HTTP/1.0 200"),
+            "{path}: {}",
+            String::from_utf8_lossy(&answer)
+        );
+        let end = answer.windows(4).position(|four| four == b"\r\n\r\n").unwrap();
+        answer.split_off(end + 4)
+    }
+
     async fn code(&self) -> String {
         let state = self.ask("state", None).await;
         state["base"]["text"].as_str().expect("кода нет").to_owned()
@@ -165,6 +190,24 @@ async fn base_at_home_survives_restarts_and_a_new_code() {
     server.ask("base/settings", Some(json!({ "closed": true }))).await;
     bob.add_base(&fresh).await.unwrap();
     assert!(bob.sign_up(&base, "bob", PASSWORD).await.is_err());
+
+    // База переехала на другое устройство: приложения находят её по прежнему коду.
+    until("связь перед переездом", 30, || online(&alice, &base)).await;
+    let copy = server.raw("GET", "base/copy", &[]);
+    let config = std::fs::read(server.dir.join("config.json")).unwrap();
+    let mut config: Value = serde_json::from_slice(&config).unwrap();
+    server.stop();
+    for name in ["links", "base", "base_title", "base_closed"] {
+        config.as_object_mut().unwrap().remove(name);
+    }
+    let moved = folder("moved");
+    std::fs::write(moved.join("config.json"), config.to_string()).unwrap();
+    let mut server = Server::start(&program, moved);
+    server.ask("state", None).await;
+    server.raw("POST", "base/restore", &copy);
+    assert_eq!(server.code().await, fresh);
+    until("связь оборвалась", 60, || !online(&alice, &base)).await;
+    println!("нашли за {:?}", until("связь после переезда", 60, || online(&alice, &base)).await);
 
     // Сервер выключен: понятный ответ, а не вечное ожидание.
     server.stop();
