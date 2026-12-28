@@ -64,7 +64,7 @@ jobs:
           RUST_BACKTRACE: 1
       - name: То же через базу внутри P2Call Media
         run: |
-          go install github.com/BooperFlow/P2Call-Media@v0.4.0
+          go install github.com/BooperFlow/P2Call-Media@98ed334c39eeaeb963ae7447da188c65202256c6
           .github/home-base.sh "$(go env GOPATH)/bin/P2Call-Media"
         env:
           RUST_LOG: p2c_core=debug,p2c_net=debug
