@@ -204,7 +204,7 @@ impl CallEngine {
                     (width as jint).into(),
                     (height as jint).into(),
                     (rotation as jint).into(),
-                    time_ms.into(),
+                    time_ms.max(1).into(),
                     (&data).into(),
                 ],
             )?

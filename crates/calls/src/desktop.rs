@@ -423,7 +423,9 @@ impl CallEngine {
 
     pub async fn send_video(&self, link: LinkId, frame: &VideoFrame, time_ms: i64) -> Result<()> {
         let info = FrameData {
-            absolute_capture_timestamp_ms: time_ms,
+            // Ноль для библиотеки значит «времени нет»: она взяла бы свои часы, и все следующие кадры
+            // показались бы ей старыми.
+            absolute_capture_timestamp_ms: time_ms.max(1),
             rotation: match frame.rotation {
                 90 => VideoRotation::VideoRotation90,
                 180 => VideoRotation::VideoRotation180,
