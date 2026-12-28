@@ -9,7 +9,7 @@ import { appearance } from "./look.js";
 import { ask, notice, please } from "./link.js";
 import { attach, drawFile, forgetFiles, onDropped, onFile, onPaste, remember, term, timerCard } from "./files.js";
 import { OPEN, askAboutMeets, beginning, continueInvite, invited, scan } from "./open.js";
-import { adoptNav, buildNav, follow, goHome, membersTool, renderNav } from "./nav.js";
+import { adoptNav, buildNav, follow, goHome, isQuiet, membersTool, neverMind, remindAgain, renderNav } from "./nav.js";
 import { cannotPin, closeMenu, hideWhenIdle, openMenu, volume } from "./tiles.js";
 import { ability } from "./light.js";
 import { playVideo, screenFor } from "./video.js";
@@ -416,25 +416,30 @@ function renderHead() {
   if (warning) frame.caution.replaceChildren(...warning);
 }
 
+/** Предупреждение, от которого можно отказаться насовсем. */
+const warn = (about, ...parts) => (isQuiet(about) ? null : [...parts, neverMind(about)]);
+
 /** Что мешает говорить с этим человеком и что с этим делать. */
 function caution(base, person) {
+  const about = `${base.id}/${person.id}`;
+  if (person.trust !== "changed" && isQuiet(`${about}/device`)) queueMicrotask(() => remindAgain(`${about}/device`));
   const block = (blocked) => () => please("set_blocked", { base: base.id, user: person.id, blocked });
   const act = (label, onclick, extra = "") => h("button.button", { type: "button", class: extra, onclick }, label);
   if (person.blocked) return [icon("shield"), h("span.grow", tr("Вы заблокировали этого человека.")), act(tr("Разблокировать"), block(false))];
-  if (person.trust === "changed") return [icon("shield"), h("span.grow", tr("У собеседника новое устройство. Пока вы его не подтвердите, на него ничего не уйдёт, а звонки и сообщения с него не дойдут.")), act(tr("Проверить"), () => safety(person))];
+  if (person.trust === "changed") return warn(`${about}/device`, icon("shield"), h("span.grow", tr("У собеседника новое устройство. Пока вы его не подтвердите, на него ничего не уйдёт, а звонки и сообщения с него не дойдут.")), act(tr("Проверить"), () => safety(person)));
   if (person.asks) {
     return [icon("chat"), h("span.grow", tr`${person.name} хочет написать вам. Сообщения идут напрямую, поэтому собеседник увидит ваш IP-адрес.`),
       act(tr("Заблокировать"), block(true)), act(tr("Принять"), () => please("open_chat", { base: base.id, user: person.id }), "main")];
   }
   if (base.hides && !base.detour) {
-    return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от всех, а медиасервера в этой базе нет. Поэтому соединиться ни с кем нельзя, и сообщения ждут.")),
-      act(tr("Настройки"), settings)];
+    return warn(`${base.id}/hides`, icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от всех, а медиасервера в этой базе нет. Поэтому соединиться ни с кем нельзя, и сообщения ждут.")),
+      act(tr("Настройки"), settings));
   }
   if (person.hidden && !base.detour) {
-    return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от этого человека, а медиасервера в этой базе нет. Поэтому соединиться с ним нельзя, и сообщения ждут.")),
-      act(tr("Не прятать"), () => please("hide_address", { base: base.id, user: person.id, hidden: false }))];
+    return warn(`${about}/hidden`, icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от этого человека, а медиасервера в этой базе нет. Поэтому соединиться с ним нельзя, и сообщения ждут.")),
+      act(tr("Не прятать"), () => please("hide_address", { base: base.id, user: person.id, hidden: false })));
   }
-  if (person.unreachable) return [icon("clock"), h("span.grow", tr("Собеседник в сети, но напрямую соединиться не выходит: мешает одна из сетей. Сообщения подождут здесь и уйдут, как только получится. Обычно помогает версия 0.6.0 у обоих, а если нет — медиасервер."))];
+  if (person.unreachable) return warn(`${about}/unreachable`, icon("clock"), h("span.grow", tr("Собеседник в сети, но напрямую соединиться не выходит: мешает одна из сетей. Сообщения подождут здесь и уйдут, как только получится. Обычно помогает версия 0.6.0 у обоих, а если нет — медиасервер.")));
   return null;
 }
 
@@ -444,8 +449,9 @@ function exposure(base, server) {
   const strangers = server.members.some((member) => member.id !== base.me.id && !known.has(member.id));
   if (!strangers || (base.hides && base.detour) || (server.shown && !base.hides) || (server.shown === false && base.detour)) return null;
   const act = (label, on, extra = "") => h("button.button", { type: "button", class: extra, onclick: () => please("show_address", { base: base.id, server: server.id, on }) }, label);
-  if (base.hides) return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от всех, а медиасервера в этой базе нет. Поэтому соединиться ни с кем нельзя, и сообщения ждут.")), h("button.button", { type: "button", onclick: settings }, tr("Настройки"))];
-  if (server.shown === false) return [icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес, а медиасервера в этой базе нет. С незнакомыми участниками соединиться нельзя.")), act(tr("Показывать адрес"), true)];
+  const about = `${base.id}/${server.id}`;
+  if (base.hides) return warn(`${base.id}/hides`, icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес от всех, а медиасервера в этой базе нет. Поэтому соединиться ни с кем нельзя, и сообщения ждут.")), h("button.button", { type: "button", onclick: settings }, tr("Настройки")));
+  if (server.shown === false) return warn(`${about}/hidden`, icon("shield"), h("span.grow", tr("Вы прячете свой IP-адрес, а медиасервера в этой базе нет. С незнакомыми участниками соединиться нельзя.")), act(tr("Показывать адрес"), true));
   return [icon("shield"), h("span.grow", base.detour
     ? tr("Показать участникам ваш IP-адрес? С ним соединение быстрее, а без него разговор пойдёт через медиасервер.")
     : tr("Сообщения и звонки идут напрямую, поэтому участники увидят ваш IP-адрес. Если спрятать его, с незнакомыми участниками соединиться не получится.")),
@@ -1138,6 +1144,7 @@ const handlers = {
   message: onMessage,
   delivered: onDelivered,
   gone: onGone,
+  refilled: ({ base, chat }) => { if (`${base}/${chat}` === app.chat && frame) loadLast(true); },
   changed: onChanged,
   file: onFile,
   speaking(devices) {

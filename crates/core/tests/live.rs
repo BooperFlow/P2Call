@@ -344,6 +344,74 @@ async fn messages_reach_people_online_and_offline() {
 }
 
 /// Написанное с одного устройства появляется на всех остальных как своё.
+/// Новое устройство забирает прежнюю переписку, когда на старом согласились.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_own_device_brings_the_history_over() {
+    need_server!();
+    let (a, mut b) = tokio::join!(App::new("rita"), App::new("stas"));
+    let (a_id, b_id) = (a.id(), b.id());
+    let (to_a, to_b) = (format!("dm:{a_id}"), format!("dm:{b_id}"));
+    a.core.add_contact(&a.base, &b.login).await.unwrap();
+    b.core.add_contact(&b.base, &a.login).await.unwrap();
+    // Больше, чем помещается в одно слово.
+    let long = "длинное сообщение ".repeat(150);
+    for number in 0..45 {
+        a.core.send(&a.base, &to_b, &format!("{number} {long}")).await.unwrap();
+    }
+    b.core.send(&b.base, &to_a, "ответ").await.unwrap();
+    b.message(&to_a, |body| matches!(body, Body::Text { text } if text.starts_with("44 "))).await;
+    a.until_received(&to_b).await;
+    let seen = |app: &App| {
+        let mut all = Vec::new();
+        let mut before = None;
+        loop {
+            let page = app.core.history(&app.base, &to_b, before).unwrap();
+            all.splice(0..0, page.messages);
+            if page.start == 0 {
+                return all;
+            }
+            before = Some(page.start);
+        }
+    };
+    let end = Instant::now() + Duration::from_secs(30);
+    while !seen(&a).iter().any(|message| is("ответ")(&message.body)) {
+        assert!(Instant::now() < end, "ответа нет");
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    let phone = a.second().await;
+    assert!(phone.core.take_history(&phone.base).is_err(), "сначала устройство подтверждают");
+    a.admit(&phone).await;
+    let past = |app: &App| {
+        let all = app.core.state().bases;
+        all.into_iter().find(|base| base.id == app.base).unwrap().past
+    };
+    let wait = async |what: &str, check: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !check() {
+            assert!(Instant::now() < end, "не дождались: {what}");
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    // Отказались — ничего не ушло.
+    phone.core.take_history(&phone.base).unwrap();
+    wait("просьба", &|| past(&a).asks.is_some()).await;
+    let device = past(&a).asks.unwrap();
+    a.core.give_history(&a.base, &device, false).unwrap();
+    wait("отказ", &|| past(&phone).takes.is_none()).await;
+    assert!(phone.core.history(&phone.base, &to_b, None).unwrap().messages.is_empty());
+    assert!(a.core.give_history(&a.base, &device, true).is_err(), "уже не просит");
+    a.core.forget_refusals(&a.base).unwrap();
+
+    phone.core.take_history(&phone.base).unwrap();
+    wait("вторая просьба", &|| past(&a).asks.is_some()).await;
+    a.core.give_history(&a.base, &device, true).unwrap();
+    wait("переписка", &|| past(&phone).takes.is_none()).await;
+    assert_eq!(seen(&phone), seen(&a));
+    assert_eq!(phone.state().chats.iter().find(|c| c.person.id == b_id).unwrap().unread, 0);
+    [a.dir, b.dir].into_iter().for_each(|dir| drop(std::fs::remove_dir_all(dir)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn own_messages_reach_all_own_devices() {
     need_server!();

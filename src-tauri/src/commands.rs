@@ -104,6 +104,21 @@ pub enum Ask {
     MakeBackup {
         password: String,
         day: String,
+        /// Вместе с перепиской из всех баз.
+        whole: bool,
+    },
+    /// Просит переписку у остальных своих устройств.
+    TakeHistory {
+        base: String,
+    },
+    StopHistory {
+        base: String,
+    },
+    /// Ответ своему устройству, которое просит переписку.
+    GiveHistory {
+        base: String,
+        device: String,
+        yes: bool,
     },
     /// Файл копии в base64.
     RestoreBackup {
@@ -666,14 +681,17 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::LookNear { on } => json!(core.look_near(on && app.is_shown())?),
         Ask::MeetNear { id } => json!(core.meet_near(&id)?),
         Ask::AnswerMeet { id, yes } => json!(core.answer_meet(&id, yes)?),
-        Ask::MakeBackup { password, day } => {
-            let file = core.make_backup(&password).await?;
-            let place = crate::backup::save(app, &day, file).await?;
+        Ask::MakeBackup { password, day, whole } => {
+            let file = core.make_backup(&password, whole).await?;
+            let place = crate::backup::save(app, &day, whole, file).await?;
             if place.is_some() {
                 core.backup_saved()?;
             }
             json!(place)
         }
+        Ask::TakeHistory { base } => json!(core.take_history(&base)?),
+        Ask::StopHistory { base } => json!(core.stop_history(&base)?),
+        Ask::GiveHistory { base, device, yes } => json!(core.give_history(&base, &device, yes)?),
         Ask::RestoreBackup { file, password } => {
             json!(core.restore_backup(crate::backup::read(&file)?, &password).await?)
         }

@@ -609,6 +609,9 @@ dialog.roomy { width: min(880px, calc(100vw - 24px)); height: min(680px, calc(10
   .pages { overflow: visible; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
 }
 /* Обычная кнопка в полосе с вопросом того же цвета, что и сама полоса. */
+.never { justify-self: start; padding: 2px 0; background: none; color: inherit; font-size: 0.8125rem; text-align: left; text-decoration: underline; text-underline-offset: 3px; opacity: 0.8; }
+.never:hover { opacity: 1; }
+.group > .never { display: block; margin: 0 12px 6px; color: var(--soft); }
 .stranger .button:not(.main) { box-shadow: inset 0 0 0 1px var(--soft); }
 
 /* Оверлей: размеры те же, что в overlay/windows.rs. */

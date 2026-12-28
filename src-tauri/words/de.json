@@ -310,5 +310,13 @@
  "драйвер не отвечает": "der Treiber antwortet nicht",
  "драйвер удалён": "der Treiber wurde entfernt",
  "у карты нет входов": "die Soundkarte hat keine Eingänge",
- "у карты нет выходов": "die Soundkarte hat keine Ausgänge"
+ "у карты нет выходов": "die Soundkarte hat keine Ausgänge",
+ "Другое устройство не ответило. Откройте P2Call на обоих": "Das andere Gerät hat nicht geantwortet. Öffnen Sie P2Call auf beiden",
+ "Других подтверждённых устройств у этого аккаунта нет": "Dieses Konto hat keine weiteren bestätigten Geräte",
+ "Переписка перенесена. Новых сообщений: {0}": "Nachrichten übertragen. Neue Nachrichten: {0}",
+ "Это устройство уже ничего не просит": "Dieses Gerät bittet um nichts mehr",
+ "Другое ваше устройство просит переписку": "Ihr anderes Gerät bittet um die Nachrichten",
+ "Откройте P2Call и решите, отдавать ли её": "Öffnen Sie P2Call und entscheiden Sie, ob Sie sie senden",
+ "На другом устройстве отказались отдавать переписку": "Auf dem anderen Gerät wurde das Senden der Nachrichten abgelehnt",
+ "P2Call-переписка": "P2Call-Nachrichten"
 }

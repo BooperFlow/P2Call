@@ -5,7 +5,7 @@ import { crestPart, face, lookPart, showFace } from "./faces.js";
 import { appearance } from "./look.js";
 import { volume } from "./tiles.js";
 import { app, ask, badge, baseOf, connection, copied, credentials, dm, handle, notice, openChat, please } from "./app.js";
-import { OPEN, forgetFriend, openCard } from "./open.js";
+import { OPEN, backUp, forgetFriend, openCard, restore } from "./open.js";
 import { locale, tr } from "./words.js";
 
 export function open(title, parts, { wide = false, onclose } = {}) {
@@ -377,7 +377,11 @@ export function baseCard(id) {
     h("section", h("h3", tr("Код подключения")), h("p.soft", tr("Он нужен каждому, кого вы зовёте в эту базу. Давайте его только своим: с ним можно завести в ней аккаунт.")),
       h("div.actions", button(tr("Скопировать код подключения"), async () => { const got = await please("base_code", { base: id }); if (got) copied(got.value, true); }))),
     base.signed && base.friend_code && h("section", h("h3", tr("Код друга")), friendCode(id)),
-    base.signed && h("section", h("h3", tr("Ваши устройства")), h("p.soft", tr("Отправленное с одного устройства появляется на всех, когда они на связи одновременно. Переписка до входа на новое устройство не переносится.")), own_devices, own_code),
+    base.signed && h("section", h("h3", tr("Ваши устройства")), h("p.soft", tr("Отправленное с одного устройства появляется на всех, когда они на связи одновременно.")), own_devices, own_code),
+    base.signed && h("section", h("h3", tr("Перенос переписки")), h("p.soft", tr("Новое устройство может забрать прежнюю переписку у старого. Откройте P2Call на обоих, нажмите кнопку на новом и согласитесь на старом. Фото приедут следом.")),
+      h("div.actions", button(tr("Забрать переписку"), async () => { if (await please("take_history", { base: id })) dialog.close(); }, "main")),
+      h("p.soft", tr("Старого устройства рядом нет или связь плохая — перенесите файлом под паролем.")),
+      h("div.actions", button(tr("Открыть файл"), () => { dialog.close(); restore(); }), button(tr("Сохранить в файл"), () => { dialog.close(); backUp(true); }))),
     base.signed && h("section", h("h3", tr("Пароль")), h("p.soft", base.old_password
       ? tr("Этот пароль база получала как есть, и её владелец мог его увидеть. Смените его: новый не покинет устройство.")
       : tr("Пароль не покидает это устройство: база знает только вычисленный из него ключ.")),

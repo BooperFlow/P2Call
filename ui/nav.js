@@ -20,16 +20,36 @@ let parts = null;
 
 // ------------------------------------------------------------------ что запомнено
 
-const nav = { folded: new Set(), pinned: [] };
+const nav = { folded: new Set(), pinned: [], quiet: new Set() };
 
 export function adoptNav(saved) {
   nav.folded = new Set(saved?.folded);
   nav.pinned = [...(saved?.pinned ?? [])];
+  nav.quiet = new Set(saved?.quiet);
 }
 
 function keep() {
-  ask("set_nav", { nav: { folded: [...nav.folded], pinned: nav.pinned } }).catch((error) => console.warn(error));
+  ask("set_nav", { nav: { folded: [...nav.folded], pinned: nav.pinned, quiet: [...nav.quiet] } }).catch((error) => console.warn(error));
   renderNav();
+}
+
+/** Напоминания, от которых отказались насовсем. */
+export const isQuiet = (about) => nav.quiet.has(about);
+export const quietCount = () => nav.quiet.size;
+function hush(about, quiet) {
+  if (quiet) nav.quiet.add(about);
+  else if (!nav.quiet.delete(about)) return;
+  keep();
+  document.dispatchEvent(new Event("roomy"));
+}
+export const neverMind = (about) => h("button.never", { type: "button", data: { key: `never/${about}` }, onclick: () => hush(about, true) }, tr("Больше не напоминать"));
+/** Причина прошла: в следующий раз о ней снова скажем. */
+export const remindAgain = (about) => hush(about, false);
+export function remindAll() {
+  nav.quiet.clear();
+  later.clear();
+  keep();
+  document.dispatchEvent(new Event("roomy"));
 }
 
 const isPinned = (chat) => nav.pinned.includes(chat);
@@ -178,15 +198,26 @@ function pinned() {
 const later = new Set();
 
 function drawBase(base) {
-  const stranger = base.trust === "changed" && h("section.stranger", { role: "alert" },
+  // Код зависит от самих устройств: о новом чужом скажем, даже если о прежнем просили молчать.
+  const devices = `${base.id}/devices/${base.code}`;
+  const stranger = base.trust === "changed" && !isQuiet(devices) && h("section.stranger", { role: "alert" },
     h("p", tr("В вашем аккаунте есть устройство, которое вы ещё не подтвердили. Пока оно ничего не получает. Если оно ваше, сравните код: на обоих он должен быть одинаковым.")),
     base.code && h("div.code.small", base.code),
     h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/devices` }, onclick: () => baseCard(base.id) }, tr("Устройства")),
-      h("button.button.main", { type: "button", data: { key: `${base.id}/mine` }, onclick: () => please("trust", { base: base.id, user: base.me.id, verified: true, code: base.code }) }, tr("Это я"))));
-  const leaked = base.old_password && !stranger && !later.has(base.id) && h("section.stranger",
+      h("button.button.main", { type: "button", data: { key: `${base.id}/mine` }, onclick: () => please("trust", { base: base.id, user: base.me.id, verified: true, code: base.code }) }, tr("Это я"))), neverMind(devices));
+  const { asks, takes } = base.past ?? {};
+  const give = (yes) => () => please("give_history", { base: base.id, device: asks, yes });
+  const past = asks ? h("section.stranger", { role: "alert" },
+    h("p", tr("Ваше другое устройство просит прежнюю переписку. Отправить её? Она пойдёт напрямую, база её не увидит.")),
+    h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/keep` }, onclick: give(false) }, tr("Нет")),
+      h("button.button.main", { type: "button", data: { key: `${base.id}/give` }, onclick: give(true) }, tr("Отправить"))))
+    : takes && h("section.stranger", { role: "status" },
+      h("p", takes.started ? tr`Переносим переписку: разговоров ${takes.done} из ${takes.total}. Не закрывайте P2Call на обоих устройствах.` : tr("Откройте P2Call на прежнем устройстве и разрешите отправить переписку.")),
+      h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/stop` }, onclick: () => please("stop_history", { base: base.id }) }, tr("Отмена"))));
+  const leaked = base.old_password && !stranger && !later.has(base.id) && !isQuiet(`${base.id}/password`) && h("section.stranger",
     h("p", tr("Пароль этого аккаунта мог увидеть владелец базы. Смените его: новый не покинет устройство.")),
     h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/later` }, onclick: (event) => { later.add(base.id); event.target.closest(".stranger").remove(); } }, tr("Позже")),
-      h("button.button.main", { type: "button", data: { key: `${base.id}/password` }, onclick: () => newPassword(base.id) }, tr("Сменить пароль"))));
+      h("button.button.main", { type: "button", data: { key: `${base.id}/password` }, onclick: () => newPassword(base.id) }, tr("Сменить пароль"))), neverMind(`${base.id}/password`));
   // Полоса уходит сразу; если ответ не сохранился, вопрос вернётся.
   const answer = (on) => async (event) => {
     const box = event.target.closest(".stranger");
@@ -199,7 +230,7 @@ function drawBase(base) {
     h("div.actions", h("button.button", { type: "button", data: { key: `${base.id}/no-strangers` }, onclick: answer(false) }, tr("Нет")),
       h("button.button.main", { type: "button", data: { key: `${base.id}/strangers` }, onclick: answer(true) }, tr("Передавать"))));
   const free = base.chats.filter((chat) => !isPinned(dm(chat)));
-  return [stranger, leaked, helping,
+  return [stranger, past, leaked, helping,
     folding(`${base.id}/people`, tr("Личные"), free.map(friend), { amount: free.length || null, tools: tool("plus", tr("Написать человеку"), () => newPerson(base)) }),
     !base.chats.length && h("p.hint", tr("Добавьте человека по логину, чтобы написать ему или позвонить.")),
     !base.servers.length && h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/server` }, onclick: () => newServer(base) }, icon("plus"), h("span.grow.cut", tr("Создать сервер или войти"))))].filter(Boolean);
@@ -208,7 +239,7 @@ function drawBase(base) {
 function drawHome() {
   const { state } = app;
   const drawn = state.bases.map((base) => {
-    const inside = () => (base.open ? drawOpen(base, { item, folding, many: many(), people: base.chats.filter((chat) => !isPinned(dm(chat))).map(friend) }) : base.signed ? drawBase(base)
+    const inside = () => (base.open ? drawOpen(base, { item, folding, isQuiet, neverMind, many: many(), people: base.chats.filter((chat) => !isPinned(dm(chat))).map(friend) }) : base.signed ? drawBase(base)
       : [h("section.group", h("button.item", { type: "button", data: { key: `${base.id}/enter` }, onclick: () => signIn(base) }, icon("people"), h("span.grow.cut", tr("Войти в аккаунт"))))]);
     if (!many()) return inside();
     const key = `base/${base.id}`;
@@ -219,10 +250,10 @@ function drawHome() {
         base.open ? tool("more", tr("Без аккаунта"), openCard) : tool("more", tr`База ${base.name}`, () => baseCard(base.id))),
       folded ? base.chats.filter((chat) => chat.unread || app.chat === dm(chat)).map(friend) : inside());
   });
-  const bare = state.guard === "file" && !state.locked && !later.has("key") && h("section.stranger",
+  const bare = state.guard === "file" && !state.locked && !later.has("key") && !isQuiet("key") && h("section.stranger",
     h("p", tr("Ключ от вашей переписки лежит в обычном файле: в системе нет связки ключей. Закройте его паролем.")),
     h("div.actions", h("button.button", { type: "button", data: { key: "key/later" }, onclick: () => { later.add("key"); renderNav(); } }, tr("Позже")),
-      h("button.button.main", { type: "button", data: { key: "key/lock" }, onclick: () => lockForm() }, tr("Поставить пароль на запуск"))));
+      h("button.button.main", { type: "button", data: { key: "key/lock" }, onclick: () => lockForm() }, tr("Поставить пароль на запуск"))), neverMind("key"));
   return [bare, pinned(), ...drawn.flat(), h("section.group",
     !baseOf(OPEN) && h("button.item", { type: "button", data: { key: "open" }, onclick: begin }, icon("people"), h("span.grow.cut", tr("Друзья без аккаунта"))),
     h("button.item", { type: "button", data: { key: "base" }, onclick: newBase }, icon("plus"), h("span.grow.cut", tr("Подключить базу"))))].filter(Boolean);
@@ -279,11 +310,12 @@ function drawServer(server) {
     const own = server.channels.filter((channel) => (channel.kind === "voice") === (kind === "voice"));
     return own.length > 0 && folding(`${name}/${kind}`, title, own.flatMap((channel) => channelRows(server, channel)), { tools: plus() });
   };
-  const guard = server.guard === "lost" || (server.mine && server.guard === "open" && !later.has(name));
+  const about = `${name}/guard/${server.guard}`;
+  const guard = !isQuiet(about) && (server.guard === "lost" || (server.mine && server.guard === "open" && !later.has(name)));
   return [
     guard && h("section.stranger", h("p", server.guard === "lost" ? tr("На этом устройстве нет ключа сервера, поэтому названия и новые сообщения сюда не приходят.") : tr("Владелец базы видит названия этого сервера и может вписать в него человека.")),
       h("div.actions", server.guard === "open" && h("button.button", { type: "button", data: { key: `${name}/later` }, onclick: () => { later.add(name); renderNav(); } }, tr("Позже")),
-        h("button.button.main", { type: "button", data: { key: `${name}/guard` }, onclick: () => serverCard(server) }, server.guard === "lost" ? tr("Что делать") : tr("Закрыть")))),
+        h("button.button.main", { type: "button", data: { key: `${name}/guard` }, onclick: () => serverCard(server) }, server.guard === "lost" ? tr("Что делать") : tr("Закрыть"))), neverMind(about)),
     channels("text", tr("Текстовые каналы")),
     channels("voice", tr("Голосовые каналы")),
     !server.channels.length && server.guard !== "lost" && h("p.hint", server.mine ? tr("Каналов пока нет. Создайте первый.") : tr("Каналов пока нет.")),

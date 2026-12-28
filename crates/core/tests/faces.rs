@@ -110,7 +110,11 @@ async fn settings_do_not_undo_the_list() {
     let anna = App::new("Анна", &[&relay]).await;
     // Настройки открыли, потом разложили список, потом сохранили то, что было в окошке.
     let opened = anna.core.settings();
-    let nav = Nav { folded: ["~/people".to_owned()].into(), pinned: vec!["~/dm:1".to_owned()] };
+    let nav = Nav {
+        folded: ["~/people".to_owned()].into(),
+        pinned: vec!["~/dm:1".to_owned()],
+        quiet: ["key".to_owned()].into(),
+    };
     anna.core.set_nav(nav.clone()).unwrap();
     anna.core.set_settings(Settings { notify: false, ..opened }).unwrap();
     let now = anna.core.settings();

@@ -1,7 +1,7 @@
 //! Переписка на этом устройстве: у каждого разговора свой файл, куда сообщения только
 //! дописываются. Каждая запись запечатана отдельно и привязана к своему месту в файле.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -322,6 +322,67 @@ impl History {
         Ok((gone, next))
     }
 
+    /// Вливает переписку, перенесённую с другого устройства; там она уже стоит по порядку.
+    /// Возвращает сообщения, которых здесь не было. Удалённое здесь не возвращается.
+    pub fn merge(&mut self, file: &str, brought: Vec<Message>) -> Result<Vec<Message>> {
+        let known = self.page(file, None, usize::MAX)?.messages;
+        let stubs: Vec<Uuid> = {
+            let index = self.index(file)?;
+            let shown: HashSet<Uuid> = known.iter().map(|message| message.id).collect();
+            index.ids.keys().filter(|id| !shown.contains(id)).copied().collect()
+        };
+        let mut hidden = Vec::new();
+        for id in stubs {
+            hidden.extend(self.find(file, id)?);
+        }
+        let mut taken: HashSet<Uuid> = known.iter().map(|message| message.id).collect();
+        let mut fresh = Vec::new();
+        for message in brought {
+            if message.is_stub() || !taken.insert(message.id) {
+                continue;
+            }
+            // Правка или удаление могли обогнать само сообщение.
+            fresh.extend(match hidden.iter().position(|stub| stub.id == message.id) {
+                None => Some(message),
+                Some(at) => match (&hidden[at].body, &message.body) {
+                    (Body::Early { text }, Body::Text { .. })
+                        if hidden[at].from == message.from =>
+                    {
+                        let body = Body::Text { text: text.clone() };
+                        let edited = hidden[at].edited;
+                        hidden.remove(at);
+                        Some(Message { body, edited, ..message })
+                    }
+                    _ => None,
+                },
+            });
+        }
+        if fresh.is_empty() {
+            return Ok(fresh);
+        }
+        // Оба списка уже по порядку, и внутри каждого он не меняется.
+        let mut whole = Vec::with_capacity(known.len() + fresh.len());
+        let (mut old, mut new) = (known.into_iter().peekable(), fresh.iter().cloned().peekable());
+        loop {
+            let first = match (old.peek(), new.peek()) {
+                (Some(old), Some(new)) => new.at <= old.at,
+                (None, Some(_)) => true,
+                (Some(_), None) => false,
+                (None, None) => break,
+            };
+            whole.extend(if first { new.next() } else { old.next() });
+        }
+        let mut log = Vec::new();
+        for (number, message) in hidden.iter().chain(&whole).enumerate() {
+            let label = Self::label(file, number, message.id);
+            let sealed = self.sealer.seal(&label, &serde_json::to_vec(message)?)?;
+            write_record(&mut log, message.id, &sealed);
+        }
+        files::write(&self.path(file), &log)?;
+        self.known.remove(file);
+        Ok(fresh)
+    }
+
     /// Перепечатывает разговор нынешним ключом.
     pub fn reseal(&mut self, file: &str) -> Result<()> {
         self.rewrite(file, |_, _| Fate::Keep)
@@ -463,6 +524,32 @@ mod tests {
 
         assert_eq!(history.add("chat", &late(1)).unwrap(), Added::Between);
         assert_eq!(history.page("chat", None, 99).unwrap().messages[0].at, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn brought_history_stands_before_what_is_here() {
+        let dir = files::tests::folder();
+        let mut history = open(&dir);
+        let old: Vec<_> = (0..6).map(text).collect();
+        let new: Vec<_> = (6..9).map(text).collect();
+        // Последнее на старом устройстве здесь уже есть, а одно здесь стёрли.
+        for message in old[5..].iter().chain(&new) {
+            history.add("chat", message).unwrap();
+        }
+        history.change("chat", old[2].id, "", 100, None).unwrap();
+        history.change("chat", old[3].id, "a", 100, Some("исправлено")).unwrap();
+        let fresh = history.merge("chat", old.clone()).unwrap();
+        assert_eq!(fresh.len(), 4);
+        for mut history in [history, open(&dir)] {
+            let seen = history.page("chat", None, 99).unwrap().messages;
+            let order: Vec<i64> = seen.iter().map(|message| message.at).collect();
+            assert_eq!(order, [0, 1, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(seen[2].body, Body::Text { text: "исправлено".to_owned() });
+            assert!(history.merge("chat", old.clone()).unwrap().is_empty(), "второй раз");
+            assert!(history.get("chat", old[2].id).unwrap().is_none(), "стёртое вернулось");
+            assert_eq!(history.add("chat", &old[0]).unwrap(), Added::Repeat);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

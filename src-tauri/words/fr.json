@@ -310,5 +310,13 @@
  "драйвер не отвечает": "le pilote ne répond pas",
  "драйвер удалён": "le pilote a été supprimé",
  "у карты нет входов": "la carte son n’a pas d’entrées",
- "у карты нет выходов": "la carte son n’a pas de sorties"
+ "у карты нет выходов": "la carte son n’a pas de sorties",
+ "Другое устройство не ответило. Откройте P2Call на обоих": "L'autre appareil n'a pas répondu. Ouvrez P2Call sur les deux",
+ "Других подтверждённых устройств у этого аккаунта нет": "Ce compte n'a pas d'autre appareil confirmé",
+ "Переписка перенесена. Новых сообщений: {0}": "Messages transférés. Nouveaux messages : {0}",
+ "Это устройство уже ничего не просит": "Cet appareil ne demande plus rien",
+ "Другое ваше устройство просит переписку": "Votre autre appareil demande vos messages",
+ "Откройте P2Call и решите, отдавать ли её": "Ouvrez P2Call et décidez s'il faut les envoyer",
+ "На другом устройстве отказались отдавать переписку": "L'autre appareil a refusé d'envoyer les messages",
+ "P2Call-переписка": "P2Call-messages"
 }

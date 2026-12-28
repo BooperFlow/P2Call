@@ -7,6 +7,7 @@ import { face } from "./faces.js";
 import { brush } from "./brush.js";
 import { looks } from "./look.js";
 import { app, badge, copied, notice, please } from "./app.js";
+import { quietCount, remindAll } from "./nav.js";
 import { openCard } from "./open.js";
 import { locale, tr } from "./words.js";
 
@@ -247,6 +248,7 @@ export async function settings(at) {
         ? [flag(tr("Оставаться на связи"), tr("Без этого звонки приходят, только пока приложение открыто"), options, "background"), later(please("background", { ask: false }), null, (allowed) => allowed === false && button(tr("Разрешить работу в фоне"), () => please("background", { ask: true })))]
         : [starts, flag(tr("Сразу прятаться в трей"), null, options, "start_hidden"), flag(tr("При закрытии окна оставаться на связи"), null, options, "tray")]),
       part(tr("Обновления"), update, flag(tr("Скачивать обновления самому"), null, options, "auto_update")),
+      quietCount() > 0 && part(tr("Напоминания"), h("p.soft", tr("Часть напоминаний вы скрыли.")), h("div.actions", button(tr("Показывать снова"), (event) => { remindAll(); event.target.closest("section").remove(); }))),
       crashes]],
   ].filter(Boolean).map(([id, picture, title, parts]) => ({ id, title, page: h("div.page", { data: { page: id }, hidden: true }, h("h2", title), parts),
     row: h("button.item", { type: "button", data: { to: id }, onclick: () => show(id) }, icon(picture), h("span.grow.cut", title), icon("back")) }));

@@ -1,19 +1,49 @@
-//! Резервная копия: ключ и друзья в файле под паролем. Переписки в ней нет.
+//! Резервная копия: ключ и друзья в файле под паролем. По просьбе человека — и вся переписка: так её
+//! переносят на другое устройство, когда оба сразу не включить.
 
+use std::io::Read;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use p2c_crypto::{Identity, PublicKey, Secret, open_backup, seal_backup};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{OPEN, clean_name, friend_nodes, user_id};
 use crate::core::{Core, dm, now};
-use crate::model::Profile;
+use crate::model::{Profile, Restored};
+use crate::past::Book;
 use crate::store::{Open, Trust};
 
 const VERSION: u32 = 1;
+/// Копия вместе с перепиской.
+const WHOLE: u32 = 2;
+/// Сколько в копии места под фото: файл целиком проходит через память.
+const PHOTOS: usize = 32 << 20;
+/// Больше переписка не бывает, а испорченный файл мог бы распаковаться и в терабайт.
+const MAX_WHOLE: u64 = 1 << 30;
 const MIN_PASSWORD: usize = 8;
+
+#[derive(Deserialize)]
+struct Kind {
+    version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Whole {
+    version: u32,
+    open: Option<Copy>,
+    books: Vec<Book>,
+}
+
+fn squeeze(whole: &Whole) -> Result<Vec<u8>> {
+    let mut pack = GzEncoder::new(Vec::new(), Compression::default());
+    serde_json::to_writer(&mut pack, whole)?;
+    Ok(pack.finish()?)
+}
 
 #[derive(Serialize, Deserialize)]
 struct Copy {
@@ -38,8 +68,8 @@ struct Friend {
 }
 
 impl Core {
-    /// Содержимое файла с копией.
-    pub async fn make_backup(&self, password: &str) -> Result<Vec<u8>> {
+    /// Содержимое файла с копией; `whole` — вместе с перепиской из всех баз.
+    pub async fn make_backup(self: &Arc<Self>, password: &str, whole: bool) -> Result<Vec<u8>> {
         if password.chars().count() < MIN_PASSWORD {
             bail!("Пароль слишком короткий: нужно хотя бы {MIN_PASSWORD} символов");
         }
@@ -67,10 +97,21 @@ impl Core {
                 friends: friends.collect(),
             })
         });
-        let data = Zeroizing::new(serde_json::to_vec(&copy.context("Копировать пока нечего")?)?);
-        let password = Zeroizing::new(password.to_owned());
+        let (core, password) = (self.clone(), Zeroizing::new(password.to_owned()));
         // Пароль нарочно обрабатывается долго: остальное приложение ждать не должно.
-        tokio::task::spawn_blocking(move || seal_backup(&password, &data)).await?
+        let made = tokio::task::spawn_blocking(move || {
+            let data = if whole {
+                let books = core.books(PHOTOS)?;
+                if copy.is_none() && books.is_empty() {
+                    bail!("Копировать пока нечего");
+                }
+                squeeze(&Whole { version: WHOLE, open: copy, books })?
+            } else {
+                serde_json::to_vec(&copy.context("Копировать пока нечего")?)?
+            };
+            seal_backup(&password, &Zeroizing::new(data))
+        });
+        made.await?
     }
 
     /// Файл сохранён: напоминать о копии больше не нужно.
@@ -84,11 +125,49 @@ impl Core {
         Ok(())
     }
 
-    /// Возвращает ключ и друзей из копии. Возвращает, сколько в ней друзей.
-    pub async fn restore_backup(self: &Arc<Self>, file: Vec<u8>, password: &str) -> Result<usize> {
+    /// Возвращает всё, что есть в копии: ключ с друзьями и переписку.
+    pub async fn restore_backup(
+        self: &Arc<Self>,
+        file: Vec<u8>,
+        password: &str,
+    ) -> Result<Restored> {
         let password = Zeroizing::new(password.to_owned());
         let data = tokio::task::spawn_blocking(move || open_backup(&password, &file)).await??;
-        let copy: Copy = serde_json::from_slice(&data).context("Копия повреждена")?;
+        // Копия без переписки не сжата, и прежние версии её тоже поймут.
+        if data.first() == Some(&b'{') {
+            let friends = self.restore_open(serde_json::from_slice(&data)?)?;
+            return Ok(Restored { friends, ..Restored::default() });
+        }
+        let core = self.clone();
+        let work = tokio::task::spawn_blocking(move || -> Result<Restored> {
+            let mut text = Zeroizing::new(Vec::new());
+            GzDecoder::new(&data[..])
+                .take(MAX_WHOLE)
+                .read_to_end(&mut text)
+                .context("Копия повреждена")?;
+            let kind: Kind = serde_json::from_slice(&text).context("Копия повреждена")?;
+            if kind.version != WHOLE {
+                bail!("Копия создана в более новой версии: обновите приложение");
+            }
+            let whole: Whole = serde_json::from_slice(&text).context("Копия повреждена")?;
+            let mut restored = Restored::default();
+            if let Some(open) = whole.open {
+                restored.friends = core.restore_open(open)?;
+            }
+            for book in whole.books {
+                let title = book.title.clone();
+                match core.adopt_book(book)? {
+                    Some(count) => restored.messages += count,
+                    None => restored.missed.push(title),
+                }
+            }
+            Ok(restored)
+        });
+        work.await?
+    }
+
+    /// Возвращает, сколько в копии друзей.
+    fn restore_open(self: &Arc<Self>, copy: Copy) -> Result<usize> {
         if copy.version != VERSION {
             bail!("Копия создана в более новой версии: обновите приложение");
         }

@@ -24,6 +24,7 @@ mod model;
 mod notebook;
 mod open;
 mod packets;
+mod past;
 mod post;
 mod road;
 mod seals;

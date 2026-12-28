@@ -457,7 +457,7 @@ impl Core {
 
     // ---------------------------------------------------------------- переписка
 
-    fn chat_file(&self, online: &Online, chat: &str) -> Result<String> {
+    pub(crate) fn chat_file(&self, online: &Online, chat: &str) -> Result<String> {
         let known = |account: &Account| account.chats.get(chat).map(|chat| chat.file.clone());
         if let Some(file) = self.account(online, known).filter(|file| !file.is_empty()) {
             return Ok(file);

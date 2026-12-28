@@ -76,7 +76,7 @@
   let settings = {
     design: { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", own: [] },
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false, channels: {}, output_equalizer: Array(10).fill(0) },
-    camera: null, quality: "P720F30", stream_sound: true, light_streams: true, encoder: "", hide_address: false, carry: true, strangers: null, lock_after: 0, hide_screen: false, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, overlay: { on: false, corner: "top_left", talking: false }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]") },
+    camera: null, quality: "P720F30", stream_sound: true, light_streams: true, encoder: "", hide_address: false, carry: true, strangers: null, lock_after: 0, hide_screen: false, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, overlay: { on: false, corner: "top_left", talking: false }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]"), quiet: [] },
   };
   const device = (id, name) => ({ id, name, is_default: true });
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, only_sound: false, viewers: 0, people: [], ...more });
@@ -166,6 +166,9 @@
     pop_out: ({ device }) => emit("popped", [device]),
     pop_in: () => emit("popped", []),
     ring_screen: () => false,
+    take_history: ({ base }) => window.mock.changeBase({ past: { asks: null, takes: { started: false, done: 0, total: 0 } } }),
+    stop_history: () => window.mock.changeBase({ past: { asks: null, takes: null } }),
+    give_history: () => window.mock.changeBase({ past: { asks: null, takes: null } }),
     own_devices: () => [{ id: "d1", key: "", created: now, seen: now, current: true }, { id: "d2", key: "", created: now, seen: now, current: false }],
     autostart: () => false,
     background: () => false,
@@ -226,7 +229,7 @@
     restore_backup: ({ password }) => {
       if (password !== "верный пароль") throw "Пароль не подходит, или файл повреждён";
       change({ stage: "main", bases: [...state.bases.filter((one) => one.id !== "~"), structuredClone(open)] });
-      return 1;
+      return window.mock.restored ?? { friends: 1, messages: 0, missed: [] };
     },
     set_nodes: ({ nodes }) => changeOpen({ nodes: nodes.map((address) => ({ address, ready: false })) }),
     forget_open: () => change({ stage: state.bases.length > 1 ? "main" : "connect", bases: state.bases.filter((one) => one.id !== "~") }),
@@ -285,7 +288,7 @@
     slow: Promise.resolve(),
     // Чей звук можно отдать в стрим.
     sounds: [device("loop", "Весь звук"), { id: "app:Плеер", name: "Плеер", is_default: false }],
-    calls: [], shared, state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeCall, emit, callWith, inCall, anna, say,
+    calls: [], shared, state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeChat: (name, more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, chats: one.chats.map((chat) => (chat.name === name ? { ...chat, ...more } : chat)) })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
     fromPhone: (who, text, minutes) => {
       const message = { ...say("me", text, minutes), late: true };

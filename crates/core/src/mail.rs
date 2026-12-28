@@ -1469,6 +1469,10 @@ impl Core {
                     let own = lane == Lane::Letters && user == online.user;
                     return if own { self.on_book(online, device, &body) } else { Ok(()) };
                 }
+                if body["t"] == "past" {
+                    let own = lane == Lane::Letters && user == online.user;
+                    return if own { self.on_past(online, device, &body) } else { Ok(()) };
+                }
                 if body["t"] == "look" {
                     // Только отсюда: такому же сигналу с сервера верить нельзя.
                     let known = lane == Lane::Letters;

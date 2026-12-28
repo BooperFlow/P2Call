@@ -3554,7 +3554,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-audio"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3578,7 +3578,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-calls"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-cast"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "hmac",
@@ -3617,10 +3617,11 @@ dependencies = [
 
 [[package]]
 name = "p2c-core"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "imagesize",
  "p2c-audio",
@@ -3646,7 +3647,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-crypto"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3661,7 +3662,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-direct"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "hmac",
@@ -3678,7 +3679,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-net"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3703,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "p2c-shared"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3711,7 +3712,7 @@ dependencies = [
 
 [[package]]
 name = "p2call"
-version = "0.18.2"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

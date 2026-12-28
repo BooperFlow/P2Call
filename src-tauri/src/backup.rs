@@ -6,8 +6,8 @@ use base64::engine::general_purpose::STANDARD;
 
 use crate::app::App;
 
-/// Копия — это ключ и друзья, больше в ней ничего нет.
-const MAX_FILE: usize = 8 * 1024 * 1024;
+/// Копия с перепиской и фото бывает большой, но целиком проходит через страницу.
+const MAX_FILE: usize = 128 << 20;
 const MAX_FRAME: usize = 2048 * 2048;
 
 pub fn read(file: &str) -> Result<Vec<u8>> {
@@ -17,22 +17,23 @@ pub fn read(file: &str) -> Result<Vec<u8>> {
     Ok(STANDARD.decode(file)?)
 }
 
-fn file_name(day: &str) -> Result<String> {
+fn file_name(day: &str, whole: bool) -> Result<String> {
     let good = day.len() == 10 && day.bytes().all(|b| b.is_ascii_digit() || b == b'-');
     if !good {
         bail!("непонятная дата");
     }
-    Ok(format!("P2Call-друзья-{day}"))
+    let name = if whole { "P2Call-переписка" } else { "P2Call-друзья" };
+    Ok(format!("{}-{day}", crate::words::say(name)))
 }
 
 /// Кладёт файл в «Загрузки» и говорит, куда именно. Прежние копии не затирает.
 #[cfg(not(target_os = "android"))]
-pub async fn save(app: &App, day: &str, data: Vec<u8>) -> Result<Option<String>> {
+pub async fn save(app: &App, day: &str, whole: bool, data: Vec<u8>) -> Result<Option<String>> {
     use anyhow::Context;
     use std::io::Write;
     use tauri::Manager;
 
-    let name = file_name(day)?;
+    let name = file_name(day, whole)?;
     let paths = app.handle()?;
     let folder = paths.path().download_dir().or_else(|_| paths.path().home_dir())?;
     let saved = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -56,8 +57,8 @@ pub async fn save(app: &App, day: &str, data: Vec<u8>) -> Result<Option<String>>
 
 /// Спрашивает, куда сохранить. `None` — человек передумал.
 #[cfg(target_os = "android")]
-pub async fn save(_: &App, day: &str, data: Vec<u8>) -> Result<Option<String>> {
-    let name = format!("{}.p2call", file_name(day)?);
+pub async fn save(_: &App, day: &str, whole: bool, data: Vec<u8>) -> Result<Option<String>> {
+    let name = format!("{}.p2call", file_name(day, whole)?);
     Ok(crate::notify::save_file(&name, data).await?.then_some(name))
 }
 
@@ -101,9 +102,10 @@ mod tests {
 
     #[test]
     fn file_name_takes_only_a_date() {
-        assert_eq!(file_name("2026-12-25").unwrap(), "P2Call-друзья-2026-12-25");
+        assert_eq!(file_name("2026-12-25", false).unwrap(), "P2Call-друзья-2026-12-25");
+        assert_eq!(file_name("2026-12-25", true).unwrap(), "P2Call-переписка-2026-12-25");
         for bad in ["", "../../etc/x", "2026/12/25", "2026-12-255"] {
-            assert!(file_name(bad).is_err(), "{bad}");
+            assert!(file_name(bad, false).is_err(), "{bad}");
         }
     }
 }

@@ -310,5 +310,13 @@
  "драйвер не отвечает": "the driver does not respond",
  "драйвер удалён": "the driver has been removed",
  "у карты нет входов": "the sound card has no inputs",
- "у карты нет выходов": "the sound card has no outputs"
+ "у карты нет выходов": "the sound card has no outputs",
+ "Другое устройство не ответило. Откройте P2Call на обоих": "The other device did not answer. Open P2Call on both",
+ "Других подтверждённых устройств у этого аккаунта нет": "This account has no other confirmed devices",
+ "Переписка перенесена. Новых сообщений: {0}": "Messages moved. New messages: {0}",
+ "Это устройство уже ничего не просит": "This device is no longer asking for anything",
+ "Другое ваше устройство просит переписку": "Your other device is asking for your messages",
+ "Откройте P2Call и решите, отдавать ли её": "Open P2Call and decide whether to send them",
+ "На другом устройстве отказались отдавать переписку": "The other device refused to send the messages",
+ "P2Call-переписка": "P2Call-messages"
 }

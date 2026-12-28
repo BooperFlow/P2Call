@@ -110,6 +110,85 @@ export default {
     assert.equal(await page.run("document.querySelector('.stranger')"), null);
   },
 
+  "больше не напоминать: молчит насовсем, пока не вернут в настройках": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      const none = "!document.querySelector('.stranger')";
+      const quiet = async () => (await page.called("set_nav")).at(-1).nav.quiet;
+      await page.run("void mock.changeBase({ old_password: true })");
+      await page.until("!!document.querySelector('.stranger .never')");
+      await page.shot(size ? "never-phone" : "never");
+      await page.click(".stranger .never", "Больше не напоминать");
+      await page.until(none);
+      assert.deepEqual(await quiet(), [`${base}/password`]);
+      // Новое чужое устройство — другая причина, и о ней скажем снова.
+      await page.run("void mock.changeBase({ trust: 'changed', code: '11111 22222' })");
+      await page.click(".stranger .never");
+      await page.until(none);
+      await page.run("void mock.changeBase({ code: '33333 44444' })");
+      await page.until("!!document.querySelector('.stranger')");
+      await page.run("void mock.changeBase({ trust: 'unchecked', code: null })");
+      await page.until(none);
+
+      await page.click("button[aria-label=Настройки]");
+      await page.click("dialog nav button", "Приложение");
+      await page.click("dialog button", "Показывать снова");
+      assert.deepEqual(await quiet(), []);
+      await page.click("dialog button[aria-label=Закрыть]");
+      await page.until("!!document.querySelector('.stranger')");
+    }
+  },
+
+  "предупреждение в чате тоже можно убрать, а новое устройство его вернёт": async (page, assert) => {
+    await page.open();
+    await page.click("button.item", "Борис");
+    const shown = "!!document.querySelector('.caution:not([hidden]) .never')";
+    await page.until(shown);
+    await page.shot("never-chat");
+    await page.click(".caution .never");
+    await page.until("document.querySelector('.caution').hidden");
+    const trust = (value) => page.run(`void mock.changeChat("Борис", { trust: "${value}" })`);
+    await trust("unchecked");
+    await page.until("window.mock.calls.filter(([name]) => name === 'set_nav').at(-1)[1].nav.quiet.length === 0");
+    await trust("changed");
+    await page.until(shown);
+  },
+
+  "перенос переписки: просьба, ход, согласие и файл": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      const card = async () => {
+        await page.run("void import('./dialogs.js').then(({ baseCard }) => baseCard(mock.base))");
+        await page.until("[...document.querySelectorAll('dialog h3')].some((one) => one.textContent === 'Перенос переписки')");
+      };
+      await card();
+      await page.run("void [...document.querySelectorAll('dialog h3')].find((one) => one.textContent === 'Перенос переписки').scrollIntoView()");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "past-phone" : "past");
+      await page.click("dialog button", "Забрать переписку");
+      assert.deepEqual(await page.called("take_history"), [{ base }]);
+      await page.until("document.querySelector('.stranger')?.innerText.includes('Откройте P2Call на прежнем устройстве')");
+      await page.run("void mock.changeBase({ past: { asks: null, takes: { started: true, done: 3, total: 12 } } })");
+      await page.until("document.querySelector('.stranger')?.innerText.includes('3 из 12')");
+      await page.click(".stranger button", "Отмена");
+      await page.until("!document.querySelector('.stranger')");
+
+      await page.run("void mock.changeBase({ past: { asks: 'd2', takes: null } })");
+      await page.until("!!document.querySelector('.stranger')");
+      await page.shot(size ? "past-ask-phone" : "past-ask");
+      await page.click(".stranger button", "Отправить");
+      assert.deepEqual(await page.called("give_history"), [{ base, device: "d2", yes: true }]);
+
+      await card();
+      await page.click("dialog button", "Сохранить в файл");
+      await page.until("document.querySelectorAll('dialog input[type=password]').length === 2");
+      await page.run("void document.querySelectorAll('dialog input[type=password]').forEach((e) => (e.value = 'длинный пароль'))");
+      await page.click("dialog button[type=submit]", "Сохранить копию");
+      await page.until("!document.querySelector('dialog[open]')");
+      assert.equal((await page.called("make_backup"))[0].whole, true);
+    }
+  },
+
   "пароль на запуск: поставить, открыть и снять": async (page, assert) => {
     await page.open("?stage=locked&password");
     await page.until("document.querySelector('h1').textContent === 'Приложение закрыто паролем'");
@@ -1405,16 +1484,17 @@ export default {
     for (const size of [undefined, phone]) {
       await page.open("?open", size);
       await page.click("button.item", "Сделайте резервную копию");
-      await page.run("void document.querySelectorAll('dialog input').forEach((e, i) => (e.value = ['длинный пароль', 'другой пароль'][i]))");
+      await page.run("void document.querySelectorAll('dialog input[type=password]').forEach((e, i) => (e.value = ['длинный пароль', 'другой пароль'][i]))");
       await page.click("dialog button[type=submit]", "Сохранить копию");
       await page.until("document.querySelector('dialog .bad:not([hidden])')?.textContent === 'Пароли не совпадают'");
       assert.deepEqual(await page.called("make_backup"), []);
       await page.shot(size ? "backup-phone" : "backup");
-      await page.run("void document.querySelectorAll('dialog input').forEach((e) => (e.value = 'длинный пароль'))");
+      await page.run("void document.querySelectorAll('dialog input[type=password]').forEach((e) => (e.value = 'длинный пароль'))");
       await page.click("dialog button[type=submit]", "Сохранить копию");
       await page.until("!document.querySelector('dialog[open]')");
       const [made] = await page.called("make_backup");
       assert.equal(made.password, "длинный пароль");
+      assert.equal(made.whole, false, "переписку в копию кладут только по просьбе");
       assert.match(made.day, /^\d{4}-\d\d-\d\d$/);
       assert.doesNotMatch(await page.text("body"), /Сделайте резервную копию/);
 

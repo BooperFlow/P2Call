@@ -57,7 +57,7 @@ export function begin() {
 
 /** Друзья в списке слева. `item` рисует строку, `folding` — строку, под которой прячутся другие,
  *  `people` — уже готовые друзья. */
-export function drawOpen(base, { item, folding, many, people }) {
+export function drawOpen(base, { item, folding, isQuiet, neverMind, many, people }) {
   const { paused, meets, unsaved, backup } = base.open;
   if (paused) {
     return [h("section.group", !many && h("header", h("h2.grow", tr("Друзья без аккаунта")), tool("more", tr("Без аккаунта"), openCard)), h("div.card", h("p", tr("Ваш ключ сейчас работает на другом устройстве, поэтому здесь друзья остановлены.")),
@@ -73,8 +73,10 @@ export function drawOpen(base, { item, folding, many, people }) {
   }),
   h("section.group",
     !base.chats.length && !meets.length && h("p.hint", tr("Отправьте другу одноразовую ссылку или найдите его рядом.")),
-    unsaved && base.chats.length > 0 && h("button.item.warm", { type: "button", data: { key: `${OPEN}/backup` }, onclick: backUp }, icon("shield"),
-      h("span.grow.small", backup ? tr("Обновите резервную копию: друзья изменились") : tr("Сделайте резервную копию: друзья хранятся только здесь"))))];
+    unsaved && base.chats.length > 0 && !isQuiet(`${OPEN}/backup`) && [
+      h("button.item.warm", { type: "button", data: { key: `${OPEN}/backup` }, onclick: () => backUp() }, icon("shield"),
+        h("span.grow.small", backup ? tr("Обновите резервную копию: друзья изменились") : tr("Сделайте резервную копию: друзья хранятся только здесь"))),
+      neverMind(`${OPEN}/backup`)])];
 }
 
 // ------------------------------------------------------------------ знакомство
@@ -246,17 +248,23 @@ export async function scan(done) {
 
 // ------------------------------------------------------------------ копия
 
-export function backUp() {
+/** `whole` — с перепиской: так её переносят на новое устройство. Из базы другую копию и не сделать. */
+export function backUp(whole = false) {
+  const friends = !!life();
+  const talks = h("input.switch", { type: "checkbox", checked: whole });
   const [password, again] = [text({ type: "password", autocomplete: "new-password" }), text({ type: "password", autocomplete: "new-password" })];
-  form(tr("Резервная копия"), [
-    h("p", WARNING),
-    h("p.soft", tr("В файле будут ваш ключ и друзья, без переписки. Он зашифрован паролем: забытый пароль восстановить нельзя.")),
+  form(whole ? tr("Переписка в файл") : tr("Резервная копия"), [
+    whole ? h("p", friends ? tr("В файле будут переписка из всех баз, куда вы вошли, и ключ с друзьями без аккаунта.") : tr("В файле будет переписка из всех баз, куда вы вошли."))
+      : [h("p", WARNING), h("p.soft", tr("В файле будут ваш ключ и друзья.")),
+        h("label.check", h("span.grow", h("span", tr("Вместе с перепиской")), h("div.soft.small", tr("Из всех баз тоже. Так её можно перенести на новое устройство"))), talks)],
+    h("p.soft.small", tr("Фото поместятся последние, до 32 МБ. Остальные файлы в копию не входят.")),
+    h("p.soft", tr("Файл зашифрован паролем: забытый пароль восстановить нельзя.")),
     h("label.field", tr("Пароль для копии"), password), h("label.field", tr("Пароль ещё раз"), again),
   ], tr("Сохранить копию"), async () => {
     if (password.value !== again.value) throw tr("Пароли не совпадают");
     const day = new Date();
     const two = (number) => String(number).padStart(2, "0");
-    const saved = await ask("make_backup", { password: password.value, day: `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}` });
+    const saved = await ask("make_backup", { whole: talks.checked, password: password.value, day: `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}` });
     if (!saved) throw tr("Файл не сохранён");
     notice(tr`Копия сохранена: ${saved}`);
   });
@@ -267,12 +275,14 @@ export function restore() {
   const password = text({ type: "password", autocomplete: "off" });
   form(tr("Восстановить из копии"), [
     h("label.field", tr("Файл копии"), file), h("label.field", tr("Пароль от неё"), password),
-    h("p.soft.small", tr("Ключ заработает здесь. Если прежнее устройство ещё включено, на нём он остановится: одному ключу нельзя работать в двух местах.")),
+    h("p.soft.small", tr("Переписка из баз вернётся только в те, куда вы уже вошли на этом устройстве. Здешние сообщения останутся.")),
+    h("p.soft.small", tr("Если в копии есть друзья без аккаунта, их ключ заработает здесь. Если прежнее устройство ещё включено, на нём он остановится: одному ключу нельзя работать в двух местах.")),
   ], tr("Восстановить"), async () => {
     const [chosen] = file.files;
-    if (!chosen || chosen.size > 4e6) throw tr("Это не резервная копия P2Call");
-    const count = await ask("restore_backup", { file: packed(new Uint8Array(await chosen.arrayBuffer())), password: password.value });
-    notice(tr`Готово. Друзей в копии: ${count}`);
+    if (!chosen || chosen.size > 96e6) throw tr("Это не резервная копия P2Call");
+    const { friends, messages, missed } = await ask("restore_backup", { file: packed(new Uint8Array(await chosen.arrayBuffer())), password: password.value });
+    notice(tr`Готово. Друзей в копии: ${friends}, новых сообщений: ${messages}`);
+    if (missed.length) notice(tr`Переписка из баз осталась в файле: ${missed.join(", ")}. Войдите в них и откройте файл ещё раз`, true);
   });
 }
 

@@ -269,6 +269,34 @@ pub struct BaseView {
     pub asks_strangers: bool,
     /// Прячем ли свой адрес сразу от всех.
     pub hides: bool,
+    /// Перенос переписки между своими устройствами.
+    pub past: PastView,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct PastView {
+    /// Своё устройство, которое просит здешнюю переписку.
+    pub asks: Option<String>,
+    /// Переписка идёт сюда.
+    pub takes: Option<Progress>,
+}
+
+/// Сколько разговоров уже здесь.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Progress {
+    /// На другом устройстве уже согласились.
+    pub started: bool,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// Что вернулось из файла.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Restored {
+    pub friends: usize,
+    pub messages: usize,
+    /// Базы, в которые здесь ещё не вошли: их переписка осталась в файле.
+    pub missed: Vec<String>,
 }
 
 /// Что показать тому, кто без аккаунта, сверх обычного.
@@ -497,6 +525,11 @@ pub enum Event {
         base: String,
         chat: String,
         message: Message,
+    },
+    /// В разговор влили переписку с другого устройства: его надо перечитать.
+    Refilled {
+        base: String,
+        chat: String,
     },
     /// Сообщения удалили, или у них вышел срок.
     Gone {

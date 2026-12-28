@@ -318,6 +318,21 @@ impl Core {
         files::write(&path, &self.vault()?.store.sealer().seal(&Self::photo_label(id), data)?)
     }
 
+    /// Фото, которое приехало вместе с перепиской.
+    pub(crate) fn adopt_photo(&self, online: &Online, id: Uuid, data: &[u8]) -> Result<()> {
+        if data.len() as u64 > MAX_PHOTO || picture(data).is_none() {
+            return Ok(());
+        }
+        self.keep_photo(id, data)?;
+        self.change_account(online, |account| {
+            if let Some(held) = account.files.get_mut(&id) {
+                (held.whole, held.lost, held.size) = (true, false, data.len() as u64);
+            }
+        })?;
+        self.tell_file(online, id);
+        Ok(())
+    }
+
     /// Фото из переписки, байт в байт как у отправителя.
     pub fn photo(&self, base: &str, id: Uuid) -> Result<Vec<u8>> {
         let online = self.online(base)?;

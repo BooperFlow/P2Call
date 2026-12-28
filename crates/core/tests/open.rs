@@ -182,14 +182,15 @@ async fn letters_wait_and_a_backup_brings_friends_back() {
 
     // Копия: без пароля не открывается, с паролем возвращает ключ и друзей.
     assert!(anna.view().open.unwrap().unsaved);
-    assert!(anna.core.make_backup("мало").await.is_err());
-    let file = anna.core.make_backup("надёжный пароль").await.unwrap();
+    assert!(anna.core.make_backup("мало", false).await.is_err());
+    let file = anna.core.make_backup("надёжный пароль", false).await.unwrap();
     anna.core.backup_saved().unwrap();
     assert!(!anna.view().open.unwrap().unsaved);
     let phone = App::open(folder(), "Анна", &[&relay], port());
     assert!(phone.core.restore_backup(file.clone(), "другой пароль").await.is_err());
     assert_eq!(phone.core.state().stage, Stage::Connect, "неудача ничего не меняет");
-    assert_eq!(phone.core.restore_backup(file.clone(), "надёжный пароль").await.unwrap(), 1);
+    let back = phone.core.restore_backup(file.clone(), "надёжный пароль").await.unwrap();
+    assert_eq!(back, Restored { friends: 1, ..Restored::default() });
     assert_eq!(phone.id(), anna_id);
     assert_eq!(phone.friend("Борис").await, boris_id);
 
@@ -207,6 +208,64 @@ async fn letters_wait_and_a_backup_brings_friends_back() {
 
     // Чужую копию поверх своего ключа не поставить.
     assert!(boris.core.restore_backup(file, "надёжный пароль").await.is_err());
+    [anna, boris, phone].into_iter().for_each(App::close);
+}
+
+/// Картинка, которую примут за фото.
+fn dot() -> Vec<u8> {
+    let part = |kind: &[u8], body: &[u8]| {
+        [&(body.len() as u32).to_be_bytes()[..], kind, body, &[0; 4]].concat()
+    };
+    let head = part(b"IHDR", &[0, 0, 0, 9, 0, 0, 0, 9, 8, 2, 0, 0, 0]);
+    let body = part(b"IDAT", &[7; 243]);
+    [&b"\x89PNG\r\n\x1a\n"[..], &head, &body, &part(b"IEND", b"")].concat()
+}
+
+/// Файл с перепиской: на новом устройстве всё стоит по порядку, и новое продолжает старое.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_brings_the_whole_history() {
+    let relay = Relay::start().await;
+    let mut anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+    anna.say(&boris_id, "раз").await;
+    boris.hears(&anna_id, "раз").await;
+    boris.say(&anna_id, "два").await;
+    anna.hears(&boris_id, "два").await;
+    let (to_anna, to_boris) = (format!("dm:{anna_id}"), format!("dm:{boris_id}"));
+    boris.core.send_picture(OPEN, &to_anna, "точка.png", dot()).await.unwrap();
+    let photo = |app: &App, chat: &str| {
+        let all = app.core.history(OPEN, chat, None).unwrap().messages;
+        let id = all.iter().find(|m| matches!(m.body, Body::File { .. }))?.id;
+        app.core.photo(OPEN, id).ok()
+    };
+    anna.until("фото", |_| photo(&anna, &to_boris).is_some()).await;
+
+    let friends = anna.core.make_backup("надёжный пароль", false).await.unwrap();
+    let file = anna.core.make_backup("надёжный пароль", true).await.unwrap();
+    assert!(!file.windows(6).any(|part| part == "два".as_bytes()), "переписка лежит открыто");
+    let mut phone = App::open(folder(), "Анна", &[&relay], port());
+    assert!(phone.core.restore_backup(file.clone(), "другой пароль").await.is_err());
+    let back = phone.core.restore_backup(file.clone(), "надёжный пароль").await.unwrap();
+    let count = anna.core.history(OPEN, &to_boris, None).unwrap().messages.len();
+    assert_eq!(back, Restored { friends: 1, messages: count, missed: vec![] });
+    let seen = |app: &App| app.core.history(OPEN, &to_boris, None).unwrap().messages;
+    assert_eq!(seen(&phone), seen(&anna));
+    assert_eq!(photo(&phone, &to_boris), photo(&anna, &to_boris));
+
+    phone.until("связь", |view| view.online && !paused(view)).await;
+    phone.say(&boris_id, "с нового").await;
+    boris.hears(&anna_id, "с нового").await;
+    boris.say(&anna_id, "вижу").await;
+    phone.hears(&boris_id, "вижу").await;
+    // Второй раз тот же файл ничего не добавит и ничего не испортит.
+    let again = phone.core.restore_backup(file, "надёжный пароль").await.unwrap();
+    assert_eq!((again.friends, again.messages), (1, 0));
+    assert_eq!(seen(&phone).len(), count + 2);
+    // Прежняя копия без переписки тоже годится.
+    phone.core.restore_backup(friends, "надёжный пароль").await.unwrap();
+    assert_eq!(seen(&phone).len(), count + 2);
+    assert!(phone.core.take_history(OPEN).is_err(), "других своих устройств здесь не бывает");
     [anna, boris, phone].into_iter().for_each(App::close);
 }
 

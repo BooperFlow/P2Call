@@ -15,6 +15,7 @@ p2c-net.workspace = true
 p2c-shared.workspace = true
 anyhow.workspace = true
 base64.workspace = true
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 imagesize = "0.15"
 parking_lot.workspace = true

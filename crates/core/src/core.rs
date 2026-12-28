@@ -141,6 +141,8 @@ pub(crate) struct Online {
     pub media: Mutex<Media>,
     /// Дороги к медиасерверам собеседников.
     pub visits: Mutex<Visits>,
+    /// Перенос переписки между своими устройствами.
+    pub past: Mutex<crate::past::Past>,
     /// STUN- и TURN-серверы владельца базы; пусто — общедоступные.
     pub ice: RwLock<Vec<IceServer>>,
     /// Пора сверить знакомых с сервером.
@@ -186,6 +188,7 @@ impl Online {
             roads: Arc::default(),
             media: Mutex::default(),
             visits: Mutex::default(),
+            past: Mutex::default(),
             ice: RwLock::default(),
             contacts: Arc::default(),
             servers: Arc::default(),
@@ -816,6 +819,7 @@ impl Core {
         let connected = *online.connected.lock();
         let detour = online.has_relay();
         let asks_strangers = self.asks_about_strangers(&online);
+        let past = self.past_view(&online);
         let (signed, online) = (true, connected);
         BaseView {
             signed,
@@ -831,6 +835,7 @@ impl Core {
             detour,
             asks_strangers,
             hides: self.hides_address(),
+            past,
             ..view
         }
     }
@@ -872,8 +877,10 @@ impl Core {
         /// Больше человек не разложит, а лишнее осталось бы в хранилище навсегда.
         const MOST: usize = 500;
         nav.pinned.truncate(MOST);
-        while nav.folded.len() > MOST {
-            nav.folded.pop_first();
+        for list in [&mut nav.folded, &mut nav.quiet] {
+            while list.len() > MOST {
+                list.pop_first();
+            }
         }
         self.vault()?.store.change(|saved| saved.settings.nav = nav);
         Ok(())
