@@ -1,10 +1,11 @@
-name: Релиз для Mac и iPhone
+name: Бета для Mac и iPhone
 
-# Запускается руками на теге готового выпуска, когда прошли проверки из apple.yml, и добавляет в него
-# файлы для Mac и iPhone:
-#   gh workflow run release-apple.yml --ref v0.19.0
+# Запускается только тегом. Это первая версия для Mac и iPhone, и выходит она отдельно от остальных.
+# Бету GitHub не считает последним выпуском, поэтому автообновление и apt на других системах её не
+# видят, а сама она обновится на следующий общий выпуск.
 on:
-  workflow_dispatch:
+  push:
+    tags: ["v0.19.1"]
 
 permissions:
   contents: read
@@ -21,16 +22,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Собираем именно выпуск
-        run: '[ "$GITHUB_REF_TYPE" = tag ]'
       - name: Тег совпадает с версией в Cargo.toml
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - name: Этот код уже прошёл все проверки
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          passed="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow apple.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
-          [ "$passed" -gt 0 ] || { echo "Сначала дождитесь зелёных проверок этого коммита"; exit 1; }
+          for checks in ci.yml apple.yml; do
+            passed="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow $checks --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+            [ "$passed" -gt 0 ] || { echo "Сначала дождитесь зелёных проверок этого коммита: $checks"; exit 1; }
+          done
 
   mac:
     name: macOS
@@ -88,7 +89,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Добавить в выпуск
+    name: Публикация
     needs: [sign, ios]
     runs-on: ubuntu-latest
     permissions:
@@ -104,17 +105,16 @@ jobs:
           merge-multiple: true
       - name: Внутри файлов нет чужих ключей и адресов
         run: .github/check-files.sh files
-      - name: Дополнить описание для автообновления и контрольные суммы
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Контрольные суммы
         run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir files -p latest.json -p SHA256SUMS
-          .github/add-files.sh files
+          cd files
+          # Они нужны только автообновлению, а у беты его описания нет.
+          rm -- *.sig *.app.tar.gz
+          sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd files
-          # Описание — последним: по нему приложение ищет остальное.
-          gh release upload "$GITHUB_REF_NAME" P2Call_* --repo "$GITHUB_REPOSITORY" --clobber
-          gh release upload "$GITHUB_REF_NAME" SHA256SUMS latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release create "$GITHUB_REF_NAME" files/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "P2Call ${GITHUB_REF_NAME#v} beta" --notes-file .github/RELEASE_NOTES.md
