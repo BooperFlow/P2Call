@@ -200,11 +200,16 @@ jobs:
           cache-on-failure: true
       - run: .github/setup-tools.sh
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo test --no-fail-fast
+      # Машины с Mac дают редко: пусть за один раз будет видно всё.
       - run: cargo tauri build --debug --bundles app
+        id: app
+        if: ${{ !cancelled() }}
       - name: Запустить
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         run: .github/check-mac.sh target/debug/bundle/macos/P2Call.app
       - name: Подписать, как в выпуске, и запустить снова
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         run: |
           mkdir signed unpacked
           tar -czf P2Call_test_macos-arm64.app.tar.gz -C target/debug/bundle/macos P2Call.app

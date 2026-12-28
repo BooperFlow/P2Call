@@ -82,7 +82,10 @@ async fn stream_arrives_compressed_when_asked() {
             EngineEvent::Video(_) => panic!("кадр уже распакован"),
             _ => return None,
         };
-        assert_eq!((packet.link, packet.width, packet.height), (STREAM, 320, 180));
+        // Сжатие в macOS округляет стороны до шестнадцати.
+        let height = if cfg!(target_os = "macos") { 176 } else { 180 };
+        assert_eq!((packet.link, packet.width), (STREAM, 320));
+        assert!([180, height].contains(&packet.height), "высота {}", packet.height);
         assert!(packet.plain);
         if last.is_none() {
             assert!(packet.key && packet.data.starts_with(&[0, 0, 0, 1, 0x67]), "нет параметров");
