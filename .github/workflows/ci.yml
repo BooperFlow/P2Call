@@ -66,7 +66,7 @@ jobs:
           RUST_BACKTRACE: 1
       - name: То же через базу внутри P2Call Media
         run: |
-          go install github.com/BooperFlow/P2Call-Media@5810045501a7ca9c5ff4fd4bd7fe34dd926a3f52
+          go install github.com/BooperFlow/P2Call-Media@b4dc35481d132bfde83d010dad1b645526c9713c
           .github/home-base.sh "$(go env GOPATH)/bin/P2Call-Media"
         env:
           RUST_LOG: p2c_core=debug,p2c_net=debug
@@ -169,7 +169,7 @@ jobs:
       - name: Сервер, база и приложение на одном компьютере
         shell: bash
         run: |
-          go install github.com/BooperFlow/P2Call-Media@5810045501a7ca9c5ff4fd4bd7fe34dd926a3f52
+          go install github.com/BooperFlow/P2Call-Media@b4dc35481d132bfde83d010dad1b645526c9713c
           .github/home-base.sh "$(cygpath -m "$(go env GOPATH)")/bin/P2Call-Media.exe" private_call
       - name: Звуковая карта с драйвером ASIO
         shell: pwsh

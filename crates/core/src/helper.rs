@@ -31,6 +31,8 @@ const SOON: Duration = Duration::from_secs(600);
 /// База старая или не отвечает.
 const LATER: Duration = Duration::from_secs(6 * 60 * 60);
 const ANSWER: Duration = Duration::from_secs(8);
+/// Молчащего ждём недолго и зовём следующего: он, скорее всего, уже вышел. Опоздавший ответ примем.
+const NEXT: Duration = Duration::from_secs(3);
 /// Скольких друзей позвать, если соседей нет совсем.
 const FRIENDS: usize = 3;
 const LOOK: Duration = Duration::from_millis(250);
@@ -232,7 +234,7 @@ impl Core {
                 }
             }
             // По одному: вдруг хватит первого.
-            wait(session, ANSWER, |online| online.helpers.lock().near().contains(&id)).await;
+            wait(session, NEXT, |online| online.helpers.lock().near().contains(&id)).await;
         }
         // Все сразу к базе не придут.
         Ok(AGAIN + Duration::from_secs(dice(1200) as u64))
