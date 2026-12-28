@@ -678,21 +678,17 @@ impl Core {
 
     /// Кто теперь на связи на этом сервере.
     pub(crate) fn adopt_presence(&self, online: &Online, server: String, here: Here) {
-        {
-            {
-                let present: BTreeSet<String> = here.keys().cloned().collect();
-                let before = online.here.lock().insert(server, here).unwrap_or_default();
-                let fresh: BTreeSet<String> =
-                    present.into_iter().filter(|device| !before.contains_key(device)).collect();
-                if !fresh.is_empty() {
-                    online.mail.lock().wake(&fresh);
-                    online.mailbox.notify_one();
-                    online.lorry.notify_one();
-                }
-                self.voice.places_changed();
-                self.touch();
-            }
+        let present: BTreeSet<String> = here.keys().cloned().collect();
+        let before = online.here.lock().insert(server, here).unwrap_or_default();
+        let fresh: BTreeSet<String> =
+            present.into_iter().filter(|device| !before.contains_key(device)).collect();
+        if !fresh.is_empty() {
+            online.mail.lock().wake(&fresh);
+            online.mailbox.notify_one();
+            online.lorry.notify_one();
         }
+        self.voice.places_changed();
+        self.touch();
     }
 
     /// Связь вернулась, а адрес за это время мог стать другим.

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use p2c_core::*;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep, timeout};
 
 use home::{App, talking};
 use relay::Relay;
@@ -187,4 +187,104 @@ async fn a_talk_goes_through_the_server_of_the_group() {
     say(&vera, &text, "снова напрямую").await;
     hears(&boris, &text, "снова напрямую").await;
     [anna, boris, vera].into_iter().for_each(App::close);
+}
+
+/// Стрим раздаёт сервер группы, даже если у самого стримера сервера нет, и файл проходит там же.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_and_a_file_go_through_the_server_of_the_group() {
+    let Some(link) = link() else { return };
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let vera = App::new("Вера", &[&relay]).await;
+    let id = anna.core.create_server(OPEN, "Дом").await.unwrap();
+    anna.core.lend_media(&id, Some(&link), true).await.unwrap();
+    let invite = home(&anna.view()).unwrap().invite.clone();
+    boris.core.join_server(OPEN, &invite).await.unwrap();
+    vera.core.join_server(OPEN, &invite).await.unwrap();
+    for one in [&anna, &boris, &vera] {
+        members(one, 3).await;
+        helped(one, true).await;
+    }
+    let voice = channel(&anna, ChannelKind::Voice);
+    for one in [&anna, &boris, &vera] {
+        // Страница умеет распаковывать стримы сама.
+        one.core.voice().light(true, 60);
+        one.core.voice().join(OPEN, &id, &voice).await.unwrap();
+    }
+    for one in [&anna, &boris, &vera] {
+        one.until_state("разговор", |state, _| {
+            talking(state) && state.call.as_ref().is_some_and(|call| call.people.len() == 2)
+        })
+        .await;
+    }
+
+    let dir = home::folder();
+    std::fs::create_dir_all(&dir).unwrap();
+    let frames = dir.join("frames.yuv");
+    std::fs::File::create(&frames).unwrap().set_len(1280 * 720 * 3 / 2 * 30 * 60).unwrap();
+    let device = Some(format!("file:{}", frames.display()));
+    let request = StreamRequest { device, ..Default::default() };
+    vera.core.voice().stream(Some(request)).await.unwrap();
+    fn streamer(state: &State) -> Option<&CallPerson> {
+        state.call.iter().flat_map(|call| &call.people).find(|person| person.live)
+    }
+    for one in [&anna, &boris] {
+        one.until_state("стрим", |state, _| streamer(state).is_some()).await;
+        let device = streamer(&one.core.state()).unwrap().device.clone();
+        one.core.voice().watch(&device, true).await.unwrap();
+    }
+    vera.until_state("раздаёт сервер", |state, _| {
+        let Some(call) = &state.call else { return false };
+        call.viewers == 2 && call.sending.as_ref().is_some_and(|sending| sending.hosted)
+    })
+    .await;
+    for one in [&anna, &boris] {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut packets = 0;
+        while packets < 20 {
+            assert!(Instant::now() < end, "{}: пришло пачек: {packets}", one.name);
+            let Some(key) = streamer(&one.core.state()).and_then(|person| person.stream.clone())
+            else {
+                sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            let got = timeout(Duration::from_secs(2), one.core.voice().packets(&key, "зритель"));
+            packets += usize::from(got.await.is_ok_and(|got| got.len() > 1));
+        }
+    }
+
+    // Файл в канал: через сервер напрямую от того, кто его отправил.
+    let text = channel(&anna, ChannelKind::Text);
+    let path = dir.join("отчёт.bin");
+    let data: Vec<u8> = (0..3_000_000usize).map(|n| (n ^ (n >> 9)) as u8).collect();
+    std::fs::write(&path, &data).unwrap();
+    let picked = vec![(path.to_string_lossy().into_owned(), "отчёт.bin".to_owned())];
+    anna.core.send_files(OPEN, &format!("ch:{text}"), picked).await.unwrap();
+    let place = dir.join("получено.bin");
+    let wait = async {
+        let mut wanted = None;
+        loop {
+            match boris.events.recv().await.unwrap() {
+                Event::Message { message, .. } if matches!(message.body, Body::File { .. }) => {
+                    let to = place.to_string_lossy().into_owned();
+                    boris.core.save_file(OPEN, message.id, to).await.unwrap();
+                    wanted = Some(message.id);
+                }
+                Event::File { id, file, .. }
+                    if wanted == Some(id) && file.phase == FilePhase::Here =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+    };
+    timeout(Duration::from_secs(45), wait).await.expect("файл не пришёл");
+    assert!(std::fs::read(&place).unwrap() == data, "файл испорчен");
+    for one in [&anna, &boris, &vera] {
+        one.core.voice().hang_up().await;
+    }
+    [anna, boris, vera].into_iter().for_each(App::close);
+    let _ = std::fs::remove_dir_all(dir);
 }

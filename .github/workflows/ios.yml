@@ -4,8 +4,6 @@ name: iPhone
 # Apple ID тот, кто ставит.
 on:
   workflow_call:
-  push:
-    branches: [ios]
 
 permissions:
   contents: read
