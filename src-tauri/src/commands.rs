@@ -887,7 +887,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
             #[cfg(target_os = "android")]
             crate::notify::bars_on(_top, _bottom).await?;
             #[cfg(target_os = "ios")]
-            crate::ios::bar_on(app, _top)?;
+            crate::ios::bars_on(app, _top, _bottom)?;
             done
         }
         Ask::MicChannels => {

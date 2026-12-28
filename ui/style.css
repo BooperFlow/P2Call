@@ -125,7 +125,7 @@ label.check .switch:checked { border-color: var(--marks); background: var(--mark
 label.check:has(.switch:disabled) { opacity: 0.55; cursor: default; }
 
 /* Вход */
-.gate { height: 100%; overflow: auto; display: grid; place-items: center; padding: 24px 18px; }
+.gate { height: 100%; overflow: auto; display: grid; place-items: center; padding: calc(24px + env(safe-area-inset-top)) 18px calc(24px + env(safe-area-inset-bottom)); }
 .gate form { width: min(400px, 100%); }
 .gate .brand { width: 60px; height: 60px; }
 .brand { fill: none; stroke-linecap: round; }

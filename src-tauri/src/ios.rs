@@ -1,15 +1,20 @@
-//! То, что нужно только iPhone: пришло ли приложение на экран, цвет часов вверху и сон экрана.
+//! То, что нужно только iPhone: пришло ли приложение на экран, страница во весь экран, цвет часов
+//! вверху и сон экрана.
 
 use std::ptr::NonNull;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use block2::RcBlock;
-use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, msg_send};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDidBecomeActiveNotification,
-    UIApplicationDidEnterBackgroundNotification, UIStatusBarStyle,
+    UIApplicationDidEnterBackgroundNotification, UIColor, UIScrollView,
+    UIScrollViewContentInsetAdjustmentBehavior, UIStatusBarStyle,
 };
+use tauri::Manager;
 
 use crate::app::App;
 
@@ -24,6 +29,9 @@ pub fn start(app: &App) {
         app.core.network_changed();
     });
     listen(hidden, |app| app.seen(false));
+    if let Err(error) = fill_screen(app) {
+        tracing::warn!("страница во весь экран: {error:#}");
+    }
     if let Err(error) = crate::share::tidy(app) {
         tracing::debug!("копии отправленного: {error:#}");
     }
@@ -59,8 +67,36 @@ fn on_screen(app: &App, work: impl FnOnce(&UIApplication) + Send + 'static) -> R
     Ok(())
 }
 
-/// Под часами и зарядом видна страница: на светлой они тёмные, на тёмной светлые.
-pub fn bar_on(app: &App, color: i32) -> Result<()> {
+fn on_page(app: &App, work: impl FnOnce(&AnyObject) + Send + 'static) -> Result<()> {
+    let window = app.handle()?.get_webview_window("main").context("окна ещё нет")?;
+    window.with_webview(move |view| {
+        // SAFETY: замыкание выполняется в главном потоке, а страница живёт дольше него. Самого
+        // WKWebView для iPhone в objc2-web-kit нет.
+        work(unsafe { &*view.inner().cast::<AnyObject>() });
+    })?;
+    Ok(())
+}
+
+/// Места под часами и под чертой внизу страница обходит сама. Если их вычтет ещё и система, внизу
+/// останется пустая полоса.
+fn fill_screen(app: &App) -> Result<()> {
+    on_page(app, |page| {
+        // SAFETY: у WKWebView для iPhone это свойство есть всегда.
+        let scroll: Retained<UIScrollView> = unsafe { msg_send![page, scrollView] };
+        scroll.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
+    })
+}
+
+/// Под часами и зарядом видна страница: на светлой они тёмные, на тёмной светлые. А если страницу
+/// оттянуть, из-под неё выглянет `under`.
+pub fn bars_on(app: &App, color: i32, under: i32) -> Result<()> {
+    let under = under.to_be_bytes().map(|part| f64::from(part) / 255.0);
+    on_page(app, move |page| {
+        let [_, red, green, blue] = under;
+        let color = UIColor::colorWithRed_green_blue_alpha(red, green, blue, 1.0);
+        // SAFETY: свойство есть с iOS 15, а наше приложение просит 16.4.
+        let _: () = unsafe { msg_send![page, setUnderPageBackgroundColor: &*color] };
+    })?;
     let [_, red, green, blue] = color.to_be_bytes().map(u32::from);
     let light = red * 299 + green * 587 + blue * 114 > 140_000;
     let style = if light { UIStatusBarStyle::DarkContent } else { UIStatusBarStyle::LightContent };
