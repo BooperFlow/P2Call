@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "targets": ["app"],
+    "macOS": { "minimumSystemVersion": "14.4", "signingIdentity": "-", "hardenedRuntime": false }
+  }
+}

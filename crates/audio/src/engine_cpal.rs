@@ -41,6 +41,10 @@ pub(super) enum Capture {
     AppSound {
         _handle: crate::app_sound::AppSound,
     },
+    #[cfg(target_os = "macos")]
+    MacSound {
+        _handle: crate::mac_sound::MacSound,
+    },
 }
 
 /// Об изменениях узнаём только опросом: общего для всех систем уведомления в cpal нет.
@@ -258,11 +262,13 @@ struct Neighbour {
 }
 
 /// Сторона драйвера у соседнего входа.
+#[cfg(any(target_os = "linux", windows))]
 struct Feed {
     producer: rtrb::Producer<f32>,
     channels: usize,
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl Feed {
     fn accept<T: SizedSample>(&mut self, data: &[T])
     where
@@ -279,6 +285,7 @@ impl Feed {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn neighbour(rate: usize, channels: usize) -> (Feed, Neighbour) {
     let (producer, samples) = rtrb::RingBuffer::new((rate / 5 * channels).max(1));
     let waiting = Neighbour { samples, channels, cushion: rate / 100 * channels, ready: false };
@@ -332,6 +339,11 @@ pub(super) fn open_system(
         let failed = move || drop(commands.send(Command::Failed(Role::System)));
         let handle = crate::app_sound::AppSound::start(only, deliver, failed)?;
         return Ok((Some(id.into()), Capture::AppSound { _handle: handle }));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(only) = devices::sound_of(id) {
+        let handle = crate::mac_sound::MacSound::start(only, deliver)?;
+        return Ok((Some(id.into()), Capture::MacSound { _handle: handle }));
     }
     let device = devices::find(Some(id), true)
         .filter(|d| devices::id_of(d).as_deref() == Some(id))

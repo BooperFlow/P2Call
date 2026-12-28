@@ -30,7 +30,7 @@ pub struct App {
     requested: Mutex<Option<String>>,
     #[cfg(target_os = "android")]
     staying: Mutex<Option<bool>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hidden: AtomicBool,
 }
 
@@ -88,7 +88,7 @@ impl App {
             dropped: Mutex::default(),
             #[cfg(target_os = "android")]
             staying: Mutex::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             hidden: AtomicBool::new(false),
         });
         let _ = APP.set(app.clone());
@@ -229,7 +229,7 @@ impl App {
         }
         // На стриме экрана нашему окну не место: в нём собеседники, переписка и сам же стрим,
         // который повторялся бы внутри себя без конца.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Ok(handle) = self.handle() {
             use tauri::Manager;
             let live = state.call.as_ref().is_some_and(|call| call.stream && !call.only_sound);
@@ -263,7 +263,7 @@ impl App {
     pub fn guard_screen(&self) {
         #[cfg(target_os = "android")]
         spawn("снимки экрана", notify::hide_screen(self.core.settings().hide_screen));
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.on_state(&self.core.state());
     }
 

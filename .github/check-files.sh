@@ -9,7 +9,7 @@ for file in "$files"/*; do
   case "$file" in *.sig) continue ;; esac
   out="$work/$(basename "$file")"
   7z x -y -o"$out" "$file" >/dev/null 2>&1 || true
-  # В .deb и .rpm внутри ещё один архив.
+  # В .deb, .rpm и архиве для Mac внутри ещё один архив.
   find "$out" -name 'data.tar*' -o -name '*.cpio*' | while read -r inner; do
     7z x -y -o"$inner.d" "$inner" >/dev/null 2>&1 || true
     find "$inner.d" -name '*.tar' -exec tar -xf {} -C "$inner.d" \;

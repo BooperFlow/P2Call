@@ -40,6 +40,7 @@ jobs:
           # Старая система — чтобы сборка запускалась и на дистрибутивах постарше.
           - { name: Linux, os: ubuntu-22.04, bundles: "deb,rpm,appimage" }
           - { name: Windows, os: windows-latest, bundles: "nsis" }
+          - { name: macOS, os: macos-15, bundles: "app" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,7 +58,13 @@ jobs:
         run: |
           mkdir out
           find target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.exe' \) -exec cp {} out/ \;
+          if [ "$RUNNER_OS" = macOS ]; then
+            tar -czf "out/P2Call_${GITHUB_REF_NAME#v}_macos-arm64.app.tar.gz" -C target/release/bundle/macos P2Call.app
+          fi
           ls -l out
+      - name: Запустить
+        if: runner.os == 'macOS'
+        run: .github/check-mac.sh target/release/bundle/macos/P2Call.app
       # По этой карте запись о вылете превращается в имена функций. В выпуск она не входит.
       - name: Найти карту программы
         if: runner.os == 'Windows'
@@ -75,7 +82,7 @@ jobs:
         run: .github/check-installer.ps1 out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-${{ matrix.name }}
+          name: ${{ runner.os == 'macOS' && 'unsigned' || 'desktop' }}-${{ matrix.name }}
           path: out
           if-no-files-found: error
 
@@ -130,7 +137,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
-          pattern: "{desktop-*,unsigned-android}"
+          pattern: "{desktop-*,unsigned-*}"
           merge-multiple: true
       - run: sudo apt-get update -q > /dev/null && sudo apt-get install -yq minisign > /dev/null
       - name: Подписать и проверить подписи
@@ -139,6 +146,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MAC_SIGNING_PEM: ${{ secrets.MAC_SIGNING_PEM }}
         run: .github/sign.sh files
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

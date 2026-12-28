@@ -66,7 +66,7 @@ fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri:
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(unix, not(target_os = "android")))]
     crash::keep_memory();
     start_logging();
     #[cfg(windows)]
@@ -157,6 +157,9 @@ pub fn run() {
             reopened += 1;
             reopen(_handle, activity_id, reopened);
         }
+        // Нажали на значок в Dock, а окно спрятано.
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => tray::reveal(_handle),
         tauri::RunEvent::Exit => {
             // Кладём трубку сами, иначе собеседники ещё долго ждали бы нас.
             let Some(app) = App::get() else { return };

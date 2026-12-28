@@ -606,6 +606,8 @@ impl CallEngine {
     pub async fn screens() -> Result<Vec<VideoSource>> {
         #[cfg(windows)]
         return Ok(tokio::task::spawn_blocking(crate::windows_screen::sources).await?);
+        #[cfg(target_os = "macos")]
+        allow_screen()?;
         #[cfg(not(windows))]
         if under_wayland() {
             Ok(vec![portal_choice()])
@@ -660,6 +662,24 @@ fn portal_choice() -> VideoSource {
         id: format!(r#"{{"id":{id},"display_id":0}}"#),
         name: "Экран или окно — система спросит, что показать".into(),
     }
+}
+
+/// Без разрешения macOS показала бы зрителям пустой рабочий стол. Спрашивает она один раз, а дальше
+/// отправляет в настройки.
+#[cfg(target_os = "macos")]
+fn allow_screen() -> Result<()> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    // SAFETY: обе функции без условий, звать их можно из любого потока.
+    if unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "Разрешите P2Call запись экрана: Системные настройки → Конфиденциальность и безопасность. Потом откройте P2Call заново"
+    )
 }
 
 /// Тот же признак, по которому WebRTC выбирает способ захвата.

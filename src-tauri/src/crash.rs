@@ -29,7 +29,7 @@ pub fn step(name: &'static str) {
 
 /// Снимок памяти после вылета система положила бы на диск, а в памяти — ключи и переписка. Для
 /// поиска ошибки хватает нашей записи.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn keep_memory() {
     let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: система только читает переданное.

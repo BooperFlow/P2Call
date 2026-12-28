@@ -19,8 +19,8 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "overlay/linux.rs"]
 mod platform;
-#[cfg(windows)]
-#[path = "overlay/windows.rs"]
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "overlay/window.rs"]
 mod platform;
 
 pub use platform::allowed;

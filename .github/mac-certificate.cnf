@@ -1,0 +1,12 @@
+[req]
+distinguished_name = name
+x509_extensions = use
+prompt = no
+
+[name]
+CN = P2Call
+
+[use]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning

@@ -369,7 +369,7 @@ export function buildNav() {
   parts.input = h("input", { type: "text", placeholder: tr("Найти"), "aria-label": tr("Кого или что найти"), role: "combobox", "aria-expanded": "false", "aria-controls": "found", autocomplete: "off", autocapitalize: "off", spellcheck: false, enterKeyHint: "go", oninput: typed, onkeydown: chooseByKey, onblur: () => setTimeout(leaveField) });
   // Нажатие на крестик не должно забирать курсор: поле остаётся готовым к новому слову.
   parts.clear = h("button.wipe", { type: "button", "aria-label": tr("Закрыть поиск"), title: tr("Закрыть поиск"), onpointerdown: (event) => event.preventDefault(), onclick: () => stopSearch() }, icon("close"));
-  parts.find = h("label.find", icon("find"), parts.input, app.platform !== "android" && h("kbd", "Ctrl K"), parts.clear);
+  parts.find = h("label.find", icon("find"), parts.input, app.platform !== "android" && h("kbd", app.platform === "macos" ? "⌘ K" : "Ctrl K"), parts.clear);
   parts.amount = h("span.soft");
   parts.members = h("div.list");
   parts.beside = h("aside.beside", { "aria-label": tr("Участники") }, h("header", h("h3", tr("Участники")), parts.amount), parts.members);

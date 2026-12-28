@@ -15,6 +15,9 @@ use crate::files;
 #[cfg(target_os = "linux")]
 #[path = "keys/linux.rs"]
 mod system;
+#[cfg(target_os = "macos")]
+#[path = "keys/macos.rs"]
+mod system;
 #[cfg(windows)]
 #[path = "keys/windows.rs"]
 mod system;
@@ -29,7 +32,7 @@ type Key = Zeroizing<[u8; 32]>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Guard {
-    /// Связка ключей, DPAPI или Android Keystore.
+    /// Связка ключей Linux и macOS, DPAPI или Android Keystore.
     System,
     /// Обычный файл, который может прочесть только владелец.
     File,

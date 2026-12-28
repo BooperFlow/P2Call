@@ -3,6 +3,8 @@
 //! не класть и в журнал. Те же пометки ставят менеджеры паролей. Android прячет скопированное с
 //! экрана.
 //!
+//! macOS о журнале не знает, но его ведут другие программы, и пометка у них общая.
+//!
 //! Возвращают `false`, если пометить нечем: тогда копирует сама страница.
 
 use anyhow::Result;
@@ -19,7 +21,25 @@ pub async fn copy(text: String, secret: bool) -> Result<bool> {
     Ok(true)
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
+/// Программы, которые помнят скопированное, пропускают то, что помечено как пароль.
+#[cfg(target_os = "macos")]
+pub async fn copy(text: String, secret: bool) -> Result<bool> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_foundation::NSString;
+
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    let text = NSString::from_str(&text);
+    // SAFETY: имя вида — постоянная строка системы.
+    let done = board.setString_forType(&text, unsafe { NSPasteboardTypeString });
+    if secret {
+        let mark = NSString::from_str("org.nspasteboard.ConcealedType");
+        board.setString_forType(&NSString::new(), &mark);
+    }
+    Ok(done)
+}
+
+#[cfg(target_os = "linux")]
 pub async fn copy(_: String, _: bool) -> Result<bool> {
     Ok(false)
 }

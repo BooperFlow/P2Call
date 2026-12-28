@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Собеседники услышат вас в разговоре.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Собеседники увидят вас, когда вы включите камеру.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Зрители стрима услышат звук программ, который вы решите передать.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Разговоры и файлы внутри одной сети идут напрямую, минуя интернет.</string>
+</dict>
+</plist>

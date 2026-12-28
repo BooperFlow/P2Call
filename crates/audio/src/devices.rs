@@ -67,7 +67,7 @@ fn computer_sound() -> Option<AudioDevice> {
     #[cfg(target_os = "linux")]
     let separable = pulse::client().is_some();
     #[cfg(not(target_os = "linux"))]
-    let separable = cfg!(windows);
+    let separable = cfg!(any(windows, target_os = "macos"));
     separable.then(|| AudioDevice {
         id: SYSTEM_EXCEPT_SELF.into(),
         name: "Звук компьютера".into(),
@@ -82,7 +82,9 @@ pub fn sounds() -> Vec<AudioDevice> {
     let programs = crate::app_sound::programs();
     #[cfg(windows)]
     let programs = crate::process_loopback::programs();
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    let programs = crate::mac_sound::programs();
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let programs = anyhow::Ok(Vec::new());
     let programs = programs.unwrap_or_else(|error| {
         tracing::warn!("список звучащих программ: {error:#}");

@@ -49,6 +49,7 @@ async fn settle() {
 
 /// Кто важнее, если процессора не хватает даже самому приложению.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(any(target_os = "linux", windows))]
 enum Rank {
     /// Звук и связь: без них разговора нет.
     Voice,
@@ -57,6 +58,7 @@ enum Rank {
 }
 
 /// Узнаём поток по имени. Linux обрезает имена до пятнадцати букв.
+#[cfg(any(target_os = "linux", windows))]
 fn rank(name: &str) -> Option<Rank> {
     const VOICE: [&str; 5] = ["audio-", "cpal_", "ntg-net", "ntg-media", "AudioEncoder"];
     const VIDEO: [&str; 6] = [
@@ -73,6 +75,39 @@ fn rank(name: &str) -> Option<Rank> {
         () if is(&VIDEO) => Some(Rank::Video),
         () => None,
     }
+}
+
+/// Расставлять потоки в macOS нельзя без прав администратора, зато можно сказать, что идёт
+/// разговор: тогда система не замедляет спрятанную программу и не засыпает сама.
+#[cfg(target_os = "macos")]
+mod system {
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    use parking_lot::Mutex;
+
+    struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+    // SAFETY: это лишь расписка, её только хранят и возвращают, а делать это можно из любого потока.
+    unsafe impl Send for Activity {}
+
+    static HELD: Mutex<Option<Activity>> = Mutex::new(None);
+
+    pub(super) async fn set(on: bool) {
+        let info = NSProcessInfo::processInfo();
+        let mut held = HELD.lock();
+        if let Some(Activity(old)) = held.take() {
+            // SAFETY: расписка от этой же системы, и возвращаем мы её один раз.
+            unsafe { info.endActivity(&old) };
+        }
+        if on {
+            let wanted = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+            let why = NSString::from_str("P2Call: разговор");
+            *held = Some(Activity(info.beginActivityWithOptions_reason(wanted, &why)));
+        }
+    }
+
+    pub(super) async fn sort(_: bool) {}
 }
 
 #[cfg(windows)]
@@ -341,7 +376,7 @@ mod system {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use std::process::{Child, Command};
     use std::time::{Duration, Instant};

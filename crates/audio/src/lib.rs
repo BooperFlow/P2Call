@@ -16,6 +16,8 @@ mod deep_filter;
 mod devices;
 mod dsp;
 mod engine;
+#[cfg(target_os = "macos")]
+mod mac_sound;
 mod mixer;
 #[cfg(windows)]
 mod process_loopback;

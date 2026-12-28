@@ -186,6 +186,42 @@ jobs:
         shell: pwsh
         run: .github/check-installer.ps1 target/debug/bundle
 
+  mac:
+    name: macOS
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: .github/setup-tools.sh
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo tauri build --debug --bundles app
+      - name: Запустить
+        run: .github/check-mac.sh target/debug/bundle/macos/P2Call.app
+      - name: Подписать, как в выпуске, и запустить снова
+        run: |
+          mkdir signed unpacked
+          tar -czf P2Call_test_macos-arm64.app.tar.gz -C target/debug/bundle/macos P2Call.app
+          # Сертификат на один раз: настоящий есть только у выпуска.
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -config .github/mac-certificate.cnf -keyout key.pem -out own.pem
+          cat own.pem >> key.pem
+          .github/sign-mac.sh P2Call_test_macos-arm64.app.tar.gz signed key.pem
+          tar -xzf signed/P2Call_test_macos-arm64.app.tar.gz -C unpacked
+          codesign -d -r- unpacked/P2Call.app
+          # Разрешения держатся за сертификат, а не за эту сборку.
+          codesign -d -r- unpacked/P2Call.app 2>&1 | grep -q 'certificate'
+          .github/check-mac.sh unpacked/P2Call.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-screens
+          path: mac-shots
+          if-no-files-found: ignore
+
   android:
     name: Android
     runs-on: ubuntu-latest

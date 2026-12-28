@@ -49,7 +49,7 @@ pub async fn pick(app: &App) -> Result<Vec<Picked>> {
         });
         dialog.show();
     })?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let mut dialog = rfd::AsyncFileDialog::new().set_title(say("Отправить файлы"));
         if let Some(window) = &window {

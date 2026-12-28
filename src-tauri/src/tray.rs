@@ -19,8 +19,8 @@ use crate::words::say;
 pub const AUTOSTART: &str = "--autostart";
 const ID: &str = "main";
 
-/// Есть ли кому показывать значок. В Windows есть всегда.
-static HOST: AtomicBool = AtomicBool::new(cfg!(windows));
+/// Есть ли кому показывать значок. В Windows и macOS есть всегда.
+static HOST: AtomicBool = AtomicBool::new(cfg!(any(windows, target_os = "macos")));
 static UNREAD: AtomicU32 = AtomicU32::new(0);
 /// Номер вызова, о котором сейчас мигаем; ноль — не мигаем.
 static FLASH: AtomicU32 = AtomicU32::new(0);
@@ -113,7 +113,7 @@ pub async fn look_for_host() -> bool {
     found
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub async fn look_for_host() -> bool {
     true
 }

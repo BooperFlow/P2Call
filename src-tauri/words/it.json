@@ -318,5 +318,6 @@
  "Другое ваше устройство просит переписку": "L'altro tuo dispositivo chiede i messaggi",
  "Откройте P2Call и решите, отдавать ли её": "Apri P2Call e decidi se inviarli",
  "На другом устройстве отказались отдавать переписку": "L'altro dispositivo ha rifiutato di inviare i messaggi",
- "P2Call-переписка": "P2Call-messaggi"
+ "P2Call-переписка": "P2Call-messaggi",
+ "Разрешите P2Call запись экрана: Системные настройки → Конфиденциальность и безопасность. Потом откройте P2Call заново": "Consenti a P2Call di registrare lo schermo: Impostazioni di Sistema → Privacy e sicurezza. Poi riapri P2Call"
 }

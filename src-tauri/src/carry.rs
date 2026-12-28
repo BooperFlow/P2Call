@@ -92,7 +92,53 @@ fn hand_over(
     })
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// Как и в Linux, строка едет целиком.
+#[cfg(target_os = "macos")]
+fn hand_over(
+    window: &WebviewWindow,
+    letter: u32,
+    frame: &[u8],
+    done: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> tauri::Result<()> {
+    use base64::Engine;
+    use base64::prelude::BASE64_STANDARD;
+    use objc2::MainThreadMarker;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSDictionary, NSError, NSNumber, NSString};
+    use objc2_web_kit::{WKContentWorld, WKWebView};
+
+    let frame = BASE64_STANDARD.encode(frame);
+    window.with_webview(move |view| {
+        let Some(main) = MainThreadMarker::new() else { return };
+        let (number, frame) = (NSNumber::new_u32(letter), NSString::from_str(&frame));
+        let values: [&AnyObject; 2] = [&number, &frame];
+        let names = [&*NSString::from_str("letter"), &*NSString::from_str("frame")];
+        let arguments = NSDictionary::from_slices(&names, &values);
+        let done = std::cell::Cell::new(Some(done));
+        let answer = block2::RcBlock::new(move |_: *mut AnyObject, error: *mut NSError| {
+            // SAFETY: система передаёт либо пустоту, либо ошибку, живую до конца вызова.
+            let error = unsafe { error.as_ref() }.map(|error| error.to_string());
+            if let Some(done) = done.take() {
+                done(error.map_or(Ok(()), Err));
+            }
+        });
+        // SAFETY: замыкание выполняется в главном потоке, а окно живёт дольше него.
+        unsafe {
+            let page = &*view.inner().cast::<WKWebView>();
+            page.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(
+                    "window.takeFrame(letter, Uint8Array.fromBase64(frame).buffer)",
+                ),
+                Some(&arguments),
+                None,
+                &WKContentWorld::pageWorld(main),
+                Some(&answer),
+            );
+        }
+    })
+}
+
+#[cfg(target_os = "android")]
 fn hand_over(
     _: &WebviewWindow,
     _: u32,

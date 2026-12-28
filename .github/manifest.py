@@ -16,6 +16,7 @@ PACKAGES = {
     "linux-x86_64-deb": ".deb",
     "linux-x86_64-rpm": ".rpm",
     "windows-x86_64-nsis": "-setup.exe",
+    "darwin-aarch64": ".app.tar.gz",
 }
 APKS = {
     "android-aarch64": "_android-arm64.apk",
