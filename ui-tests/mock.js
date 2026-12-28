@@ -299,9 +299,10 @@
   /** Сжатый кадр с настоящими параметрами и мусором вместо картинки. */
   const brokenPacket = () => {
     const data = [0, 0, 0, 1, 103, 66, 192, 42, 140, 104, 7, 128, 34, 126, 88, 7, 132, 66, 53, 0, 0, 0, 1, 104, 206, 60, 128, 0, 0, 0, 1, 101, 255, 255, 255, 255];
-    const answer = new Uint8Array(24 + data.length);
+    const answer = new Uint8Array(32 + data.length);
     [data.length, 1, 1920, 1080].forEach((value, field) => new DataView(answer.buffer).setUint32(field * 4, value, true));
-    answer.set(data, 24);
+    new DataView(answer.buffer).setFloat64(24, NaN, true);
+    answer.set(data, 32);
     return answer.buffer;
   };
   window.__TAURI__ = {
@@ -315,6 +316,7 @@
         if (command === "photo" || command === "face" || command === "crest") return picture();
         if (command === "wall") return scenery();
         if (command === "packets") window.mock.packets = (window.mock.packets ?? 0) + 1;
+        if (command === "packets" && window.mock.empty) return new Uint8Array([2]).buffer;
         if (command === "packets") return window.mock.broken ? brokenPacket() : new ArrayBuffer(0);
         if (command === "frame") {
           if (!shared || !args.letter) return frame(320, 180);

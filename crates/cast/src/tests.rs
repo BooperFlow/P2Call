@@ -129,7 +129,7 @@ async fn serve(socket: UdpSocket) {
                 gaps.extend((high.unwrap_or(number) + 1..number).map(|lost| (lost, None)));
                 high = Some(high.map_or(number, |high| high.max(number)));
                 tail.push_back((number, ready));
-                if tail.len() > 4096 {
+                if tail.len() > 8192 {
                     tail.pop_front();
                 }
             }
@@ -159,7 +159,7 @@ fn place(at: SocketAddrV4) -> Place {
 fn frame(number: u32, key: bool) -> Picture {
     let size = if key { 90_000 } else { 9_000 + number as usize % 500 };
     let data = (0..size).map(|at| (at as u32 ^ number) as u8).collect();
-    Picture { width: 1920, height: 1080, key, time: i64::from(number), data }
+    Picture { width: 1920, height: 1080, key, time: i64::from(number) * 20, data }
 }
 
 struct Audience {
@@ -217,7 +217,7 @@ async fn look(audience: &mut Audience, time: Duration) -> Seen {
     let mut last: Option<Instant> = None;
     while let Ok(Some(event)) = tokio::time::timeout_at(end, audience.events.recv()).await {
         match event {
-            ViewerEvent::Picture(picture) => {
+            ViewerEvent::Picture(picture, _) => {
                 let gap = last.map_or(Duration::ZERO, |last| last.elapsed());
                 seen.longest = seen.longest.max(gap);
                 last = Some(Instant::now());
@@ -229,7 +229,7 @@ async fn look(audience: &mut Audience, time: Duration) -> Seen {
                 seen.loud += usize::from(samples.iter().any(|s| s.unsigned_abs() > 5000));
             }
             ViewerEvent::Failed(why) => seen.failed = Some(why),
-            ViewerEvent::Up => {}
+            ViewerEvent::Up | ViewerEvent::Empty(_) => {}
         }
     }
     seen
@@ -239,10 +239,10 @@ async fn look(audience: &mut Audience, time: Duration) -> Seen {
 fn check(seen: &Seen) {
     assert!(seen.pictures[0].key);
     for picture in &seen.pictures {
-        assert_eq!(*picture, frame(picture.time as u32, picture.key), "кадр испорчен");
+        assert_eq!(*picture, frame(picture.time as u32 / 20, picture.key), "кадр испорчен");
     }
     for two in seen.pictures.windows(2) {
-        assert!(two[1].time == two[0].time + 1 || two[1].key && two[1].time > two[0].time);
+        assert!(two[1].time == two[0].time + 20 || two[1].key && two[1].time > two[0].time);
     }
 }
 
@@ -291,8 +291,49 @@ async fn lost_packets_are_sent_again() {
     assert!(seen.sounds > 370, "{} звуков", seen.sounds);
     assert_eq!(seen.failed, None);
     for picture in &seen.pictures {
-        assert_eq!(*picture, frame(picture.time as u32, picture.key), "кадр испорчен");
+        assert_eq!(*picture, frame(picture.time as u32 / 20, picture.key), "кадр испорчен");
     }
+    film.abort();
+}
+
+/// Сеть замирает на полсекунды каждые две: сначала это видно, а потом рывки прячутся в запасе.
+#[tokio::test]
+async fn jerky_network_is_hidden_by_the_reserve() {
+    let server = Server::start(None).await;
+    let (host, film) = stage(&server).await;
+    let pair = Pair::new(b"one");
+    let mut audience = watch(&host.admit(pair.clone()).1, &pair);
+    look(&mut audience, Duration::from_millis(2500)).await;
+    let network = tokio::spawn(async {
+        loop {
+            lose(1000);
+            sleep(Duration::from_millis(500)).await;
+            lose(0);
+            sleep(Duration::from_millis(1500)).await;
+        }
+    });
+    look(&mut audience, Duration::from_secs(5)).await;
+    // Кадр показывают в назначенное время, даже если пришёл он рывком.
+    let end = Instant::now() + Duration::from_secs(6);
+    let (mut shown, mut sounds, mut last) = (Vec::new(), 0, None::<u32>);
+    while let Ok(Some(event)) = tokio::time::timeout_at(end, audience.events.recv()).await {
+        match event {
+            ViewerEvent::Picture(picture, due) => {
+                assert!(due + Duration::from_millis(150) > Instant::now(), "кадр опоздал");
+                let number = picture.time as u32 / 20;
+                assert!(last.is_none_or(|last| last + 1 == number), "кадр пропал");
+                last = Some(number);
+                shown.push(due);
+            }
+            ViewerEvent::Sound(_) => sounds += 1,
+            ViewerEvent::Failed(why) => panic!("{why}"),
+            ViewerEvent::Up | ViewerEvent::Empty(_) => {}
+        }
+    }
+    network.abort();
+    let gap = shown.windows(2).map(|two| two[1].saturating_duration_since(two[0])).max().unwrap();
+    assert!(shown.len() > 250 && sounds > 500, "{} кадров, {sounds} звуков", shown.len());
+    assert!(gap < Duration::from_millis(150), "замерло на {gap:?}");
     film.abort();
 }
 

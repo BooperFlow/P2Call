@@ -201,6 +201,7 @@ fn ready(packet: &Frame) -> VideoPacket {
         key: info.keyframe,
         time: info.absolute_capture_timestamp_ms,
         plain: true,
+        due: None,
         data: packet.data.clone(),
     }
 }

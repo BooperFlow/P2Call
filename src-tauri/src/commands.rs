@@ -384,6 +384,11 @@ pub enum Ask {
         on: bool,
         delay: u32,
     },
+    /// Компьютер не успел показать кадр стрима.
+    Slow {
+        key: String,
+        late: u32,
+    },
     /// Что можно показать и отдаст ли система свой звук.
     Screens,
     /// Чей звук можно отдать в стрим.
@@ -780,6 +785,10 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
         Ask::Light { on, delay } => {
             voice.light(on, delay);
+            done
+        }
+        Ask::Slow { key, late } => {
+            voice.slow(&key, late);
             done
         }
         Ask::Screens => {

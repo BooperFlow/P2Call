@@ -160,7 +160,7 @@ export const screenFor = (key) => (isLight(key) ? lightScreen() : document.creat
  */
 export function playVideo(canvas, key, pause = 0) {
   // Не справились — приложение само пришлёт этот стрим по-старому.
-  if (isLight(key)) return playLight(canvas, key, () => please("light", { on: false, delay: 0 }));
+  if (isLight(key)) return playLight(canvas, key, () => please("light", { on: false, delay: 0 }), (late) => please("slow", { key, late }));
   const viewer = String(Math.random());
   let alive = true;
   let paint = null;

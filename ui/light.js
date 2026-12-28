@@ -20,6 +20,14 @@ const KEEP = 3;
 const MISTAKES = 3;
 /** Кадры идут, а на экране столько миллисекунд ничего не меняется: плеер не работает. */
 const BLIND = 4000;
+/** Показ стоит уже столько миллисекунд: пора показать кружок. */
+const STUCK = 400;
+/** На столько кадр может опоздать, и это ещё не заметно. */
+const JERK = 150;
+/** Одинаковые рывки приложению повторяем не чаще. */
+const TELL = 500;
+/** Плеер только что начал: первые кадры он всегда показывает рывком. */
+const WARM = 2000;
 
 const chromium = Boolean(window.VideoDecoder) && /Chrom/.test(navigator.userAgent);
 
@@ -36,8 +44,8 @@ export async function ability() {
 /** На чём показывать такой стрим. */
 export const lightScreen = () => document.createElement(chromium ? "canvas" : "video");
 
-/** Раскрывает кадры по одному и рисует на холсте. */
-function framePlayer(canvas, failed) {
+/** Раскрывает кадры по одному и рисует на холсте; `done` узнаёт, какой кадр раскрыт. */
+function framePlayer(canvas, failed, done) {
   const pen = canvas.getContext("2d", { alpha: false });
   let ready = null;
   let shown = 0;
@@ -56,6 +64,7 @@ function framePlayer(canvas, failed) {
   const decoder = new VideoDecoder({
     output(frame) {
       shown += 1;
+      done(frame.timestamp);
       // Экран не успел показать прошлый кадр — он уже не нужен.
       if (ready) ready.close();
       else requestAnimationFrame(paint);
@@ -155,35 +164,56 @@ function filmPlayer(video, failed) {
   };
 }
 
-/** Кадры из ответа приложения; `null` — часть их пропала, и надо ждать полного. */
+/**
+ * Кадры из ответа приложения; `null` — часть их пропала, и надо ждать полного, `"empty"` — новых
+ * нет из-за сети. `wait` — через сколько миллисекунд кадр показать, не число — сразу.
+ */
 export function parsePackets(answer) {
-  if (answer.byteLength === 1) return null;
+  if (answer.byteLength === 1) return new Uint8Array(answer)[0] === 2 ? "empty" : null;
   const view = new DataView(answer);
   const packets = [];
   for (let at = 0; at < answer.byteLength; ) {
     const [size, key, width, height] = [0, 4, 8, 12].map((field) => view.getUint32(at + field, true));
     const time = view.getFloat64(at + 16, true);
-    packets.push({ key: key === 1, width, height, time, data: new Uint8Array(answer, at + 24, size) });
-    at += 24 + size;
+    const wait = view.getFloat64(at + 24, true);
+    packets.push({ key: key === 1, width, height, time, wait, data: new Uint8Array(answer, at + 32, size) });
+    at += 32 + size;
   }
   return packets;
 }
 
 const sleep = (time) => new Promise((resume) => setTimeout(resume, time));
 
-/** Показывает стрим `key`, пока не позовут возвращённую функцию; `refuse` — плеер не справился. */
-export function playLight(screen, key, refuse) {
+/**
+ * Показывает стрим `key`, пока не позовут возвращённую функцию. `refuse` — плеер не справился,
+ * `slow` — кадр опоздал на столько миллисекунд из-за самого компьютера.
+ */
+export function playLight(screen, key, refuse, slow = () => {}) {
   let viewer = "";
   let player = null;
   let alive = true;
   const mistakes = [];
   /** Докуда плеер дошёл и когда это было. */
   let progress = { shown: -1, at: 0 };
+  /** Кадры, которым ещё рано: их держим сжатыми, так они почти ничего не весят. */
+  let queue = [];
+  let timer = 0;
+  /** Когда показали последний кадр и когда начали. */
+  let fed = performance.now();
+  let begun = fed;
+  /** Приложению самому нечего нам дать. */
+  let empty = false;
+  let told = 0;
+  /** Когда должен быть виден кадр с этой меткой. */
+  const dues = new Map();
 
   const restart = () => {
     player?.close();
     player = null;
-    progress = { shown: -1, at: performance.now() };
+    queue = [];
+    dues.clear();
+    begun = fed = performance.now();
+    progress = { shown: -1, at: begun };
     // Под новым именем приложение отдаст кадры с последнего полного.
     viewer = String(Math.random());
   };
@@ -197,10 +227,53 @@ export function playLight(screen, key, refuse) {
     alive = false;
     refuse();
   };
+  /** Кадр опоздал. Пока плеер разгоняется, это не в счёт. */
+  const check = (due) => {
+    const now = performance.now();
+    const late = now - due;
+    if (!(late > JERK) || now - begun < WARM || now - told < TELL) return;
+    told = now;
+    slow(Math.round(late));
+  };
+  const done = (stamp) => {
+    const due = dues.get(stamp);
+    // Кадры выходят по порядку: всё, что было до этого, уже не появится.
+    for (const old of dues.keys()) {
+      dues.delete(old);
+      if (old === stamp) break;
+    }
+    if (due !== undefined) check(due);
+  };
   const show = (packet) => {
     if (!player && !packet.key) return;
-    player ??= (chromium ? framePlayer : filmPlayer)(screen, failed);
+    player ??= (chromium ? framePlayer : filmPlayer)(screen, failed, done);
+    if (!Number.isNaN(packet.due)) {
+      if (chromium) dues.set(Math.round(packet.time * 1000), packet.due);
+      else check(packet.due);
+    }
     player.take({ ...packet, ...repack(packet.data) });
+  };
+  const circle = () => {
+    const now = performance.now();
+    const stuck = !document.hidden && now - fed > STUCK && (empty || queue.length > 0);
+    screen.parentElement?.classList.toggle("loading", stuck);
+    screen.parentElement?.setAttribute("aria-busy", String(stuck));
+  };
+  /** Отдаёт плееру кадры, которым пора. */
+  const feed = () => {
+    clearTimeout(timer);
+    timer = 0;
+    if (!alive) return;
+    try {
+      while (queue.length && !(queue[0].due > performance.now())) {
+        show(queue.shift());
+        fed = performance.now();
+      }
+    } catch (error) {
+      failed(error);
+    }
+    circle();
+    if (alive && queue.length) timer = setTimeout(feed, Math.min(Math.max(queue[0].due - performance.now(), 0), STUCK / 2));
   };
   /** Кадры только что пришли: видно ли их. */
   const watch = () => {
@@ -224,11 +297,19 @@ export function playLight(screen, key, refuse) {
         if (!alive) break;
         const packets = parsePackets(answer instanceof ArrayBuffer ? answer : new Uint8Array(answer).buffer);
         // Приложение уже просит полный кадр.
+        empty = packets === "empty";
+        circle();
+        if (empty) continue;
         if (!packets) await sleep(300);
         else if (!packets.length) await sleep(40);
         else {
-          packets.forEach(show);
-          watch();
+          const now = performance.now();
+          queue.push(...packets.map((packet) => ({ ...packet, due: now + packet.wait })));
+          const before = fed;
+          feed();
+          // Кадрам в запасе ещё рано: то, что картинка стоит, не вина плеера.
+          if (fed !== before) watch();
+          else progress.at = now;
         }
         if (player?.late()) restart();
       } catch (error) {
@@ -240,6 +321,8 @@ export function playLight(screen, key, refuse) {
   play();
   return () => {
     alive = false;
+    clearTimeout(timer);
+    screen.parentElement?.classList.remove("loading");
     player?.close();
     player = null;
   };

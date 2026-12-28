@@ -264,6 +264,7 @@ impl CallEngine {
                                     key: info.keyframe,
                                     time: info.absolute_capture_timestamp_ms,
                                     plain: info.codec == Codec::H264 && degrees(info.rotation) == 0,
+                                    due: None,
                                     data: frame.data,
                                 }));
                             }

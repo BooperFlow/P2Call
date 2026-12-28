@@ -58,20 +58,91 @@ const boxes = (data) => {
 
 // Ответ приложения: несколько кадров подряд, «кадры потеряны» и пусто.
 {
-  const answer = new Uint8Array(24 + 2 + 24 + 1);
+  const answer = new Uint8Array(32 + 2 + 32 + 1);
   const view = new DataView(answer.buffer);
   [2, 1, 640, 360].forEach((value, field) => view.setUint32(field * 4, value, true));
   view.setFloat64(16, 123, true);
-  answer.set([5, 6], 24);
-  [1, 0, 640, 360].forEach((value, field) => view.setUint32(26 + field * 4, value, true));
-  view.setFloat64(42, 139, true);
-  answer.set([7], 50);
+  view.setFloat64(24, 250, true);
+  answer.set([5, 6], 32);
+  [1, 0, 640, 360].forEach((value, field) => view.setUint32(34 + field * 4, value, true));
+  view.setFloat64(50, 139, true);
+  view.setFloat64(58, NaN, true);
+  answer.set([7], 66);
   assert.deepEqual(parsePackets(answer.buffer), [
-    { key: true, width: 640, height: 360, time: 123, data: new Uint8Array([5, 6]) },
-    { key: false, width: 640, height: 360, time: 139, data: new Uint8Array([7]) },
+    { key: true, width: 640, height: 360, time: 123, wait: 250, data: new Uint8Array([5, 6]) },
+    { key: false, width: 640, height: 360, time: 139, wait: NaN, data: new Uint8Array([7]) },
   ]);
   assert.equal(parsePackets(new Uint8Array([1]).buffer), null);
+  assert.equal(parsePackets(new Uint8Array([2]).buffer), "empty");
   assert.deepEqual(parsePackets(new ArrayBuffer(0)), []);
+}
+// Показ по времени: без запаса кадры идут сразу, а в запасе ждут своей минуты и опоздания не прячут.
+{
+  const taken = [];
+  const classes = new Set();
+  const parent = { classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), remove: (name) => classes.delete(name) }, setAttribute() {} };
+  globalThis.VideoDecoder = class {
+    state = "configured";
+    decodeQueueSize = 0;
+    constructor({ output }) { this.output = output; }
+    configure() {}
+    decode({ timestamp }) {
+      taken.push([timestamp / 1000, performance.now()]);
+      setTimeout(() => this.output({ timestamp, displayWidth: 1, displayHeight: 1, close() {} }), decoding);
+    }
+    close() { this.state = "closed"; }
+  };
+  let decoding = 1;
+  const old = { window: globalThis.window, document: globalThis.document };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "Chrome" } });
+  globalThis.EncodedVideoChunk = class { constructor(chunk) { Object.assign(this, chunk); } };
+  globalThis.requestAnimationFrame = (paint) => setTimeout(paint, 1);
+  globalThis.document = { hidden: false };
+  const reply = (frames) => {
+    const answer = new Uint8Array(frames.length * 37);
+    const view = new DataView(answer.buffer);
+    frames.forEach(([time, wait, key], index) => {
+      const at = index * 37;
+      [5, key ? 1 : 0, 640, 360].forEach((value, field) => view.setUint32(at + field * 4, value, true));
+      view.setFloat64(at + 16, time, true);
+      view.setFloat64(at + 24, wait, true);
+      answer.set([0, 0, 1, key ? 0x65 : 0x41, 7], at + 32);
+    });
+    return answer.buffer;
+  };
+  const answers = [];
+  globalThis.window = { VideoDecoder, __TAURI__: { core: { invoke: async () => { while (!answers.length) await new Promise((next) => setTimeout(next, 5)); return answers.shift(); } } } };
+  const fresh = await import(address(`${sources.light.replace("./h264.js", h264).replace("./mp4.js", mp4)}\n// Chromium`));
+  const canvas = { getContext: () => ({ drawImage() {} }), classList: { add() {} }, parentElement: parent };
+  const slow = [];
+  const pause = (time) => new Promise((next) => setTimeout(next, time));
+  const stop = fresh.playLight(canvas, "p1", () => assert.fail("плеер отказался"), (late) => slow.push(late));
+  const start = performance.now();
+  answers.push(reply([[0, NaN, true], [16, NaN, false]]));
+  await pause(60);
+  assert.deepEqual(taken.map(([time]) => time), [0, 16], "без запаса ждать нечего");
+  assert.ok(taken[1][1] - start < 50);
+  answers.push(reply([[32, 900, false], [48, 920, false]]));
+  await pause(600);
+  assert.equal(taken.length, 2, "этим кадрам ещё рано");
+  assert.ok(classes.has("loading"), "картинка стоит, а кружка нет");
+  await pause(500);
+  assert.equal(taken.length, 4);
+  assert.ok(taken[2][1] - start > 900 && !classes.has("loading"));
+  answers.push(new Uint8Array([2]).buffer);
+  await pause(1100);
+  answers.push(new Uint8Array([2]).buffer);
+  await pause(50);
+  assert.ok(classes.has("loading"), "сеть встала, а кружка нет");
+  assert.deepEqual(slow, []);
+  // Компьютер раскрывает кадр слишком долго: об этом узнаёт приложение.
+  decoding = 400;
+  answers.push(reply([[64, 0, false]]));
+  await pause(500);
+  assert.ok(slow.length === 1 && slow[0] >= 380 && slow[0] < 600, `${slow}`);
+  assert.ok(!classes.has("loading"));
+  stop();
+  Object.assign(globalThis, old);
 }
 assert.deepEqual(await ability(), { on: false, delay: 100 }, "без плеера стримы идут по-старому");
 console.log("плеер стримов: порядок");

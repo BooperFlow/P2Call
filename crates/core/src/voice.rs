@@ -172,6 +172,8 @@ enum Order {
     Tick,
     /// Странице не хватает кадров этого стрима: нужен полный.
     Renew(LinkId),
+    /// Компьютер не успел показать кадр этого стрима на столько.
+    Slow(LinkId, Duration),
     /// Сменили, чем сжимать видео.
     Encoder,
     /// Из этой базы вышли: всё, что с ней связано, окончено.
@@ -463,6 +465,13 @@ impl Voice {
             let _ = self.orders.send(Order::Renew(link));
         }
         packets::reply(packed)
+    }
+
+    /// Странице не хватило скорости: кадр стрима `p<номер>` опоздал на `late` миллисекунд.
+    pub fn slow(&self, key: &str, late: u32) {
+        if let Some(link) = key.strip_prefix('p').and_then(|link| link.parse().ok()) {
+            self.tell(Order::Slow(link, Duration::from_millis(late.into())));
+        }
     }
 
     /// Страница сообщает, умеет ли она распаковывать стримы и на сколько при этом отстаёт.

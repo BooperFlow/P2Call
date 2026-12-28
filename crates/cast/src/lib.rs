@@ -10,6 +10,7 @@ mod host;
 mod join;
 mod line;
 mod opus;
+mod reserve;
 mod road;
 mod viewer;
 mod wire;

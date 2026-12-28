@@ -22,6 +22,8 @@ const KEPT: usize = 150;
 const KEPT_BYTES: usize = 12 << 20;
 /// Ответ странице, которой кадров уже не хватает.
 const LOST: u8 = 1;
+/// Кадры кончились не у страницы, а у нас: стрим загружается.
+const EMPTY: u8 = 2;
 
 #[derive(Default)]
 pub struct PacketHub {
@@ -37,6 +39,8 @@ struct Tail {
     /// Номер первого из лежащих кадров.
     first: u64,
     bytes: usize,
+    /// Сеть встала, и новых кадров пока нет.
+    empty: bool,
 }
 
 impl PacketHub {
@@ -59,6 +63,11 @@ impl PacketHub {
         self.fresh.notify_waiters();
     }
 
+    pub fn empty(&self, link: LinkId, empty: bool) {
+        self.streams.lock().entry(link).or_default().empty = empty;
+        self.fresh.notify_waiters();
+    }
+
     pub fn forget(&self, link: LinkId) {
         self.streams.lock().remove(&link);
         self.given.lock().retain(|(_, one), _| *one != link);
@@ -71,8 +80,12 @@ impl PacketHub {
             // Сначала встаём в очередь, потом смотрим: иначе кадр проскочил бы между ними.
             let fresh = self.fresh.notified();
             let packed = self.take(link, viewer)?;
-            if !packed.is_empty() || timeout_at(end, fresh).await.is_err() {
+            if !packed.is_empty() {
                 return Some(packed);
+            }
+            if timeout_at(end, fresh).await.is_err() {
+                let empty = self.streams.lock().get(&link).is_some_and(|tail| tail.empty);
+                return Some(if empty { vec![EMPTY] } else { packed });
             }
         }
     }
@@ -99,6 +112,14 @@ impl PacketHub {
                 packed.extend_from_slice(&value.to_le_bytes());
             }
             packed.extend_from_slice(&(packet.time as f64).to_le_bytes());
+            // Через сколько миллисекунд показать; не число — сразу.
+            let wait = packet.due.map_or(f64::NAN, |due| {
+                let now = std::time::Instant::now();
+                (due.saturating_duration_since(now).as_secs_f64()
+                    - now.saturating_duration_since(due).as_secs_f64())
+                    * 1000.0
+            });
+            packed.extend_from_slice(&wait.to_le_bytes());
             packed.extend_from_slice(&packet.data);
         }
         Some(packed)
@@ -116,7 +137,7 @@ mod tests {
 
     fn packet(link: LinkId, number: u8, key: bool) -> VideoPacket {
         let (time, data) = (i64::from(number) * 16, vec![number; 3]);
-        VideoPacket { link, width: 640, height: 360, key, time, plain: true, data }
+        VideoPacket { link, width: 640, height: 360, key, time, plain: true, due: None, data }
     }
 
     /// Номера кадров в ответе.
@@ -126,10 +147,10 @@ mod tests {
         while !rest.is_empty() {
             let size = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
             assert_eq!(f64::from_le_bytes(rest[16..24].try_into().unwrap()) as i64 / 16, {
-                i64::from(rest[24])
+                i64::from(rest[32])
             });
-            found.push(rest[24]);
-            rest = &rest[24 + size..];
+            found.push(rest[32]);
+            rest = &rest[32 + size..];
         }
         found
     }
@@ -150,6 +171,21 @@ mod tests {
         hub.store(packet(1, 7, true));
         hub.store(packet(1, 8, false));
         assert_eq!(numbers(&hub.wait(1, "а").await.unwrap()), [7, 8], "полный кадр всё обновил");
+    }
+
+    #[tokio::test]
+    async fn frames_say_when_to_show_them_and_silence_says_why() {
+        let hub = PacketHub::default();
+        let due = Some(std::time::Instant::now() + Duration::from_secs(2));
+        hub.store(VideoPacket { due, ..packet(1, 0, true) });
+        hub.store(packet(1, 1, false));
+        let packed = hub.wait(1, "а").await.unwrap();
+        let wait = |at: usize| f64::from_le_bytes(packed[at + 24..at + 32].try_into().unwrap());
+        assert!((1500.0..=2000.0).contains(&wait(0)) && wait(35).is_nan());
+        hub.empty(1, true);
+        assert_eq!(hub.wait(1, "а").await, Some(vec![EMPTY]));
+        hub.empty(1, false);
+        assert_eq!(hub.wait(1, "а").await, Some(Vec::new()));
     }
 
     #[tokio::test]

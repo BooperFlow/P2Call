@@ -260,11 +260,12 @@ impl Room {
         let viewer = Viewer::start(ticket, pair.clone(), reach, move |event| {
             let Some(voice) = weak.upgrade() else { return };
             match event {
-                ViewerEvent::Picture(Picture { width, height, key, time, data }) => {
-                    let plain = true;
-                    let packet = VideoPacket { link: id, width, height, key, time, plain, data };
+                ViewerEvent::Picture(Picture { width, height, key, time, data }, due) => {
+                    let (link, plain, due) = (id, true, Some(due.into_std()));
+                    let packet = VideoPacket { link, width, height, key, time, plain, due, data };
                     voice.packets.store(packet);
                 }
+                ViewerEvent::Empty(empty) => voice.packets.empty(id, empty),
                 ViewerEvent::Sound(samples) => voice.audio.mixer().push(id, &samples),
                 ViewerEvent::Up => {
                     let state = ConnectionState::Connected;

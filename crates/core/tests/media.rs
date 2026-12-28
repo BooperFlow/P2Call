@@ -371,7 +371,7 @@ async fn a_stream_goes_along_the_road() {
         let sum = count.clone();
         let reach = Reach { mirrors: Vec::new(), tell: Box::new(|_| {}) };
         let sink = move |event| {
-            if let ViewerEvent::Picture(_) = event {
+            if let ViewerEvent::Picture(..) = event {
                 sum.fetch_add(1, Ordering::Relaxed);
             }
         };

@@ -410,6 +410,13 @@ impl Room {
                 self.refresh(link).await;
                 Ok(())
             }
+            Order::Slow(link, late) => {
+                let seat = self.links.get(&link).and_then(|link| link.seat.as_ref());
+                if let Some(Seat::Own(viewer, _)) = seat {
+                    viewer.slow(late);
+                }
+                Ok(())
+            }
             Order::Stream(Some(request)) => self.start_stream(request),
             Order::Stream(None) => {
                 self.stop_stream().await;

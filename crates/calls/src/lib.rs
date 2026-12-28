@@ -111,6 +111,8 @@ pub struct VideoPacket {
     pub time: i64,
     /// H.264, и поворачивать картинку не надо: только такое умеет показать страница.
     pub plain: bool,
+    /// Когда показать; пусто — сразу. Время есть только у стримов через медиасервер.
+    pub due: Option<std::time::Instant>,
     pub data: Vec<u8>,
 }
 

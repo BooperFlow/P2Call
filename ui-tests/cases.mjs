@@ -580,6 +580,12 @@ export default {
     await hide(false);
     await page.until(`window.mock.packets > ${before}`);
     assert.ok(await page.run("(() => { const [v, t] = ['.tile > video', '.tile:has(> video)'].map((s) => document.querySelector(s).getBoundingClientRect()); return v.width === t.width && v.height === t.height; })()"), "видео во всю плитку");
+    // Сеть встала — на стриме кружок, а пошла снова — его нет.
+    await page.run("void (mock.empty = true)");
+    await page.until("!!document.querySelector('.tile.loading > video')");
+    await page.shot?.("buffering");
+    await page.run("void (mock.empty = false)");
+    await page.until("!document.querySelector('.tile.loading')");
     const asked = (await page.called("light")).length;
     await page.run("void (mock.broken = true)");
     await page.until(`window.mock.calls.filter(([n]) => n === 'light').length > ${asked}`, "отказ от плеера", 20000);
@@ -1092,7 +1098,7 @@ export default {
       assert.deepEqual(await page.run(seen), size ? [] : ["accounts"]);
       if (size) await page.shot("sections-phone");
       const all = await page.run("[...document.querySelectorAll('.sections .item')].map((one) => one.dataset.to)");
-      assert.equal(all.length, 10);
+      assert.equal(all.length, 11);
       for (const id of all) {
         await page.click(`.sections [data-to=${id}]`);
         assert.deepEqual(await page.run(seen), [id]);

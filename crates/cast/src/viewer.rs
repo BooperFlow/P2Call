@@ -10,6 +10,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::join::{Found, Reach, Refused, Who, enter, welcomed};
 use crate::line::Line;
 use crate::opus::Decoder;
+use crate::reserve::Reserve;
 use crate::wire::*;
 use crate::{Lock, Pair, Picture, Ticket};
 
@@ -29,6 +30,13 @@ const KEY_EVERY: Duration = Duration::from_millis(1500);
 /// Столько ждём опоздавший звук, потом заполняем пропуск.
 const SOUND_WAITS: Duration = Duration::from_millis(90);
 const SOUND_HOLE: i32 = 25;
+/// В одном пакете звука столько секунд, а играем мы его кусочками вдвое короче.
+const SOUND_LASTS: f64 = 0.02;
+const PIECE: Duration = Duration::from_millis(10);
+/// Показывать нечего уже столько: пора сказать, что стрим загружается.
+const EMPTY: Duration = Duration::from_millis(400);
+/// В тихом стриме без звука сервер молчит и дольше: он лишь отвечает на приветствия.
+const DEAF: Duration = Duration::from_millis(2600);
 /// Столько замираний за [`WATCH`] значат, что канал зрителю мал.
 const FREEZES: usize = 4;
 const WATCH: Duration = Duration::from_secs(20);
@@ -39,7 +47,10 @@ const LOCKED: Duration = Duration::from_secs(4);
 pub enum ViewerEvent {
     /// Сервер впустил.
     Up,
-    Picture(Picture),
+    /// Кадр и время, когда его показать: он может прийти и заранее.
+    Picture(Picture, Instant),
+    /// Кадры кончились, ждём; потом — снова есть.
+    Empty(bool),
     /// 10 мс стерео 48 кГц.
     Sound(Vec<i16>),
     /// Стрим через сервер не идёт: канал узок или сервер пропал.
@@ -51,7 +62,12 @@ type Sink = Box<dyn Fn(ViewerEvent) + Send + Sync>;
 /// Просмотр стрима. Заканчивается, когда этот объект исчезает.
 pub struct Viewer {
     _stop: oneshot::Sender<()>,
-    ask: tokio::sync::mpsc::UnboundedSender<()>,
+    ask: tokio::sync::mpsc::UnboundedSender<Wish>,
+}
+
+enum Wish {
+    Key,
+    Slow(Duration),
 }
 
 impl Viewer {
@@ -92,7 +108,12 @@ impl Viewer {
 
     /// Плееру не хватает кадров: нужен полный.
     pub fn refresh(&self) {
-        let _ = self.ask.send(());
+        let _ = self.ask.send(Wish::Key);
+    }
+
+    /// Компьютер зрителя не успел показать кадр на столько.
+    pub fn slow(&self, late: Duration) {
+        let _ = self.ask.send(Wish::Slow(late));
     }
 }
 
@@ -136,6 +157,14 @@ struct Show<'a> {
 
     sounds: BTreeMap<u32, (Vec<u8>, Instant)>,
     sound: Option<u32>,
+    /// От какого номера считаем время звука.
+    sound_from: Option<u32>,
+    /// Насколько отстаёт звук, который уже отдан; запас тает — его надо нагонять.
+    sound_hold: Duration,
+    /// Кусочек, который склеится со следующим.
+    spare: Option<Vec<i16>>,
+    reserve: Reserve,
+    empty: bool,
 }
 
 impl<'a> Show<'a> {
@@ -173,11 +202,16 @@ impl<'a> Show<'a> {
             locked: None,
             sounds: BTreeMap::new(),
             sound: None,
+            sound_from: None,
+            sound_hold: Duration::ZERO,
+            spare: None,
+            reserve: Reserve::new(now),
+            empty: false,
         }
     }
 
     /// Показывает стрим, пока может. Отвечает, почему перестал.
-    async fn run(mut self, mut asked: tokio::sync::mpsc::UnboundedReceiver<()>) -> &'static str {
+    async fn run(mut self, mut asked: tokio::sync::mpsc::UnboundedReceiver<Wish>) -> &'static str {
         // Прощаемся, даже если просмотр прервали: иначе сервер ещё долго слал бы нам пакеты.
         let _bye = Bye { line: self.line, found: self.found };
         let mut buffer = [0; 2048];
@@ -193,7 +227,11 @@ impl<'a> Show<'a> {
                 return "медиасервер пропал";
             }
             self.mend(now).await;
-            self.freezes.retain(|at| now - *at < WATCH);
+            self.reserve.calm(now);
+            self.tell_empty(now);
+            // С запасом и сдаёмся не сразу: каждое замирание тогда дольше.
+            let watch = WATCH + self.reserve.hold() * FREEZES as u32;
+            self.freezes.retain(|at| now - *at < watch);
             if self.freezes.len() >= FREEZES {
                 return "канал узок";
             }
@@ -208,7 +246,13 @@ impl<'a> Show<'a> {
                         self.on_packet(data).await;
                     }
                 }
-                Some(()) = asked.recv() => self.want_key().await,
+                Some(wish) = asked.recv() => match wish {
+                    Wish::Key => self.want_key().await,
+                    Wish::Slow(late) => {
+                        let now = Instant::now();
+                        self.reserve.jerk(self.reserve.hold() + late, now);
+                    }
+                },
                 () = sleep_until(wake) => {}
             }
         }
@@ -352,35 +396,47 @@ impl<'a> Show<'a> {
             let Some((head, data)) = plain.split_first_chunk::<12>() else { continue };
             let short = |at: usize| u32::from(u16::from_be_bytes([head[at], head[at + 1]]));
             let time = head[4..].first_chunk::<8>().map_or(0, |time| i64::from_be_bytes(*time));
-            (self.sink)(ViewerEvent::Picture(Picture {
+            let picture = Picture {
                 width: short(0),
                 height: short(2),
                 key: partial.flags == KEY,
                 time,
                 data: data.to_vec(),
-            }));
+            };
+            let due = self.reserve.picture(time, now);
+            (self.sink)(ViewerEvent::Picture(picture, due));
         }
     }
 
     fn on_sound(&mut self, number: u32, data: &[u8], now: Instant) {
         if let Some(next) = self.sound {
             let step = ahead(number, next);
-            if step < 0 && step > -SOUND_HOLE * 4 {
+            if step < 0 && step > -SOUND_HOLE * 4 - self.held_sounds() {
                 return;
             }
-            if step.abs() > SOUND_HOLE * 4 {
+            if step.abs() > SOUND_HOLE * 4 + self.held_sounds() {
                 self.sounds.clear();
                 self.sound = Some(number);
             }
         } else {
             self.sound = Some(number);
         }
+        let stamp = self.sound_time(number);
+        self.reserve.sound(stamp, now);
         self.sounds.insert(number, (data.to_vec(), now));
         self.play(now);
     }
 
     fn play(&mut self, now: Instant) {
         while let Some(next) = self.sound {
+            if self.sounds.is_empty() {
+                return;
+            }
+            let stamp = self.sound_time(next);
+            let due = self.reserve.sound_due(stamp);
+            if !self.reserve.hold().is_zero() && due.is_some_and(|due| due > now) {
+                return;
+            }
             let data = match self.sounds.remove(&next) {
                 Some((data, _)) => self.open(SOUND, next, &data, now),
                 None => {
@@ -395,9 +451,50 @@ impl<'a> Show<'a> {
             self.sound = Some(next.wrapping_add(1));
             if let Some(samples) = self.decoder.decode(data.as_deref()) {
                 for piece in samples.chunks(960) {
-                    (self.sink)(ViewerEvent::Sound(piece.to_vec()));
+                    self.give(piece.to_vec());
                 }
             }
+        }
+    }
+
+    fn sound_time(&mut self, number: u32) -> f64 {
+        let from = *self.sound_from.get_or_insert(number);
+        f64::from(ahead(number, from)) * SOUND_LASTS
+    }
+
+    /// Сколько пакетов звука лежит в запасе.
+    fn held_sounds(&self) -> i32 {
+        (self.reserve.hold().as_secs_f64() / SOUND_LASTS) as i32
+    }
+
+    /// Отдаёт кусочек звука. Если запас тает, время от времени два соседних склеиваются в один: так
+    /// звук идёт чуть быстрее, а щелчка не слышно.
+    fn give(&mut self, piece: Vec<i16>) {
+        let hold = self.reserve.hold();
+        if hold >= self.sound_hold {
+            self.sound_hold = hold;
+        }
+        let piece = match self.spare.take() {
+            Some(first) => blend(&first, &piece),
+            None if self.sound_hold - hold >= PIECE => {
+                self.sound_hold -= PIECE;
+                self.spare = Some(piece);
+                return;
+            }
+            None => piece,
+        };
+        (self.sink)(ViewerEvent::Sound(piece));
+    }
+
+    /// Говорит, когда показывать стало нечего и когда кадры пошли снова.
+    fn tell_empty(&mut self, now: Instant) {
+        let first = self.pictures.values().filter(|p| p.flags != LOCK).map(|p| p.since).min();
+        let wait = EMPTY + self.reserve.hold();
+        let stuck = first.is_some_and(|since| now - since > wait);
+        let empty = self.high.is_some() && (stuck || now - self.heard > DEAF + self.reserve.hold());
+        if empty != self.empty {
+            self.empty = empty;
+            (self.sink)(ViewerEvent::Empty(empty));
         }
     }
 
@@ -405,7 +502,9 @@ impl<'a> Show<'a> {
     async fn mend(&mut self, now: Instant) {
         self.play(now);
         let mut wanted = Vec::new();
-        self.gaps.retain(|_, gap| now - gap.since < GIVE_UP);
+        // Пока есть запас, потерянное ещё успеет прийти.
+        let give_up = GIVE_UP + self.reserve.hold();
+        self.gaps.retain(|_, gap| now - gap.since < give_up);
         for (number, gap) in &mut self.gaps {
             let due = gap.asked.is_none_or(|asked| now - asked >= ASK_AGAIN);
             if now - gap.since >= SWAPPED && due && wanted.len() < ASK {
@@ -418,9 +517,10 @@ impl<'a> Show<'a> {
         }
         // Кадр не собрать: дальше только с полного.
         let first = self.pictures.values().filter(|p| p.flags != LOCK).map(|p| p.since).min();
-        if self.next.is_some() && first.is_some_and(|since| now - since > GIVE_UP) {
+        if self.next.is_some() && first.is_some_and(|since| now - since > give_up) {
             self.next = None;
             self.freezes.push(now);
+            self.reserve.jerk(give_up, now);
             self.show(now).await;
         }
         if self.next.is_none() && self.high.is_some() {
@@ -431,7 +531,7 @@ impl<'a> Show<'a> {
             self.pictures.retain(|frame, partial| {
                 partial.flags == LOCK
                     || from.is_some_and(|from| ahead(*frame, from) >= 0)
-                    || now - partial.since < GIVE_UP
+                    || now - partial.since < give_up
             });
             self.want_key().await;
         }
@@ -449,6 +549,8 @@ impl<'a> Show<'a> {
         self.pictures.clear();
         self.sounds.clear();
         (self.high, self.next, self.passed, self.sound) = (None, None, None, None);
+        (self.sound_from, self.spare) = (None, None);
+        self.reserve.restart();
     }
 
     async fn come_back(&mut self) -> bool {
@@ -471,6 +573,16 @@ impl<'a> Show<'a> {
     }
 }
 
+/// Два кусочка стерео звука в одном: первый плавно переходит во второй.
+fn blend(first: &[i16], second: &[i16]) -> Vec<i16> {
+    let long = first.len().max(1) as f32;
+    let mix = |(at, (a, b)): (usize, (&i16, &i16))| {
+        let share = (at / 2 * 2) as f32 / long;
+        (f32::from(*a) * (1.0 - share) + f32::from(*b) * share) as i16
+    };
+    first.iter().zip(second).enumerate().map(mix).collect()
+}
+
 struct Bye<'a> {
     line: &'a Line,
     found: Found,
@@ -479,5 +591,17 @@ struct Bye<'a> {
 impl Drop for Bye<'_> {
     fn drop(&mut self) {
         self.line.send_now(&packet(END, &[&self.found.session]), self.found.at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn two_pieces_of_sound_become_one_without_a_click() {
+        let (first, second) = ([1000; 960], [-1000; 960]);
+        let one = super::blend(&first, &second);
+        assert_eq!((one.len(), one[0], one[1]), (960, 1000, 1000));
+        assert!(one[959] <= -990);
+        assert!(one.windows(2).all(|two| (0..=5).contains(&(two[0] - two[1]))));
     }
 }

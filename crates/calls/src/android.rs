@@ -478,6 +478,7 @@ extern "system" fn Java_app_p2call_CallBridge_nativePacket(
             key: key != 0,
             time,
             plain: plain != 0,
+            due: None,
             data,
         })),
         Err(error) => tracing::warn!("сжатое видео из Java: {error}"),
