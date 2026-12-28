@@ -58,7 +58,9 @@ jobs:
       - name: Приложения говорят друг с другом через настоящий Supabase
         run: |
           test -n "$P2CALL_TEST_URL" && test -n "$P2CALL_TEST_KEY"
-          cargo test -p p2c-core --test live -- --nocapture
+          cargo test -p p2c-core --test live -- --nocapture --skip strangers_of_one_base
+          # Остальные в той же базе тоже помощники и могли бы унести письмо с собой.
+          cargo test -p p2c-core --test live strangers_of_one_base -- --nocapture
         env:
           RUST_LOG: p2c_core=debug,p2c_net=debug
           RUST_BACKTRACE: 1

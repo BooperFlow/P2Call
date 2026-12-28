@@ -24,4 +24,6 @@ address=http://$(jq -r .address "$work/panel.json")
 P2CALL_TEST_CODE=$(panel -d '{"on": true}' "$address/api/base/power" | jq -r .base.text)
 # Без узлов: проверке незачем стучаться к чужим. P2CALL_TEST_URL остаётся второй базой.
 export P2CALL_TEST_CODE P2CALL_NODES=ws://127.0.0.1:1
-cargo test -p p2c-core --test live -- --nocapture "$@"
+cargo test -p p2c-core --test live -- --nocapture --skip strangers_of_one_base "$@"
+# Остальные в той же базе тоже помощники и могли бы унести письмо с собой.
+cargo test -p p2c-core --test live strangers_of_one_base -- --nocapture
