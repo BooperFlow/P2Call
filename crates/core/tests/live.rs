@@ -504,7 +504,7 @@ async fn private_call_with_a_stream() {
         assert!(Instant::now() < end, "сжатых кадров нет");
     };
     // Первым идёт полный кадр: длина, признак, а за ними размеры, время и само видео.
-    assert_eq!((packets[4], &packets[24..29]), (1, &[0, 0, 0, 1, 0x67][..]));
+    assert_eq!((packets[4], &packets[32..37]), (1, &[0, 0, 0, 1, 0x67][..]));
     b.core.voice().light(false, 0);
     b.until("обычный стрим", |state| kind(state, 'v').is_some()).await;
     a.until("зритель один", |s| s.call.as_ref().is_some_and(|c| c.viewers == 1)).await;
@@ -1178,7 +1178,8 @@ async fn strangers_of_one_base_pass_a_letter_and_learn_nothing() {
     })
     .await;
     println!("незнакомые довезли за {:?}", back.elapsed());
-    sleep(Duration::from_secs(8)).await;
+    // На письмо было столько же: занятые незнакомые отвечают не сразу.
+    sleep(Duration::from_secs(15)).await;
     b.core.sign_out(&b.base).await.unwrap();
     a.core.sign_in(&a.base, &a.login, PASSWORD, false).await.unwrap();
     a.until("расписка", |_| a.waiting(&to_b) == 0).await;
