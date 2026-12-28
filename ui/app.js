@@ -3,7 +3,7 @@
 import { appear, copy, h, icon, languages, linked, tool } from "./dom.js";
 import { dress, paint, paperOf } from "./design.js";
 import { face, tintOf } from "./faces.js";
-import { confirmed, personCard, renameChannel, safety, startStream } from "./dialogs.js";
+import { button, confirmed, personCard, renameChannel, safety, startStream } from "./dialogs.js";
 import { settings } from "./settings.js";
 import { appearance } from "./look.js";
 import { ask, notice, please } from "./link.js";

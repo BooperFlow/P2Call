@@ -29,6 +29,16 @@ const spill = `[...document.querySelectorAll("button, label, h1, h2, h3, p, summ
   .map((e) => (e.innerText || e.ariaLabel || "").trim().slice(0, 60)).filter(Boolean)`;
 
 export default {
+  "первый запуск на Android: форма базы и кнопка сканирования": async (page, assert) => {
+    for (const query of ["?os=android&stage=connect", "?os=android&stage=login"]) {
+      await page.open(query, phone);
+      await page.until("!!document.querySelector('form')");
+      assert.ok(await page.run("document.body.innerText.trim().length > 20"), "экран пуст");
+    }
+    await page.open("?os=android&stage=connect", phone);
+    await page.until("[...document.querySelectorAll('button')].some((e) => e.textContent.includes('Сканировать QR-код'))");
+  },
+
   "вход: код подключения, ошибка и логин": async (page, assert) => {
     await page.open("?stage=connect");
     await page.shot("connect");
