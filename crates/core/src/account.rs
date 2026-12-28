@@ -340,6 +340,7 @@ impl Core {
         if online.open().is_some() {
             // Друзьям о новом имени говорим сами: сервера, который бы это сделал, нет.
             self.greet(&online, None);
+            self.show_circles(&online);
         }
         Ok(())
     }

@@ -668,6 +668,15 @@ impl Core {
                 });
                 let here: Here = here.collect();
                 self.get_acquainted(online, &server, &here).await;
+                self.adopt_presence(online, server, here);
+            }
+        }
+    }
+
+    /// Кто теперь на связи на этом сервере.
+    pub(crate) fn adopt_presence(&self, online: &Online, server: String, here: Here) {
+        {
+            {
                 let present: BTreeSet<String> = here.keys().cloned().collect();
                 let before = online.here.lock().insert(server, here).unwrap_or_default();
                 let fresh: BTreeSet<String> =

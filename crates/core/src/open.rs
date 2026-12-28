@@ -7,6 +7,8 @@
 //! Имя человека — отпечаток его ключа, поэтому назваться чужим именем нельзя.
 
 mod backup;
+mod circle;
+mod circles;
 mod line;
 mod link;
 mod meet;
@@ -18,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use p2c_crypto::{
     Binding, Identity, PublicKey, Secret, decode, encode, random, safety_code, seal_hello,
 };
@@ -31,6 +33,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+pub(crate) use self::circle::{Circle, CircleInvite};
 use self::line::{Line, Note, STALE};
 use self::link::Invite;
 pub use self::link::picture;
@@ -119,6 +122,8 @@ enum Owner {
     /// Устройства с нашим же ключом.
     Own,
     Meet(String),
+    /// Дверь группы: здесь говорят для всех её участников. Рядом — номер ключа.
+    Door(String, u32),
 }
 
 /// Как идёт знакомство.
@@ -187,6 +192,7 @@ struct Inside {
     meets: BTreeMap<String, Known>,
     looking: Option<Neighbourhood>,
     claimed: Option<Instant>,
+    rounds: HashMap<String, circles::Round>,
 }
 
 /// Заявка устройства на ключ.
@@ -249,6 +255,12 @@ impl Rendezvous {
         self.bell.notify_one();
     }
 
+    /// Места встречи другие: состав группы или её ключ сменился.
+    fn places_moved(&self) {
+        self.inside.lock().period = 0;
+        self.bell.notify_one();
+    }
+
     /// Друзей стало больше или меньше: места встречи другие, а копия устарела.
     pub fn friends_changed(&self) {
         self.store.change(|saved| {
@@ -256,8 +268,7 @@ impl Rendezvous {
                 open.unsaved = true;
             }
         });
-        self.inside.lock().period = 0;
-        self.bell.notify_one();
+        self.places_moved();
     }
 
     pub fn view(&self, identity: &Identity, own: &str) -> OpenView {
@@ -316,11 +327,24 @@ impl Rendezvous {
     fn settle(&self, own: &str) {
         let now = self.nodes.now();
         let period = now.div_euclid(PERIOD);
-        let friends: Vec<(String, Secret)> = self.account(|account| {
+        let (friends, doors) = self.account(|account| {
             let friends = account.people.iter().filter(|(_, person)| person.contact);
-            friends
-                .filter_map(|(id, person)| Some((id.clone(), Secret::parse(&person.secret).ok()?)))
-                .collect()
+            let friends = friends
+                .filter_map(|(id, one)| Some((id.clone(), Secret::parse(&one.secret).ok()?)));
+            let mut friends: Vec<(String, Secret)> = friends.collect();
+            let mut doors = Vec::new();
+            for (id, circle) in &account.circles {
+                for (epoch, hall) in circle.halls() {
+                    doors.push((Owner::Door(id.clone(), epoch), hall.door(id)));
+                    if circle.closed_at.is_some() {
+                        // Осталось только сказать о роспуске тем, кто о нём не слышал.
+                        continue;
+                    }
+                    let others = circle.cards().keys().filter(|user| *user != own);
+                    friends.extend(others.map(|user| (user.clone(), hall.pair(id, own, user))));
+                }
+            }
+            (friends, doors)
         });
         let paused = self.paused.load(Ordering::Relaxed);
         let mut inside = self.inside.lock();
@@ -331,6 +355,9 @@ impl Rendezvous {
                 places.insert(self.own.place("own", "", period), Owner::Own);
                 for (id, secret) in friends.iter().filter(|_| !paused) {
                     places.insert(secret.place("signal", own, period), Owner::Friend(id.clone()));
+                }
+                for (owner, secret) in doors.iter().filter(|_| !paused) {
+                    places.insert(secret.place("door", "", period), owner.clone());
                 }
             }
             inside.lines.retain(|id, _| friends.iter().any(|(known, _)| known == id));
@@ -359,6 +386,8 @@ impl Rendezvous {
             tags.push(hex(&self.own.place("own", "", period)));
             let friends = friends.iter().filter(|_| !paused);
             tags.extend(friends.map(|(_, secret)| hex(&secret.place("signal", own, period))));
+            let doors = doors.iter().filter(|_| !paused);
+            tags.extend(doors.map(|(_, secret)| hex(&secret.place("door", "", period))));
         }
         // Порядок не должен ничего говорить о том, чьё это место.
         tags.sort_unstable();
@@ -372,7 +401,10 @@ impl Rendezvous {
         let person = person.context("Такого друга больше нет")?;
         let key = PublicKey::parse(person.devices.get(to).context("ключ друга неизвестен")?)?;
         let at = self.nodes.now();
-        let place = Secret::parse(&person.secret)?.place("signal", to, at.div_euclid(PERIOD));
+        let secrets = self.secrets_with(&person, &user_id(&identity.public), to);
+        ensure!(!secrets.is_empty(), "встречаться с этим человеком негде");
+        let places = secrets.iter().map(|one| one.place("signal", to, at.div_euclid(PERIOD)));
+        let places: Vec<Tag> = places.collect();
         let (n, address) = {
             let mut inside = self.inside.lock();
             let line = inside.lines.entry(to.to_owned()).or_default();
@@ -381,27 +413,42 @@ impl Rendezvous {
         };
         let note = Note { run: self.run.clone(), n, at, body: body.clone() };
         let from = user_id(&identity.public);
-        let sealed = seal(identity, &key, &place, (&from, to), &serde_json::to_vec(&note)?)?;
+        let (note, hello) = (serde_json::to_vec(&note)?, body["hi"] == true);
+        let mut result = Ok(());
+        for place in &places {
+            let sealed = seal(identity, &key, place, (&from, to), &note)?;
+            result = self.put(place, &sealed, address, hello, &person.nodes).await;
+        }
+        result
+    }
 
+    /// Кладёт запечатанное на место встречи: в локальной сети и на узлах.
+    async fn put(
+        &self,
+        place: &Tag,
+        sealed: &[u8],
+        address: Option<SocketAddr>,
+        hello: bool,
+        nodes: &[String],
+    ) -> Result<()> {
         // Узлы могут не работать, а цепочка соседей — дотянуться.
-        let (seen, data) = (hex(&place), encode(&sealed));
+        let (seen, data) = (hex(place), encode(sealed));
         let _ = self.flashes.send(Flash { place: seen, data, hops: u8::MAX });
 
         let ready = self.nodes.is_ready();
-        let hello = body["hi"] == true;
         let mut heard = Ok(());
         if address.is_some() {
-            heard = self.say_near(&place, &sealed, address);
+            heard = self.say_near(place, sealed, address);
         }
         // Пока адреса нет, всю сеть зовём, только если иначе никак или чтобы найти друг друга.
         if !ready || address.is_none() && hello {
-            heard = self.say_near(&place, &sealed, None);
+            heard = self.say_near(place, sealed, None);
         }
         if !ready && heard.is_ok() {
             // Ждать узлы незачем, но если связь вот-вот появится, сигнал уйдёт и туда.
             return Ok(());
         }
-        let far = self.nodes.publish(&hex(&place), &encode(&sealed), &person.nodes).await;
+        let far = self.nodes.publish(&hex(place), &encode(sealed), nodes).await;
         if address.is_some() { Ok(()) } else { far }
     }
 
@@ -509,7 +556,11 @@ impl Core {
                             online.mailbox.notify_one();
                         }
                         if first {
-                            open.inside.lock().claimed = None;
+                            let mut inside = open.inside.lock();
+                            inside.claimed = None;
+                            // Что сказали без узла, того дальние участники не слышали.
+                            inside.rounds.values_mut().for_each(circles::Round::again);
+                            drop(inside);
                             wake = Instant::now();
                         }
                     }
@@ -584,6 +635,7 @@ impl Core {
         }
 
         open.settle(&online.user);
+        wake = wake.min(self.circle_chores(online, open));
         if !say.is_empty() {
             let open = open.clone();
             tokio::spawn(async move {
@@ -632,6 +684,7 @@ impl Core {
             None => return,
             Some(Owner::Own) => self.on_claim(online, open, &tag, data),
             Some(Owner::Meet(id)) => self.on_meet(online, open, &id, data),
+            Some(Owner::Door(id, epoch)) => self.on_door(online, open, (&id, epoch), &tag, data),
             Some(Owner::Friend(user)) => {
                 self.on_friend(online, open, &user, (&tag, data), near).await
             }

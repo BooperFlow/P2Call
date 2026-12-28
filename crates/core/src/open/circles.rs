@@ -1,0 +1,721 @@
+//! Жизнь групп без базы ([`super::circle`]): кто на связи, встреча новичков и передача новостей.
+//!
+//! Кто на связи, участники узнают из коротких слов у «двери» — места встречи на публичных узлах,
+//! имя которого знает только группа. Одно слово слышат сразу все, поэтому узлам всё равно, сколько
+//! в группе людей. Всё остальное идёт внутри прямых соединений.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use p2c_crypto::{PublicKey, Secret};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use super::circle::{
+    Changed, Charter, Circle, CircleInvite, Heard, MAX_MEMBERS, Me, News, Signed, Word,
+    first_channels, greeters,
+};
+use super::{OPEN, PERIOD, Rendezvous, Tag, hex};
+use crate::core::{Core, Online};
+use crate::model::{Here, Whereabouts};
+use crate::store::{Account, Person};
+
+/// Как часто напоминать о себе и сколько верить чужому слову. В разговоре список должен быть точнее.
+const BEAT: Duration = Duration::from_secs(270);
+const FRESH: i64 = 11 * 60 * 1000;
+const TALK_BEAT: Duration = Duration::from_secs(50);
+const TALK_FRESH: i64 = 130 * 1000;
+/// Перемены подряд говорим одним словом.
+const GAP: Duration = Duration::from_millis(1500);
+/// Сколько участников встречают вернувшегося и как часто можно звать одного человека.
+const GREETERS: usize = 3;
+const AGAIN: Duration = Duration::from_secs(20);
+/// Новичок сначала должен услышать наше имя, а потом уже нас.
+const POLITE: Duration = Duration::from_millis(900);
+/// Столько карточек или слов помещается в одно сообщение.
+const PART: usize = 40;
+/// Слово у двери дополняется до ровной длины.
+const EVEN: usize = 256;
+const MAX_CIRCLES: usize = 50;
+/// Сколько помнить распущенную группу, чтобы сказать о ней остальным.
+const REMEMBER: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Что происходит в группе сейчас. Живёт только в памяти.
+#[derive(Default)]
+pub(super) struct Round {
+    present: BTreeMap<String, (Signed, Word)>,
+    said: Option<Instant>,
+    /// Есть что сказать, не дожидаясь своего часа.
+    news: bool,
+    called: HashMap<String, Instant>,
+    /// Какие новости каждому уже отдали.
+    told: HashMap<String, String>,
+}
+
+impl Round {
+    pub(super) fn again(&mut self) {
+        self.news = true;
+    }
+}
+
+fn is_fresh(word: &Word, now: i64) -> bool {
+    let talking = word.place.as_ref().is_some_and(|place| place.channel.is_some());
+    now - word.at < if talking { TALK_FRESH } else { FRESH }
+}
+
+/// Что говорят у двери.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Said {
+    Word(Signed),
+    Bye(News),
+}
+
+impl Rendezvous {
+    /// Все секреты, по которым нас ждёт этот человек: как друга и как соседа по группе.
+    pub(super) fn secrets_with(&self, person: &Person, own: &str, to: &str) -> Vec<Secret> {
+        let friend = Secret::parse(&person.secret).ok().filter(|_| person.contact);
+        let shared = self
+            .account(|account| account.circles.values().find_map(|circle| circle.pair(own, to)));
+        friend.into_iter().chain(shared).collect()
+    }
+
+    /// Мы сели в другой канал или вернулись: группа должна узнать.
+    pub(crate) fn moved(&self, circle: &str) {
+        self.inside.lock().rounds.entry(circle.to_owned()).or_default().news = true;
+        self.bell.notify_one();
+    }
+
+    fn me<'a>(&self, online: &'a Online) -> Me<'a> {
+        Me {
+            user: &online.user,
+            identity: &online.identity,
+            name: self.name(),
+            nodes: self.own_nodes(),
+        }
+    }
+}
+
+impl Core {
+    fn circle(&self, online: &Online, id: &str) -> Result<Circle> {
+        let known = self.account(online, |account| account.circles.get(id).cloned());
+        known.context("Этой группы больше нет")
+    }
+
+    /// Запоминает группу и показывает, что изменилось.
+    fn keep_circle(self: &Arc<Self>, online: &Arc<Online>, circle: Circle) -> Result<()> {
+        self.change_account(online, |account| account.circles.insert(circle.id.clone(), circle))?;
+        self.show_circles(online);
+        Ok(())
+    }
+
+    /// Делает из групп серверы: дальше чат, голос и картинки не знают, что базы нет.
+    pub(crate) fn show_circles(self: &Arc<Self>, online: &Arc<Online>) {
+        let Some(open) = online.open() else { return };
+        let now = open.nodes.now();
+        let usual = open.usual.clone();
+        let (own, me) = (&online.user, open.me(online));
+        let mut renamed = Vec::new();
+        let saved = self.change_account(online, |account| {
+            for circle in account.circles.values_mut() {
+                if circle.introduce(&me) {
+                    renamed.push(circle.id.clone());
+                }
+            }
+            account.circles.retain(|_, one| one.closed_at.is_none_or(|at| now - at < REMEMBER));
+            let circles = account.circles.values().filter(|circle| circle.closed_at.is_none());
+            account.servers = circles.map(|circle| circle.server(own, &usual)).collect();
+            let halls: Vec<_> = account
+                .circles
+                .values()
+                .filter_map(|circle| Some((circle.id.clone(), circle.hall()?, circle.epoch)))
+                .collect();
+            for (id, hall, epoch) in halls {
+                account.keep_key(&id, &hall, epoch);
+            }
+            meet_members(account, own);
+            account.settle_halls();
+            let servers = account.servers.iter().map(|server| server.id.clone());
+            let all: Vec<String> = account.circles.keys().cloned().collect();
+            (all, servers.collect::<Vec<String>>())
+        });
+        let (all, servers) = match saved {
+            Ok(known) => known,
+            Err(error) => return tracing::warn!("группы: {error:#}"),
+        };
+        online.here.lock().retain(|id, _| servers.contains(id));
+        {
+            let mut inside = open.inside.lock();
+            inside.rounds.retain(|id, _| all.contains(id));
+        }
+        servers.iter().for_each(|id| self.show_present(online, open, id));
+        renamed.iter().for_each(|id| open.moved(id));
+        open.places_moved();
+        self.sweep_crests(online);
+        self.seek_crests(online);
+        online.mailbox.notify_one();
+        self.voice.places_changed();
+        self.touch();
+    }
+
+    /// Показывает, кто в группе на связи.
+    fn show_present(&self, online: &Online, open: &Rendezvous, id: &str) {
+        let now = open.nodes.now();
+        let mut here: Here = {
+            let mut inside = open.inside.lock();
+            let round = inside.rounds.entry(id.to_owned()).or_default();
+            round.present.retain(|_, (_, word)| is_fresh(word, now));
+            let places = round.present.iter();
+            places
+                .filter_map(|(user, (_, word))| Some((user.clone(), word.place.clone()?)))
+                .collect()
+        };
+        here.insert(online.user.clone(), self.voice.whereabouts(OPEN, id));
+        if online.here.lock().get(id) != Some(&here) {
+            self.adopt_presence(online, id.to_owned(), here);
+        }
+    }
+
+    // ---------------------------------------------------------------- дверь
+
+    /// Всё, что группам надо делать по часам. Возвращает, когда зайти снова.
+    pub(super) fn circle_chores(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        open: &Arc<Rendezvous>,
+    ) -> Instant {
+        let now = Instant::now();
+        let mut wake = now + BEAT;
+        if open.check().is_err() {
+            return wake;
+        }
+        // Группу распустили, а кто-то об этом ещё не слышал. Устав подписан владельцем, поэтому
+        // сказать может любой.
+        let closed = self.account(online, |account| {
+            let closed = account.circles.values().filter(|circle| circle.closed_at.is_some());
+            closed.cloned().collect::<Vec<_>>()
+        });
+        for circle in closed {
+            {
+                let mut inside = open.inside.lock();
+                let round = inside.rounds.entry(circle.id.clone()).or_default();
+                if !round.news {
+                    continue;
+                }
+                let at = round.said.map_or(now, |said| said + GAP);
+                if at > now {
+                    wake = wake.min(at);
+                    continue;
+                }
+                (round.said, round.news) = (Some(now), false);
+            }
+            let news = News { charter: circle.news().charter, ..News::default() };
+            send(open, knock(&circle, open, &Said::Bye(news)));
+        }
+
+        let circles: Vec<String> = online.here.lock().keys().cloned().collect();
+        for id in circles {
+            let place = self.voice.whereabouts(OPEN, &id);
+            let beat = if place.channel.is_some() { TALK_BEAT } else { BEAT };
+            let due = {
+                let mut inside = open.inside.lock();
+                let round = inside.rounds.entry(id.clone()).or_default();
+                let pause = if round.news { GAP } else { beat };
+                let at = round.said.map_or(now, |said| said + pause);
+                if at <= now {
+                    (round.said, round.news) = (Some(now), false);
+                }
+                at
+            };
+            self.show_present(online, open, &id);
+            if due > now {
+                wake = wake.min(due);
+                continue;
+            }
+            wake = wake.min(now + beat);
+            self.say_at_door(online, open, &id, Some(place));
+        }
+        wake
+    }
+
+    /// Говорит слово всей группе.
+    fn say_at_door(
+        &self,
+        online: &Arc<Online>,
+        open: &Arc<Rendezvous>,
+        id: &str,
+        place: Option<Whereabouts>,
+    ) {
+        let said = self.circle(online, id).and_then(|circle| {
+            let word = circle.say(&online.user, open.nodes.now(), place)?;
+            knock(&circle, open, &Said::Word(word))
+        });
+        send(open, said);
+    }
+
+    /// Кто-то сказал слово у двери группы.
+    pub(super) fn on_door(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        open: &Arc<Rendezvous>,
+        (id, epoch): (&str, u32),
+        tag: &Tag,
+        data: &[u8],
+    ) -> Result<()> {
+        let circle = self.circle(online, id)?;
+        let hall = circle.halls().find(|(known, _)| *known == epoch).context("ключ сменился")?.1;
+        match serde_json::from_slice(&hall.open_word(&hex(tag), data)?)? {
+            Said::Word(word) => self.on_word(online, open, circle, word, true),
+            Said::Bye(news) => {
+                self.take_news(online, open, circle, news, "")?;
+                Ok(())
+            }
+        }
+    }
+
+    /// `aloud` — слово сказано сейчас, а не пересказано соседом.
+    fn on_word(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        open: &Arc<Rendezvous>,
+        mut circle: Circle,
+        signed: Signed,
+        aloud: bool,
+    ) -> Result<()> {
+        let id = circle.id.clone();
+        let now = open.nodes.now();
+        let (user, word, news) = match circle.hear(&signed, now, &online.user)? {
+            Heard::Word { user, word, news } => (user, word, news),
+            Heard::Doubt(user) => {
+                if aloud {
+                    self.invite_member(online, open, &id, user);
+                }
+                return Ok(());
+            }
+        };
+        if circle.closed_at.is_some() {
+            if aloud && word.version != circle.version() {
+                open.moved(&id);
+            }
+            return Ok(());
+        }
+        let blocked = self.person(online, &user).is_some_and(|person| person.blocked);
+        let version = circle.version();
+        if news {
+            self.keep_circle(online, circle)?;
+        }
+        let (came, chosen) = {
+            let mut inside = open.inside.lock();
+            let round = inside.rounds.entry(id.clone()).or_default();
+            let before = round.present.get(&user);
+            if before.is_some_and(|(_, known)| known.at >= word.at) || !is_fresh(&word, now) {
+                return Ok(());
+            }
+            let came = before.is_none_or(|(_, known)| !is_fresh(known, now));
+            let present = round.present.keys().chain([&online.user]);
+            let chosen = greeters(present, &user, GREETERS).contains(&online.user);
+            match word.place {
+                Some(_) => drop(round.present.insert(user.clone(), (signed, word.clone()))),
+                None => drop(round.present.remove(&user)),
+            }
+            (came && word.place.is_some(), chosen)
+        };
+        self.show_present(online, open, &id);
+        // Один из нас знает меньше другого, или человек только что пришёл и не знает, кто здесь.
+        let differs = word.version != version;
+        if aloud && !blocked && (came && chosen || version == 0 || differs && (came || chosen)) {
+            self.invite_member(online, open, &id, user);
+        }
+        Ok(())
+    }
+
+    /// Называет себя и зовёт участника соединиться: внутри соединения расскажем остальное.
+    fn invite_member(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        open: &Arc<Rendezvous>,
+        id: &str,
+        user: String,
+    ) {
+        {
+            let mut inside = open.inside.lock();
+            let round = inside.rounds.entry(id.to_owned()).or_default();
+            round.called.retain(|_, at| at.elapsed() < AGAIN);
+            if round.called.contains_key(&user) {
+                return;
+            }
+            round.called.insert(user.clone(), Instant::now());
+        }
+        if online.mail.lock().is_up(&user) {
+            return self.meet_member(online, &user);
+        }
+        open.moved(id);
+        let (core, online) = (self.clone(), online.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(POLITE).await;
+            let key = core.person(&online, &user);
+            let key = key.and_then(|person| PublicKey::parse(person.devices.get(&user)?).ok());
+            if let Some(key) = key
+                && let Err(error) = core.call_over(&online, &online.user, (&user, &user), &key)
+            {
+                tracing::info!("участник группы: {error:#}");
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- внутри соединения
+
+    /// Соединение с человеком открылось: сверяем, что каждый знает об общих группах.
+    pub(crate) fn meet_member(self: &Arc<Self>, online: &Arc<Online>, user: &str) {
+        let Some(open) = online.open() else { return };
+        self.share_friend_secret(online, user);
+        let shared = self.account(online, |account| {
+            let shared = account.circles.values().filter(|circle| circle.has(user));
+            shared.map(|circle| (circle.id.clone(), circle.summary())).collect::<Vec<_>>()
+        });
+        for (id, mark) in shared {
+            say(online, user, &json!({ "t": "circle", "id": id, "mark": mark }));
+            self.tell_present(online, open, &id, user);
+        }
+    }
+
+    /// Рассказывает, кто сейчас на связи: слова подписаны, поэтому их можно пересказать.
+    fn tell_present(&self, online: &Online, open: &Rendezvous, id: &str, user: &str) {
+        let now = open.nodes.now();
+        let words: Vec<Signed> = {
+            let inside = open.inside.lock();
+            let present = inside.rounds.get(id).into_iter().flat_map(|round| &round.present);
+            let others = present.filter(|(who, (_, word))| *who != user && is_fresh(word, now));
+            others.map(|(_, (signed, _))| signed.clone()).collect()
+        };
+        for part in words.chunks(PART) {
+            say(online, user, &json!({ "t": "circle", "id": id, "words": part }));
+        }
+    }
+
+    /// Участник рассказал о группе. Кто он, подтвердило само соединение.
+    pub(crate) fn on_circle(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        user: &str,
+        mut body: Value,
+    ) -> Result<()> {
+        let open = online.open().context("это не база")?;
+        let id = body["id"].as_str().context("неполное слово")?.to_owned();
+        let Ok(circle) = self.circle(online, &id) else { return Ok(()) };
+        if !circle.has(user) {
+            return Ok(());
+        }
+        if let Some(mark) = body["mark"].as_str() {
+            if mark != circle.summary() {
+                self.tell_news(online, open, &circle, user);
+            }
+        } else if body["news"].is_object() {
+            let news = serde_json::from_value(body["news"].take())?;
+            self.take_news(online, open, circle, news, user)?;
+        } else if body["words"].is_array() {
+            let words: Vec<Signed> = serde_json::from_value(body["words"].take())?;
+            for word in words.into_iter().take(PART) {
+                let circle = self.circle(online, &id)?;
+                if let Err(error) = self.on_word(online, open, circle, word, false) {
+                    tracing::debug!("пересказанное слово: {error:#}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Рассказывает участнику всё, что знаем сами; одно и то же дважды не повторяем.
+    fn tell_news(&self, online: &Online, open: &Rendezvous, circle: &Circle, user: &str) {
+        let summary = circle.summary();
+        {
+            let mut inside = open.inside.lock();
+            let round = inside.rounds.entry(circle.id.clone()).or_default();
+            if round.told.insert(user.to_owned(), summary.clone()) == Some(summary) {
+                return;
+            }
+        }
+        let News { charter, cards, gone } = circle.news();
+        let mut parts = vec![News { charter, ..News::default() }];
+        parts.extend(
+            cards.chunks(PART).map(|part| News { cards: part.to_vec(), ..News::default() }),
+        );
+        let gone: Vec<(String, Signed)> = gone.into_iter().collect();
+        parts.extend(
+            gone.chunks(PART)
+                .map(|part| News { gone: part.iter().cloned().collect(), ..News::default() }),
+        );
+        for news in parts {
+            say(online, user, &json!({ "t": "circle", "id": circle.id, "news": news }));
+        }
+    }
+
+    fn take_news(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        open: &Arc<Rendezvous>,
+        mut circle: Circle,
+        news: News,
+        from: &str,
+    ) -> Result<Changed> {
+        if news.cards.len() > MAX_MEMBERS || news.gone.len() > MAX_MEMBERS {
+            bail!("слишком много новостей разом");
+        }
+        let (id, epoch) = (circle.id.clone(), circle.epoch);
+        let was_closed = circle.closed_at.is_some();
+        let changed = circle.learn(news, &open.me(online), from);
+        let name = circle.server(&online.user, &[]).name;
+        if changed.expelled {
+            self.forget_circle(online, &id)?;
+            self.notice(true, format!("Группа «{name}» сменила ключ, и вас в ней больше нет"));
+            return Ok(changed);
+        }
+        if !changed.news {
+            return Ok(changed);
+        }
+        if changed.closed && !was_closed {
+            circle.closed_at = Some(open.nodes.now());
+            self.notice(false, format!("Группу «{name}» распустили"));
+        }
+        let renewed = circle.epoch != epoch;
+        self.keep_circle(online, circle)?;
+        if renewed {
+            // С новым ключом нужен и новый пропуск: его увидят в нашем слове.
+            open.moved(&id);
+        }
+        self.spread(online, open, &id, from);
+        Ok(changed)
+    }
+
+    /// Новость расходится дальше по всем открытым соединениям.
+    fn spread(&self, online: &Online, open: &Rendezvous, id: &str, except: &str) {
+        let Ok(circle) = self.circle(online, id) else { return };
+        let near = online.mail.lock().near();
+        for (user, _) in near.iter().filter(|(user, _)| user != except && circle.has(user)) {
+            self.tell_news(online, open, &circle, user);
+        }
+    }
+
+    // ---------------------------------------------------------------- действия
+
+    pub(crate) fn found_circle(self: &Arc<Self>, name: &str) -> Result<String> {
+        let (online, open) = self.rendezvous()?;
+        self.has_room(&online)?;
+        let circle = Circle::found(name, first_channels(), &open.me(&online), open.nodes.now())?;
+        let id = circle.id.clone();
+        self.enter_with(&online, &open, circle)?;
+        Ok(id)
+    }
+
+    pub(crate) fn enter_circle(self: &Arc<Self>, invite: &str) -> Result<String> {
+        let (online, open) = self.rendezvous()?;
+        let invite = CircleInvite::read(invite)?;
+        if let Ok(known) = self.circle(&online, &invite.id) {
+            if known.closed_at.is_some() {
+                bail!("Эту группу распустили");
+            }
+            if known.epoch >= invite.epoch {
+                return Ok(invite.id);
+            }
+        }
+        self.has_room(&online)?;
+        let circle = Circle::join(&invite, &open.me(&online), open.nodes.now())?;
+        self.enter_with(&online, &open, circle)?;
+        Ok(invite.id)
+    }
+
+    fn has_room(&self, online: &Online) -> Result<()> {
+        if self.account(online, |account| account.circles.len()) >= MAX_CIRCLES {
+            bail!("Групп слишком много: выйдите из ненужных");
+        }
+        Ok(())
+    }
+
+    /// Группа без базы держится на прямых соединениях, поэтому участники видят адреса друг друга:
+    /// об этом страница говорит до вступления. Выключатель «ни от кого» остаётся главным.
+    fn enter_with(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        open: &Rendezvous,
+        circle: Circle,
+    ) -> Result<()> {
+        let id = circle.id.clone();
+        self.change_account(online, |account| account.shown_to.insert(id.clone(), true))?;
+        self.keep_circle(online, circle)?;
+        open.friends_changed();
+        open.moved(&id);
+        Ok(())
+    }
+
+    pub(crate) fn leave_circle(self: &Arc<Self>, id: &str) -> Result<()> {
+        let (online, open) = self.rendezvous()?;
+        let circle = self.circle(&online, id)?;
+        if circle.is_mine() {
+            bail!("Владелец не может выйти: он может только удалить группу");
+        }
+        let news = circle.farewell(&online.user, open.nodes.now())?;
+        for (user, _) in online.mail.lock().near().iter().filter(|(user, _)| circle.has(user)) {
+            // Замок почты держать нельзя: он нужен и самому слову.
+            let word = json!({ "t": "circle", "id": id, "news": news });
+            let (online, user) = (online.clone(), user.clone());
+            tokio::spawn(async move { say(&online, &user, &word) });
+        }
+        send(&open, knock(&circle, &open, &Said::Bye(news)));
+        self.forget_circle(&online, id)
+    }
+
+    fn forget_circle(self: &Arc<Self>, online: &Arc<Online>, id: &str) -> Result<()> {
+        self.change_account(online, |account| {
+            account.circles.remove(id);
+            account.shown_to.remove(id);
+        })?;
+        self.show_circles(online);
+        Ok(())
+    }
+
+    /// Владелец меняет устав.
+    pub(crate) fn amend_circle(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        id: &str,
+        edit: impl FnOnce(&mut Charter),
+    ) -> Result<()> {
+        let open = online.open().context("это не база")?;
+        let mut circle = self.circle(online, id)?;
+        circle.amend(edit)?;
+        self.keep_circle(online, circle)?;
+        self.spread(online, open, id, "");
+        open.moved(id);
+        Ok(())
+    }
+
+    pub(crate) fn close_circle(self: &Arc<Self>, id: &str) -> Result<()> {
+        let (online, open) = self.rendezvous()?;
+        let mut circle = self.circle(&online, id)?;
+        circle.close(open.nodes.now())?;
+        self.keep_circle(&online, circle)?;
+        open.moved(id);
+        Ok(())
+    }
+
+    /// Меняет ключ группы: прежняя ссылка больше не действует, а `out` исключён.
+    pub(crate) fn rekey_circle(
+        self: &Arc<Self>,
+        online: &Arc<Online>,
+        id: &str,
+        out: Option<&str>,
+    ) -> Result<()> {
+        let open = online.open().context("это не база")?;
+        let mut circle = self.circle(online, id)?;
+        circle.rekey(&open.me(online), out)?;
+        if let Some(out) = out {
+            // Пусть узнает сразу, а не гадает, куда все пропали.
+            let news = News { charter: circle.news().charter, ..News::default() };
+            say(online, out, &json!({ "t": "circle", "id": id, "news": news }));
+        }
+        self.keep_circle(online, circle)?;
+        self.spread(online, open, id, "");
+        open.moved(id);
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- дружба
+
+    /// Соседи по группе стали друзьями: им нужен свой секрет, чтобы дружба пережила группу.
+    fn share_friend_secret(&self, online: &Online, user: &str) {
+        let lacks = |person: Person| person.contact && person.secret.is_empty();
+        if online.user.as_str() < user
+            && self.person(online, user).is_some_and(lacks)
+            && let Ok(secret) = Secret::generate()
+        {
+            let word = json!({ "t": "friend", "secret": secret.to_text() });
+            say(online, user, &word);
+        }
+    }
+
+    pub(crate) fn on_friend_secret(&self, online: &Online, user: &str, body: &Value) -> Result<()> {
+        let secret = Secret::parse(body["secret"].as_str().context("неполное слово")?)?;
+        let news = self.change_account(online, |account| {
+            let person = account.people.get_mut(user).filter(|person| person.contact)?;
+            let lacks = person.secret.is_empty();
+            if lacks {
+                person.secret = secret.to_text();
+            }
+            Some(lacks)
+        })?;
+        if news == Some(true) {
+            // Повторяем его же: друг запомнит, только когда мы согласны.
+            say(online, user, &json!({ "t": "friend", "secret": secret.to_text() }));
+            online.open().into_iter().for_each(|open| open.friends_changed());
+        }
+        Ok(())
+    }
+}
+
+/// Записывает участников в людей: ключи нужны почте и звонкам. Кого в группах больше нет, забывает.
+fn meet_members(account: &mut Account, own: &str) {
+    let Account { circles, people, .. } = account;
+    let circles: Vec<&Circle> =
+        circles.values().filter(|circle| circle.closed_at.is_none()).collect();
+    people.retain(|id, person| {
+        let stays = person.contact || person.asks || person.blocked || id == own;
+        stays || circles.iter().any(|circle| circle.has(id))
+    });
+    for (id, card) in circles.iter().flat_map(|circle| circle.cards()).filter(|(id, _)| *id != own)
+    {
+        let person = people.entry(id.clone()).or_default();
+        if person.devices.is_empty() {
+            // Имя человека — отпечаток его ключа, поэтому сменить ключ он не может.
+            person.devices = BTreeMap::from([(id.clone(), card.key.clone())]);
+            person.listed = true;
+        }
+        if !person.contact {
+            (person.name, person.nodes) = (card.name.clone(), card.nodes.clone());
+        }
+    }
+}
+
+fn say(online: &Online, user: &str, word: &Value) {
+    // Не дошло сейчас — сверимся при следующей встрече.
+    online.mail.lock().whisper(user, word);
+}
+
+/// Что положить у двери: место, запечатанное слово и узлы, которые слушают участники.
+type Knock = (Vec<(Tag, Vec<u8>)>, Vec<String>);
+
+fn knock(circle: &Circle, open: &Rendezvous, said: &Said) -> Result<Knock> {
+    let mut text = serde_json::to_vec(said)?;
+    text.resize(text.len().next_multiple_of(EVEN), b' ');
+    let period = open.nodes.now().div_euclid(PERIOD);
+    // Кто о новом ключе ещё не слышал, стоит у прежней двери.
+    let words = circle.halls().map(|(_, hall)| {
+        let place = hall.door(&circle.id).place("door", "", period);
+        Ok((place, hall.seal_word(&hex(&place), &text)?))
+    });
+    let words = words.collect::<Result<_>>()?;
+    let mut nodes: Vec<String> =
+        circle.cards().values().flat_map(|card| card.nodes.iter().cloned()).collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes.truncate(super::MAX_NODES);
+    Ok((words, nodes))
+}
+
+fn send(open: &Arc<Rendezvous>, knock: Result<Knock>) {
+    let open = open.clone();
+    tokio::spawn(async move {
+        let said = async {
+            let (words, nodes) = knock?;
+            for (place, sealed) in words {
+                open.put(&place, &sealed, None, true, &nodes).await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(error) = said.await {
+            tracing::info!("дверь группы: {error:#}");
+        }
+    });
+}

@@ -21,7 +21,7 @@ use crate::keys::{self, Change, Guard, OldKey, Opened};
 use crate::mail::Parcel;
 use crate::model::{Contact, Profile, Server};
 use crate::notebook::Book;
-use crate::open::OPEN;
+use crate::open::{Circle, OPEN};
 use crate::road::MediaServer;
 use crate::seals::Seal;
 
@@ -162,6 +162,9 @@ pub struct Account {
     /// Под каким именем лежат чужие письма, которые мы везём.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) carry: Option<Uuid>,
+    /// Группы без базы. Серверами они становятся в [`Account::servers`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) circles: BTreeMap<String, Circle>,
     /// Картинки серверов.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) crests: BTreeMap<String, Crest>,

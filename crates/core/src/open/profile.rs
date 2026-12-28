@@ -83,6 +83,7 @@ impl Core {
             self.keep_roads(&online),
             self.keep_helpers(&online),
         ]);
+        self.show_circles(&online);
         // Если интернета нет, друзья могут быть в этой же сети.
         self.greet(&online, None);
         self.touch();

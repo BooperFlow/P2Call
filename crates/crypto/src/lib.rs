@@ -6,9 +6,11 @@
 //!   отправителя подтверждает сам шифр;
 //! - звонки — `Noise_KK`: обе стороны знают ключи друг друга, а ключ разговора временный. Тот,
 //!   кто позже украдёт долгий ключ, записанный разговор не расшифрует;
-//! - знакомство без сервера — `Noise_XX`, подробнее в `meeting`.
+//! - знакомство без сервера — `Noise_XX`, подробнее в `meeting`;
+//! - группа без базы — подписи Ed25519, подробнее в `circle`.
 
 mod backup;
+mod circle;
 mod friend;
 mod hall;
 mod meeting;
@@ -23,6 +25,7 @@ use snow::{Builder, HandshakeState};
 use zeroize::Zeroizing;
 
 pub use backup::{PasswordKeys, open_backup, password_keys, seal_backup};
+pub use circle::{Signer, is_signed};
 pub use friend::{FriendMark, friend_code, read_friend_code};
 pub use hall::{Hall, is_sealed_name};
 pub use meeting::{Channel, MAX_SIGNAL, Meeting, Secret, seal_hello};

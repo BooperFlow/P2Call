@@ -70,8 +70,12 @@ impl Core {
         let online = self.online(base)?;
         data.as_deref().map(check).transpose()?;
         let face = data.as_deref().map(mark);
-        let change = json!({ "p_server": server, "p_face": face });
-        online.client()?.call::<Value>("set_server_face", change).await?;
+        if online.open().is_some() {
+            self.amend_circle(&online, server, |charter| charter.face = face)?;
+        } else {
+            let change = json!({ "p_server": server, "p_face": face });
+            online.client()?.call::<Value>("set_server_face", change).await?;
+        }
         if let Some(data) = data {
             self.keep_crest(&online, server, &data)?;
         }

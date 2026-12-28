@@ -1469,6 +1469,14 @@ impl Core {
                     let own = lane == Lane::Letters && user == online.user;
                     return if own { self.on_book(online, device, &body) } else { Ok(()) };
                 }
+                if body["t"] == "circle" {
+                    let known = lane == Lane::Letters && online.open().is_some();
+                    return if known { self.on_circle(online, user, body) } else { Ok(()) };
+                }
+                if body["t"] == "friend" {
+                    let known = lane == Lane::Letters && online.open().is_some();
+                    return if known { self.on_friend_secret(online, user, &body) } else { Ok(()) };
+                }
                 if body["t"] == "past" {
                     let own = lane == Lane::Letters && user == online.user;
                     return if own { self.on_past(online, device, &body) } else { Ok(()) };
@@ -1527,6 +1535,7 @@ impl Core {
             self.vouch_to(online, device);
             self.renew_seal(online, device)?;
             self.say_look(online, user, device);
+            self.meet_member(online, user);
             self.ask_crests(online, user, device);
             self.give(online, device);
             self.mesh_up(&Hop::Known(online.base.clone(), device.to_owned()));

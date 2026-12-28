@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::chat::FRESH;
 use crate::core::{Core, Online, Way, channel};
 use crate::model::*;
+use crate::open::{CircleInvite, OPEN};
 use crate::store::Account;
 
 fn check_name(name: &str) -> Result<&str> {
@@ -49,7 +50,9 @@ fn speakers(here: &[(&String, String, &Whereabouts)], channel: &str) -> Vec<Spea
 impl Core {
     pub(crate) async fn refresh_servers(self: &Arc<Self>, online: &Arc<Online>) {
         let _turn = online.refreshing.lock().await;
-        let Way::Base { client, realtime } = &online.way else { return };
+        let Way::Base { client, realtime } = &online.way else {
+            return self.show_circles(online);
+        };
         let servers: Vec<Server> = match client.call("my_servers", json!({})).await {
             Ok(servers) => servers,
             Err(error) => {
@@ -136,6 +139,9 @@ impl Core {
 
     /// Отмечается на сервере: на связи и в каком голосовом канале.
     pub(crate) fn tell_place(&self, online: &Online, server: &str) {
+        if let Some(open) = online.open() {
+            return open.moved(server);
+        }
         let place = self.voice.whereabouts(&online.base, server);
         let urgent = place.channel.is_some();
         let state = serde_json::to_value(place).unwrap_or_default();
@@ -275,19 +281,34 @@ impl Core {
     }
 
     pub async fn create_server(self: &Arc<Self>, base: &str, name: &str) -> Result<String> {
+        if base == OPEN {
+            return self.found_circle(check_name(name)?);
+        }
         let channels = [("общий", ChannelKind::Text), ("Голосовой", ChannelKind::Voice)];
         self.found_server(base, check_name(name)?, channels).await
     }
 
     pub async fn join_server(self: &Arc<Self>, base: &str, invite: &str) -> Result<String> {
+        if CircleInvite::is_one(invite) {
+            return self.enter_circle(invite);
+        }
+        if base == OPEN {
+            bail!("Это не ссылка в группу P2Call");
+        }
         self.enter_server(base, invite).await
     }
 
     pub async fn leave_server(self: &Arc<Self>, base: &str, server: &str) -> Result<()> {
+        if base == OPEN {
+            return self.leave_circle(server);
+        }
         self.act(base, "leave_server", json!({ "p_server": server })).await
     }
 
     pub async fn delete_server(self: &Arc<Self>, base: &str, server: &str) -> Result<()> {
+        if base == OPEN {
+            return self.close_circle(server);
+        }
         self.act(base, "delete_server", json!({ "p_server": server })).await
     }
 
@@ -297,6 +318,11 @@ impl Core {
         server: &str,
         name: &str,
     ) -> Result<()> {
+        if base == OPEN {
+            let (online, _) = self.rendezvous()?;
+            let name = check_name(name)?.to_owned();
+            return self.amend_circle(&online, server, |charter| charter.name = name);
+        }
         let name = self.closed_name(&*self.online(base)?, server, None, check_name(name)?)?;
         self.act(base, "rename_server", json!({ "p_server": server, "p_name": name })).await
     }
@@ -304,15 +330,22 @@ impl Core {
     pub async fn renew_invite(self: &Arc<Self>, base: &str, server: &str) -> Result<String> {
         let online = self.online(base)?;
         // Прежний код мог попасть не в те руки, а в нём был и ключ.
-        self.mark_stale(&online, server, true)?;
-        let () = self.act(base, "renew_invite", json!({ "p_server": server })).await?;
-        self.renew_stale(&online).await;
+        if online.open().is_some() {
+            self.rekey_circle(&online, server, None)?;
+        } else {
+            self.mark_stale(&online, server, true)?;
+            let () = self.act(base, "renew_invite", json!({ "p_server": server })).await?;
+            self.renew_stale(&online).await;
+        }
         let view = |a: &Account| Some(a.invite(a.servers.iter().find(|one| one.id == server)?));
         self.account(&online, view).context("Этого сервера больше нет")
     }
 
     pub async fn kick(self: &Arc<Self>, base: &str, server: &str, user: &str) -> Result<()> {
         let online = self.online(base)?;
+        if online.open().is_some() {
+            return self.rekey_circle(&online, server, Some(user));
+        }
         self.mark_stale(&online, server, true)?;
         let () =
             self.act(base, "kick_member", json!({ "p_server": server, "p_user": user })).await?;
@@ -329,6 +362,11 @@ impl Core {
     ) -> Result<String> {
         let channel = uuid::Uuid::new_v4().to_string();
         let online = self.online(base)?;
+        if online.open().is_some() {
+            let fresh = Channel { id: channel.clone(), name: check_name(name)?.to_owned(), kind };
+            self.amend_circle(&online, server, |charter| charter.channels.push(fresh))?;
+            return Ok(channel);
+        }
         let name = self.closed_name(&online, server, Some((&channel, kind)), check_name(name)?)?;
         let arguments =
             json!({ "p_server": server, "p_name": name, "p_kind": kind, "p_channel": channel });
@@ -351,11 +389,31 @@ impl Core {
             Some((server.id.clone(), one.kind))
         });
         let (server, kind) = place.context("Этого канала больше нет")?;
+        if online.open().is_some() {
+            let name = check_name(name)?.to_owned();
+            return self.amend_circle(&online, &server, |charter| {
+                if let Some(one) = charter.channels.iter_mut().find(|one| one.id == channel) {
+                    one.name = name;
+                }
+            });
+        }
         let name = self.closed_name(&online, &server, Some((channel, kind)), check_name(name)?)?;
         self.act(base, "rename_channel", json!({ "p_channel": channel, "p_name": name })).await
     }
 
     pub async fn delete_channel(self: &Arc<Self>, base: &str, channel: &str) -> Result<()> {
+        if base == OPEN {
+            let (online, _) = self.rendezvous()?;
+            let server = self.account(&online, |account| {
+                let mut servers = account.servers.iter();
+                let home = servers.find(|s| s.channels.iter().any(|one| one.id == channel))?;
+                Some(home.id.clone())
+            });
+            let server = server.context("Этого канала больше нет")?;
+            return self.amend_circle(&online, &server, |charter| {
+                charter.channels.retain(|one| one.id != channel);
+            });
+        }
         self.act(base, "delete_channel", json!({ "p_channel": channel })).await
     }
 }

@@ -78,6 +78,32 @@ impl Hall {
         Ok(String::from_utf8(text)?.trim_end_matches('\0').to_owned())
     }
 
+    /// Группа без базы: общий секрет двух участников, которые не знакомы. Знают его и остальные
+    /// участники, поэтому он только для места встречи, а сами сигналы закрыты ключами двоих.
+    pub fn pair(&self, circle: &str, one: &str, two: &str) -> Secret {
+        let (first, second) = if one < two { (one, two) } else { (two, one) };
+        self.secret("p2call/pair/1", &[circle, first, second])
+    }
+
+    /// Место, где участники группы без базы узнают друг о друге.
+    pub fn door(&self, circle: &str) -> Secret {
+        self.secret("p2call/door/1", &[circle])
+    }
+
+    fn secret(&self, purpose: &str, fields: &[&str]) -> Secret {
+        let code = mac(self.as_bytes(), purpose, fields).finalize().into_bytes();
+        Secret::from_bytes(&code).expect("длина верная")
+    }
+
+    /// Закрывает слово для всей группы. `place` — где его говорят.
+    pub fn seal_word(&self, place: &str, word: &[u8]) -> Result<Vec<u8>> {
+        self.sealer("p2call/words/1").seal(place, word)
+    }
+
+    pub fn open_word(&self, place: &str, sealed: &[u8]) -> Result<Vec<u8>> {
+        self.sealer("p2call/words/1").open(place, sealed)
+    }
+
     /// Передаёт следующий ключ тем, кто знает этот: иначе его мог бы прислать кто угодно.
     pub fn seal_next(&self, server: &str, next: &Self) -> Result<String> {
         Ok(encode(&self.sealer("p2call/next/1").seal(server, next.as_bytes())?))
@@ -125,6 +151,20 @@ mod tests {
         assert!(Hall::generate().unwrap().open_name("a", &short).is_err());
         // Самое длинное название влезает в базу.
         assert!(hall.seal_name("a", &"😀".repeat(60)).unwrap().len() <= 500);
+    }
+
+    #[test]
+    fn members_of_a_group_meet_where_nobody_else_can() {
+        let (hall, other) = (Hall::generate().unwrap(), Hall::generate().unwrap());
+        assert!(hall.pair("g", "anna", "eve") == hall.pair("g", "eve", "anna"));
+        for else_where in
+            [hall.pair("h", "anna", "eve"), other.pair("g", "anna", "eve"), hall.door("g")]
+        {
+            assert!(hall.pair("g", "anna", "eve") != else_where);
+        }
+        let word = hall.seal_word("a", b"hi").unwrap();
+        assert_eq!(hall.open_word("a", &word).unwrap(), b"hi");
+        assert!(hall.open_word("b", &word).is_err() && other.open_word("a", &word).is_err());
     }
 
     #[test]

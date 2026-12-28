@@ -94,7 +94,7 @@ impl Account {
         self.brought.drain(..extra);
     }
 
-    fn keep_key(&mut self, server: &str, hall: &Hall, epoch: u32) {
+    pub(crate) fn keep_key(&mut self, server: &str, hall: &Hall, epoch: u32) {
         let ring = self.halls.entry(server.to_owned()).or_default();
         (ring.key, ring.epoch, ring.stale) = (hall.to_text(), epoch, false);
         self.legacy.remove(server);
@@ -209,6 +209,9 @@ impl Account {
 
     /// Чем пригласить на сервер; пусто — ключа здесь нет, и приглашать нечем.
     pub(crate) fn invite(&self, server: &Server) -> String {
+        if self.circles.contains_key(&server.id) {
+            return server.invite.clone();
+        }
         match self.hall(server) {
             Some(hall) => {
                 format!("{}.{}", server.invite, URL_SAFE_NO_PAD.encode(hall.as_bytes()))
