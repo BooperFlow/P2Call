@@ -4,10 +4,12 @@
 //! так стрим получают только те, кто его смотрит. Всем управляет одна задача, поэтому события
 //! сервера, движка и человека не перемешиваются.
 
+mod format;
 mod gear;
 mod hosting;
 mod room;
 mod share;
+mod small;
 mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -59,7 +61,7 @@ pub struct Voice {
     shown: Mutex<Shown>,
     targets: RwLock<Targets>,
     /// Раздача своего стрима: ей нужен его звук.
-    host: Mutex<Option<Arc<Host>>>,
+    hosts: Mutex<Vec<(LinkId, Arc<Host>)>>,
     level: Mutex<MicLevel>,
     /// Общедоступные STUN-серверы: для баз, владелец которых не задал своих.
     servers: RwLock<Vec<IceServer>>,
@@ -71,6 +73,8 @@ struct Light {
     on: bool,
     /// На сколько миллисекунд плеер отстаёт от звука.
     delay: u32,
+    /// Раскрывает ли видеокарта H265.
+    h265: bool,
     /// Пришло видео, которое ему не показать: до конца работы раскрываем сами.
     unfit: bool,
 }
@@ -147,10 +151,17 @@ enum Order {
     /// Человек ответил на просьбу системы: захват начался или нет.
     /// Захват запустился или нет; число — которая это была попытка.
     Captured(Capture, u64, Result<()>),
+    /// Наша видеокарта сжимает и в H265.
+    CardKnowsH265,
+    /// Страница больше не показывает H265.
+    NoH265,
     /// То же про общее сжатие стрима.
     Shared(u64, Result<()>),
     /// То же про раздачу через медиасервер.
     Hosted(u64, Result<Host>),
+    /// И то и другое — про маленькую версию.
+    SharedSmall(u64, Result<()>),
+    HostedSmall(u64, Result<Host>),
     HostTrouble(u64, HostEvent),
     /// Стрим через медиасервер до нас не доходит, и почему.
     Unseated(LinkId, &'static str),
@@ -226,7 +237,7 @@ impl Voice {
                 inbox: Mutex::new(Some(Inbox { orders: inbox, sound })),
                 shown: Mutex::default(),
                 targets: RwLock::default(),
-                host: Mutex::default(),
+                hosts: Mutex::default(),
                 level: Mutex::default(),
                 servers: RwLock::default(),
             }
@@ -474,15 +485,31 @@ impl Voice {
         }
     }
 
+    /// Для проверок: будто стрим `p<номер>` не помещается в канал.
+    #[cfg(debug_assertions)]
+    pub fn pretend_narrow(&self, key: &str) {
+        let link = key.strip_prefix('p').and_then(|link| link.parse().ok());
+        self.tell(Order::Unseated(link.unwrap(), p2c_cast::NARROW));
+    }
+
     /// Страница сообщает, умеет ли она распаковывать стримы и на сколько при этом отстаёт.
-    pub fn light(&self, on: bool, delay: u32) {
+    pub fn light(&self, on: bool, delay: u32, h265: bool) {
         let mut light = self.light.lock();
-        (light.on, light.delay) = (on, delay);
+        let lost = light.h265 && !h265 && on;
+        (light.on, light.delay, light.h265) = (on, delay, h265);
+        drop(light);
+        if lost {
+            self.tell(Order::NoH265);
+        }
+    }
+
+    fn shows_h265(&self) -> bool {
+        self.wants_packed().is_some() && self.light.lock().h265
     }
 
     /// Просить ли стримы сжатыми, и если да, на сколько придержать их звук.
     fn wants_packed(&self) -> Option<u32> {
-        let Light { on, delay, unfit } = *self.light.lock();
+        let Light { on, delay, unfit, .. } = *self.light.lock();
         let allowed = self.core.upgrade().is_some_and(|core| core.settings().light_streams);
         (on && !unfit && allowed).then_some(delay)
     }
@@ -604,10 +631,8 @@ async fn send_sound(
 ) {
     while let Some((track, samples)) = sound.recv().await {
         let Some(voice) = voice.upgrade() else { return };
-        if track == Track::System
-            && let Some(host) = &*voice.host.lock()
-        {
-            host.sound(&samples);
+        if track == Track::System {
+            voice.hosts.lock().iter().for_each(|(_, host)| host.sound(&samples));
         }
         let links = {
             let targets = voice.targets.read();

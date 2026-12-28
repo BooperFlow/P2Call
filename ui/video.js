@@ -1,7 +1,7 @@
 // Рисует кадры I420 прямо из приложения: через WebGL, а если его нет — на обычном холсте.
 // Стримы, которые страница умеет распаковать сама, показывает light.js.
 
-import { lightScreen, playLight } from "./light.js";
+import { ability, lightScreen, playLight } from "./light.js";
 import { please } from "./link.js";
 
 const VERTEX = `
@@ -154,13 +154,18 @@ const isLight = (key) => key.startsWith("p");
 /** На чём показывать поток `key`. */
 export const screenFor = (key) => (isLight(key) ? lightScreen() : document.createElement("canvas"));
 
+/** Плеер не справился. Был H265 — попросим H264, а не вышло и с ним — приложение раскроет само. */
+async function refuseLight(h265) {
+  const { on, delay } = h265 ? await ability() : { on: false, delay: 0 };
+  please("light", { on, delay, h265: false });
+}
+
 /**
  * Рисует поток `key` на холсте, пока не позовут возвращённую функцию. `pause` — сколько
  * отдыхать между кадрами: своему предпросмотру все шестьдесят в секунду ни к чему.
  */
 export function playVideo(canvas, key, pause = 0) {
-  // Не справились — приложение само пришлёт этот стрим по-старому.
-  if (isLight(key)) return playLight(canvas, key, () => please("light", { on: false, delay: 0 }), (late) => please("slow", { key, late }));
+  if (isLight(key)) return playLight(canvas, key, refuseLight, (late) => please("slow", { key, late }));
   const viewer = String(Math.random());
   let alive = true;
   let paint = null;

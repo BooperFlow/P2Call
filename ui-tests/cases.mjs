@@ -690,7 +690,7 @@ export default {
     const asked = (await page.called("light")).length;
     await page.run("void (mock.broken = true)");
     await page.until(`window.mock.calls.filter(([n]) => n === 'light').length > ${asked}`, "отказ от плеера", 20000);
-    assert.deepEqual((await page.called("light")).at(-1), { on: false, delay: 0 });
+    assert.deepEqual((await page.called("light")).at(-1), { on: false, delay: 0, h265: false });
     await show("v2");
     await page.until("!!document.querySelector('.tile > canvas.live') && !document.querySelector('.tile > video')");
   },

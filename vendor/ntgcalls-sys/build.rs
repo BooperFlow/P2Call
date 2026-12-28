@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 /// P2Call: архив правим один раз, когда скачали. Меняется правка — меняйте и это имя, иначе
 /// останется прежний архив: папка сборки переживает и обновления, и кэш на GitHub.
-const PATCH: &str = "h264";
+const PATCH: &str = "card";
 
 fn shared_name() -> Option<&'static str> {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -63,7 +63,7 @@ fn download_lib(out: &PathBuf) -> PathBuf {
         let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
         let lib = draft.join("lib").join(if windows { "ntgcalls.lib" } else { "libntgcalls.a" });
         let mut archive = fs::read(&lib).expect("read library");
-        prefer_h264(&mut archive);
+        own_names_inside(&mut archive);
         fs::write(&lib, archive).expect("write library");
         // Готовая папка появляется под своим именем только целиком.
         fs::rename(&draft, &dir).unwrap();
@@ -71,16 +71,23 @@ fn download_lib(out: &PathBuf) -> PathBuf {
     dir.join("lib")
 }
 
-/// P2Call: если видеокарта умеет H265, библиотека выбирает его, а общий поток стрима и лёгкий
-/// просмотр понимают только H264. Порядок в ней не настраивается, зато задан в одном месте двумя
-/// именами одинаковой длины. Ставим второе вместо первого: видеокарта сжимает по-прежнему сама.
-fn prefer_h264(archive: &mut [u8]) {
-    const PLACE: &str = "outgoing_video_channel.cpp.o";
+/// P2Call: что библиотека решает сама, а нам надо по-другому. Она собрана заранее, поэтому в одном
+/// её файле меняем имя, по которому она что-то берёт, на своё той же длины; за ним стоит `card.rs`.
+/// Имена: файл, прежнее, новое.
+const RENAMED: [(&str, &[u8], &[u8]); 3] = [
+    // Что сжимать в первую очередь: H265 или H264.
+    ("outgoing_video_channel.cpp.o", b"kH265CodecName", b"kH26xCodecName"),
+    // Как открыть видеокарту и как отдать ей кадр.
+    ("hardware_encoder.cpp.o", b"avcodec_open2\0", b"avcodec_openP\0"),
+    ("hardware_encoder.cpp.o", b"avcodec_send_frame\0", b"avcodec_send_framP\0"),
+];
+
+fn own_names_inside(archive: &mut [u8]) {
     let number = |bytes: &[u8]| -> usize {
         std::str::from_utf8(bytes).unwrap().trim().parse().expect("number in the archive")
     };
     assert!(archive.starts_with(b"!<arch>\n"), "not a static library");
-    let (mut at, mut long_names, mut changed) = (8, 0..0, 0);
+    let (mut at, mut long_names, mut changed) = (8, 0..0, [0; RENAMED.len()]);
     while at + 60 <= archive.len() {
         let name = String::from_utf8_lossy(&archive[at..at + 16]).trim_end().to_owned();
         let body = at + 60;
@@ -96,20 +103,22 @@ fn prefer_h264(archive: &mut [u8]) {
             let names = &archive[long_names.clone()][number(from.as_bytes())..];
             names.split(|byte| matches!(byte, 0 | b'\n')).next().unwrap()
         } else {
-            continue;
+            name.as_bytes()
         };
-        if !String::from_utf8_lossy(name).contains(PLACE) {
-            continue;
-        }
-        let (from, to) = (b"kH265CodecName", b"kH264CodecName");
-        for start in body..end - from.len() {
-            if archive[start..].starts_with(from) {
-                archive[start..start + to.len()].copy_from_slice(to);
-                changed += 1;
+        let name = String::from_utf8_lossy(name).into_owned();
+        for ((place, from, to), changed) in RENAMED.iter().zip(&mut changed) {
+            if !name.contains(place) {
+                continue;
+            }
+            for start in body..end - from.len() {
+                if archive[start..].starts_with(from) {
+                    archive[start..start + to.len()].copy_from_slice(to);
+                    *changed += 1;
+                }
             }
         }
     }
-    assert_eq!(changed, 1, "the codec order inside the library is not where we expect it");
+    assert_eq!(changed, [1; RENAMED.len()], "the library inside is not what we expect");
 }
 
 fn lib_dir() -> PathBuf {

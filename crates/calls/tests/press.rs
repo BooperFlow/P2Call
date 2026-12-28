@@ -20,7 +20,7 @@ async fn everyone_gets_the_same_ready_frames() {
     if !by_card {
         a.engine.set_encoder(Some(PROCESSOR.to_owned()));
     }
-    a.engine.share(Video::Frames(LARGE)).await.unwrap();
+    a.engine.share(SHARED, Video::Frames(LARGE)).await.unwrap();
     let film = film(a.engine.clone(), SHARED, false);
     let open = async |link: LinkId, packed| {
         let (a, b) = (&a.engine, &b.engine);

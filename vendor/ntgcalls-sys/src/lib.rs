@@ -3,6 +3,11 @@
 
 use std::os::raw::{c_char, c_int, c_void};
 
+#[cfg(not(target_os = "ios"))]
+mod card;
+#[cfg(not(target_os = "ios"))]
+pub use card::prefer_h265;
+
 #[repr(C)]
 pub struct ntg_bytes {
     pub data: *mut u8,

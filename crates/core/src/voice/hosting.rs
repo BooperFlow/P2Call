@@ -7,11 +7,12 @@
 
 use std::net::SocketAddrV4;
 
-use p2c_calls::{ConnectionState, SHARED, SHARES, VideoPacket};
-use p2c_cast::ViewerEvent;
+use p2c_calls::{ConnectionState, SHARED, SHARES, SMALL, VideoPacket};
 use p2c_cast::{Guest, Host, HostEvent, Pair, Picture, Place as Server, Reach, Ticket, Viewer};
+use p2c_cast::{NARROW, ViewerEvent};
 use serde_json::json;
 
+use super::format::UNABLE;
 use super::room::{Kind, Link, Place, Room, Stage, why};
 use super::share::Sharing;
 use super::*;
@@ -39,8 +40,8 @@ pub(super) enum Hosting {
 
 /// Место на раздаче.
 pub(super) enum Seat {
-    /// Зритель нашего стрима.
-    Guest(Guest, Pair),
+    /// Зритель нашего стрима; `bool` — маленькой ли версии.
+    Guest(Guest, Pair, bool),
     /// Мы смотрим чужой.
     Own(Viewer, Pair),
 }
@@ -48,6 +49,16 @@ pub(super) enum Seat {
 impl Link {
     pub(super) fn is_guest(&self) -> bool {
         matches!(self.seat, Some(Seat::Guest(..)))
+    }
+
+    /// Мы сами смотрим чужой стрим через сервер.
+    pub(super) fn is_own_seat(&self) -> bool {
+        matches!(self.seat, Some(Seat::Own(..)))
+    }
+
+    /// Смотрит маленькую версию нашего стрима.
+    pub(super) fn is_small(&self) -> bool {
+        matches!(self.seat, Some(Seat::Guest(_, _, true)))
     }
 }
 
@@ -75,10 +86,8 @@ impl Room {
             self.hosting = Hosting::Broken;
             return;
         }
-        let Some((voice, core, home)) = self
-            .voice
-            .upgrade()
-            .and_then(|voice| Some((voice.clone(), voice.core.upgrade()?, self.home().ok()?)))
+        let Some((core, home)) =
+            self.voice.upgrade().and_then(|voice| Some((voice.core.upgrade()?, self.home().ok()?)))
         else {
             return;
         };
@@ -90,15 +99,25 @@ impl Room {
             self.hosting = Hosting::Later(Instant::now() + SOON);
             return;
         };
+        let reach = core.reach_server(&home, &server);
+        self.hosting = Hosting::Starting(self.raise(SHARED, server, reach, Order::Hosted));
+    }
+
+    /// Соединяется с сервером, чтобы раздавать через него `which`. Отвечает, какая это попытка.
+    pub(super) fn raise(
+        &mut self,
+        which: LinkId,
+        server: Server,
+        reach: Reach,
+        done: fn(u64, Result<Host>) -> Order,
+    ) -> u64 {
         self.attempts += 1;
         let attempt = self.attempts;
-        self.hosting = Hosting::Starting(attempt);
-        let reach = core.reach_server(&home, &server);
-        let (weak, calls) = (Arc::downgrade(&voice), self.calls.clone());
+        let (weak, keys) = (self.voice.clone(), self.calls.clone());
         tokio::spawn(async move {
-            let (events, keys) = (weak.clone(), calls);
+            let events = weak.clone();
             let host = Host::open(server, Some(reach), move |event| match event {
-                HostEvent::KeyWanted => keys.want_key(),
+                HostEvent::KeyWanted => keys.want_key(which),
                 trouble => {
                     if let Some(voice) = events.upgrade() {
                         voice.tell(Order::HostTrouble(attempt, trouble));
@@ -107,9 +126,32 @@ impl Room {
             });
             let host = host.await;
             if let Some(voice) = weak.upgrade() {
-                voice.tell(Order::Hosted(attempt, host));
+                voice.tell(done(attempt, host));
             }
         });
+        attempt
+    }
+
+    /// Отдаёт серверу готовые кадры `which` и звук стрима.
+    pub(super) fn plug(&self, which: LinkId, host: Arc<Host>) {
+        let outlet = host.clone();
+        self.calls.set_outlet(
+            which,
+            Some(Box::new(move |packet: VideoPacket| {
+                let VideoPacket { width, height, key, time, data, .. } = packet;
+                outlet.picture(Picture { width, height, key, time, data });
+            })),
+        );
+        if let Some(voice) = self.voice.upgrade() {
+            voice.hosts.lock().push((which, host));
+        }
+    }
+
+    pub(super) fn unplug(&self, which: LinkId) {
+        self.calls.set_outlet(which, None);
+        if let Some(voice) = self.voice.upgrade() {
+            voice.hosts.lock().retain(|(one, _)| *one != which);
+        }
     }
 
     pub(super) async fn hosted(&mut self, attempt: u64, host: Result<Host>) {
@@ -131,20 +173,14 @@ impl Room {
         };
         tracing::info!("стрим: раздаёт медиасервер, дома: {}", host.found().at_home());
         self.hosting = Hosting::On(attempt, host.clone());
-        let outlet = host.clone();
-        self.calls.set_outlet(Some(Box::new(move |packet: VideoPacket| {
-            let VideoPacket { width, height, key, time, data, .. } = packet;
-            outlet.picture(Picture { width, height, key, time, data });
-        })));
-        if let Some(voice) = self.voice.upgrade() {
-            *voice.host.lock() = Some(host);
-        }
+        self.plug(SHARED, host);
+        self.open_small();
         // Кто успел прийти раньше, пусть попросит стрим заново: теперь ему ответят билетом.
         let early = |link: &Link| link.kind == Kind::Show && link.able && link.seat.is_none();
         self.send_back(early).await;
     }
 
-    async fn send_back(&mut self, who: impl Fn(&Link) -> bool) {
+    pub(super) async fn send_back(&mut self, who: impl Fn(&Link) -> bool) {
         let ids: Vec<_> =
             self.links.iter().filter(|(_, link)| who(link)).map(|(id, _)| *id).collect();
         for id in ids {
@@ -153,6 +189,11 @@ impl Room {
     }
 
     pub(super) async fn host_trouble(&mut self, attempt: u64, trouble: HostEvent) {
+        if self.small.is(attempt) {
+            // Кому маленькая версия была нужна, тому большую сожмём отдельно.
+            tracing::info!("маленькая версия стрима: {trouble:?}");
+            return self.end_small().await;
+        }
         if !matches!(self.hosting, Hosting::On(known, _) if known == attempt) {
             return;
         }
@@ -181,10 +222,8 @@ impl Room {
         if !matches!(was, Hosting::On(..)) {
             return;
         }
-        self.calls.set_outlet(None);
-        if let Some(voice) = self.voice.upgrade() {
-            *voice.host.lock() = None;
-        }
+        self.unplug(SHARED);
+        self.end_small().await;
         self.send_back(Link::is_guest).await;
     }
 
@@ -196,8 +235,14 @@ impl Room {
     }
 
     /// Отвечает зрителю билетом. `None` — через сервер ему нельзя.
-    pub(super) fn seat(&mut self, device: &str, name: &str, key: &[u8]) -> Option<(Seat, String)> {
-        let Hosting::On(_, host) = &self.hosting else { return None };
+    pub(super) fn seat(
+        &mut self,
+        device: &str,
+        name: &str,
+        key: &[u8],
+        small: bool,
+    ) -> Option<(Seat, String)> {
+        let host = self.host(small)?;
         if self.guests() >= MAX_GUESTS || !host.alive() {
             return None;
         }
@@ -211,7 +256,7 @@ impl Room {
         let pair = Pair::new(key);
         let (guest, ticket) = host.admit(pair.clone());
         match pair.seal(&format!("ticket/{name}"), &ticket) {
-            Ok(sealed) => Some((Seat::Guest(guest, pair), sealed)),
+            Ok(sealed) => Some((Seat::Guest(guest, pair, small), sealed)),
             Err(error) => {
                 tracing::warn!("билет на стрим: {error:#}");
                 host.dismiss(guest);
@@ -220,8 +265,19 @@ impl Room {
         }
     }
 
+    /// Кто раздаёт большую или маленькую версию нашего стрима.
+    fn host(&self, small: bool) -> Option<&Arc<Host>> {
+        match &self.hosting {
+            _ if small => self.small.host(),
+            Hosting::On(_, host) => Some(host),
+            _ => None,
+        }
+    }
+
     pub(super) fn dismiss(&self, seat: &Seat) {
-        if let (Seat::Guest(guest, _), Hosting::On(_, host)) = (seat, &self.hosting) {
+        if let Seat::Guest(guest, _, small) = seat
+            && let Some(host) = self.host(*small)
+        {
             host.dismiss(*guest);
         }
     }
@@ -282,11 +338,15 @@ impl Room {
     /// Через сервер не вышло: просим стрим напрямую.
     pub(super) async fn unseated(&mut self, id: LinkId, why: &str) {
         let Some(link) = self.links.get(&id) else { return };
-        tracing::info!("стрим через медиасервер: {why}, смотрим напрямую");
+        tracing::info!("стрим через медиасервер: {why}");
         let device = link.device.clone();
         self.close(id, Some(why::RETRY)).await;
         if let Some(peer) = self.talk.as_mut().and_then(|talk| talk.peers.get_mut(&device)) {
-            peer.narrow = true;
+            // Большая версия не прошла — попробуем маленькую, и только потом напрямую.
+            let smaller = why == NARROW && !peer.small;
+            if why != UNABLE {
+                (peer.small, peer.narrow) = (peer.small || smaller, !smaller);
+            }
             peer.watch_retry = Instant::now();
         }
         self.start_watching();
@@ -304,7 +364,9 @@ impl Room {
 
     pub(super) fn on_reach(&self, id: LinkId, sealed: &str) -> Result<()> {
         let Some(link) = self.links.get(&id) else { return Ok(()) };
-        if let (Some(Seat::Guest(_, pair)), Hosting::On(_, host)) = (&link.seat, &self.hosting) {
+        if let Some(Seat::Guest(_, pair, small)) = &link.seat
+            && let Some(host) = self.host(*small)
+        {
             host.call(pair.open(&format!("reach/{}", link.name), sealed)?);
         }
         Ok(())
@@ -327,7 +389,7 @@ impl Room {
     }
 
     /// Кто раздаст наш стрим: свой сервер, а в группе — тот, что дал её владелец.
-    fn cast_server(&self, home: &Online) -> Option<Server> {
+    pub(super) fn cast_server(&self, home: &Online) -> Option<Server> {
         let own = home.media.lock().cast();
         let Some(Place::Channel { server, .. }) = self.talk.as_ref().map(|talk| &talk.place) else {
             return own;
@@ -341,7 +403,9 @@ impl Room {
 
     /// Кому отдавать кадры экрана.
     pub(super) fn screens(&self) -> Vec<LinkId> {
-        if self.shared() { vec![SHARED] } else { self.directly(Kind::Show) }
+        let mut links = if self.shared() { vec![SHARED] } else { self.directly(Kind::Show) };
+        links.extend(self.small.shared().then_some(SMALL));
+        links
     }
 
     /// Соединение готово к новым дорожкам: оно открыто и ведёт его движок.

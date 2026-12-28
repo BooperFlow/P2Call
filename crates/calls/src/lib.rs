@@ -14,6 +14,8 @@ mod backend;
 mod encoder;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(not(target_os = "android"))]
+mod shrink;
 #[cfg(windows)]
 mod windows_screen;
 
@@ -69,7 +71,7 @@ pub enum EngineEvent {
         active: bool,
     },
     /// Общее сжатие больше не работает: зрителям снова нужны свои дорожки.
-    SharingFailed,
+    SharingFailed(LinkId),
     /// Захват прервался сам: закрыли окно, отменили выбор экрана, выдернули камеру.
     CaptureEnded(Capture),
     /// Нажали кнопку в уведомлении о разговоре (Android).
@@ -146,6 +148,10 @@ pub enum Video {
 /// Соединение, которое сжимает стрим сразу для всех зрителей. Кадры и дорожки ему дают так же,
 /// как обычному.
 pub const SHARED: LinkId = u32::MAX;
+/// Второе такое же, поменьше: для зрителей медиасервера, которым мал канал.
+pub const SMALL: LinkId = u32::MAX - 1;
+/// Высота картинки у [`SMALL`].
+pub const SMALL_HEIGHT: u32 = 480;
 /// Умеет ли устройство сжимать стрим один раз на всех. На телефоне зрителей мало, и там каждому
 /// сжимают отдельно.
 pub const SHARES: bool = cfg!(not(target_os = "android"));
@@ -159,6 +165,14 @@ pub struct VideoSize {
     pub width: i16,
     pub height: i16,
     pub fps: u8,
+}
+
+impl VideoSize {
+    /// Размер для [`SMALL`]. `None` — стрим и сам не больше.
+    pub fn small(self) -> Option<Self> {
+        let small = Self { width: 848, height: SMALL_HEIGHT as i16, fps: self.fps.min(30) };
+        (self.height > small.height).then_some(small)
+    }
 }
 
 /// Выбор кодировщика: сжимать процессором.

@@ -409,6 +409,8 @@ pub enum Ask {
     Light {
         on: bool,
         delay: u32,
+        #[serde(default)]
+        h265: bool,
     },
     /// Компьютер не успел показать кадр стрима.
     Slow {
@@ -829,8 +831,8 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Camera { device } => json!(voice.camera(device).await?),
         Ask::Stream { request } => json!(voice.stream(request).await?),
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
-        Ask::Light { on, delay } => {
-            voice.light(on, delay);
+        Ask::Light { on, delay, h265 } => {
+            voice.light(on, delay, h265);
             done
         }
         Ask::Slow { key, late } => {

@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,10 @@ pub struct CallEngine {
     calls: NTgCalls,
     /// Чем сжимать видео: номер видеокарты, [`PROCESSOR`] или ничего — тогда решает библиотека.
     encoder: parking_lot::RwLock<Option<String>>,
-    press: Press,
+    /// Сжатия [`SHARED`] и [`SMALL`].
+    presses: [Press; 2],
+    /// Время последнего кадра, отданного [`SMALL`].
+    small: AtomicI64,
     /// Когда приложение отдавало кадры своего экрана: последнее время кадра и моменты за [`PACE`].
     pace: parking_lot::Mutex<(i64, VecDeque<Instant>)>,
     /// Что происходит с захватом, пока он запускается. Запускается он по одному.
@@ -71,21 +74,25 @@ fn capture_id(capture: Capture) -> i64 {
 enum Owner {
     Link(LinkId),
     /// Общее сжатие: сторона, что сжимает, и её напарник, что забирает готовое.
-    Press,
-    Tray,
+    Press(LinkId),
+    Tray(usize),
     Own(Capture),
     Partner(Capture),
 }
 
 fn owner(chat: i64) -> Owner {
+    if let Some(index) = press::TRAYS.iter().position(|tray| *tray == chat) {
+        return Owner::Tray(index);
+    }
     match chat - CAPTURE {
         0 => Owner::Own(Capture::Camera),
         1 => Owner::Own(Capture::Screen),
         2 => Owner::Partner(Capture::Camera),
         3 => Owner::Partner(Capture::Screen),
-        press::TRAY_OFFSET => Owner::Tray,
-        _ if chat == i64::from(SHARED) => Owner::Press,
-        _ => Owner::Link(chat as LinkId),
+        _ => match chat as LinkId {
+            link if press::number(link).is_some() => Owner::Press(link),
+            link => Owner::Link(link),
+        },
     }
 }
 
@@ -174,18 +181,21 @@ impl CallEngine {
         crate::encoder::improve();
         let handler = Arc::new(handler);
         let (steps, capture) = mpsc::unbounded_channel();
-        let press = Press::default();
+        let presses = <[Press; 2]>::default();
         let mut calls = NTgCalls::new();
 
-        let (events, step, broken) = (handler.clone(), steps.clone(), press.clone());
+        let (events, step, broken) = (handler.clone(), steps.clone(), presses.clone());
         calls.on_connection_change(move |chat, info| {
             use ntgcalls::ConnectionState::*;
-            let Owner::Link(link) = owner(chat) else {
+            let owner = owner(chat);
+            let Owner::Link(link) = owner else {
                 if info.state == Connected {
                     let _ = step.send(CaptureStep::Connected(chat));
-                } else if chat == i64::from(SHARED) && matches!(info.state, Failed | Timeout) {
-                    broken.fail();
-                    events(EngineEvent::SharingFailed);
+                } else if let Owner::Press(which) = owner
+                    && matches!(info.state, Failed | Timeout)
+                {
+                    broken[usize::from(which == SMALL)].fail();
+                    events(EngineEvent::SharingFailed(which));
                 }
                 return;
             };
@@ -220,12 +230,12 @@ impl CallEngine {
             });
         });
 
-        let (events, tray) = (handler.clone(), press.clone());
+        let (events, trays) = (handler.clone(), presses.clone());
         calls.on_frames(move |chat, mode, device, frames| {
             let owner = owner(chat);
-            if let Owner::Tray = owner {
+            if let Owner::Tray(index) = owner {
                 if mode == StreamMode::Playback && device == StreamDevice::Camera {
-                    tray.collect(frames);
+                    trays[index].collect(frames);
                 }
                 return;
             }
@@ -293,7 +303,8 @@ impl CallEngine {
         Ok(Self {
             calls,
             encoder: Default::default(),
-            press,
+            presses,
+            small: AtomicI64::new(i64::MIN / 2),
             pace: Default::default(),
             capture: Mutex::new(capture),
             #[cfg(windows)]
@@ -353,27 +364,29 @@ impl CallEngine {
     }
 
     pub async fn close(&self, link: LinkId) {
-        self.press.leave(link);
+        self.presses[0].leave(link);
         // Соединения могло уже и не быть.
         let _ = Portable(self.calls.stop(link.into())).await;
     }
 
     pub async fn set_tracks(&self, link: LinkId, tracks: Tracks) -> Result<()> {
-        let lean = link == SHARED && self.press.is_lean();
+        let inside = press::number(link);
+        let lean = inside.is_some_and(|index| self.presses[index].is_lean());
         let media = MediaDescription {
             // Звук зрители получают прямо от приложения.
-            microphone: (link != SHARED).then(|| external_audio(tracks.stereo)),
+            microphone: inside.is_none().then(|| external_audio(tracks.stereo)),
             speaker: None,
             camera: tracks.video.as_ref().map(|video| self.describe_video(video, lean)),
             screen: None,
         };
         let shared = tracks.video == Some(Video::Shared);
         if !shared {
-            self.press.leave(link);
+            self.presses[0].leave(link);
         }
+        let _codec = inside.map(|index| self.presses[index].choose_codec());
         Portable(self.calls.set_stream_sources(link.into(), StreamMode::Capture, &media)).await?;
         if shared {
-            self.press.join(link);
+            self.presses[0].join(link);
         }
         Ok(())
     }
@@ -422,6 +435,18 @@ impl CallEngine {
     }
 
     pub async fn send_video(&self, link: LinkId, frame: &VideoFrame, time_ms: i64) -> Result<()> {
+        let small;
+        let mut frame = frame;
+        if link == SMALL {
+            // Больше тридцати кадров в секунду маленькой версии не нужно.
+            let last = self.small.swap(time_ms, Ordering::Relaxed);
+            if (0..25).contains(&(time_ms - last)) {
+                self.small.store(last, Ordering::Relaxed);
+                return Ok(());
+            }
+            small = crate::shrink::shrink(frame);
+            frame = small.as_ref().unwrap_or(frame);
+        }
         let info = FrameData {
             // Ноль для библиотеки значит «времени нет»: она взяла бы свои часы, и все следующие кадры
             // показались бы ей старыми.
@@ -531,8 +556,15 @@ impl CallEngine {
         // Мелкое видео — это камера.
         let stream = fresh.map(|(_, one)| one).filter(|one| one.width.max(one.height) > 640);
         let slower = |a: &&Sending, b: &&Sending| a.fps.total_cmp(&b.fps);
-        // Общее сжатие идёт быстрее всех, а отдельно сжимают только тем, у кого узкий канал.
-        if self.press.works() { stream.max_by(slower) } else { stream.min_by(slower) }.cloned()
+        if !self.presses[0].works() {
+            return stream.min_by(slower).cloned();
+        }
+        // Общее сжатие идёт быстрее всех, а отдельно сжимают только тем, у кого узкий канал. Маленькую
+        // версию узнаём по размеру: о большой она ничего не говорит.
+        let mut stream: Vec<_> = stream.collect();
+        let tall = stream.iter().map(|one| one.height).max()?;
+        stream.retain(|one| one.height > SMALL_HEIGHT || tall <= SMALL_HEIGHT);
+        stream.into_iter().max_by(slower).cloned()
     }
 
     /// Один кадр уходит нескольким зрителям, а считать его надо один раз.
@@ -561,8 +593,9 @@ impl CallEngine {
     pub async fn video_cards() -> Result<Vec<VideoCard>> {
         let mut cards: Vec<VideoCard> = Vec::new();
         for found in NTgCalls::get_gpus().await? {
-            let compresses = found.encoders.iter().any(|codec| codec == "H264" || codec == "H265");
-            let card = VideoCard { id: found.id, name: found.name, compresses };
+            let can = |name: &str| found.encoders.iter().any(|codec| codec == name);
+            let (h265, compresses) = (can("H265"), can("H264") || can("H265"));
+            let card = VideoCard { id: found.id, name: found.name, compresses, h265 };
             match cards.iter_mut().find(|known| known.name == card.name) {
                 _ if found.is_software => {}
                 Some(known) if known.compresses || !card.compresses => {}

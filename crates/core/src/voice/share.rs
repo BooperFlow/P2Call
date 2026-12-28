@@ -29,14 +29,14 @@ pub(super) enum Sharing {
 }
 
 #[derive(Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     Start,
     Stop,
 }
 
 impl Sharing {
     /// `guests` — сколько из них смотрит через медиасервер: ему нужна готовая копия и ради одного.
-    fn look(&mut self, now: Instant, viewers: usize, guests: usize) -> Option<Step> {
+    pub(super) fn look(&mut self, now: Instant, viewers: usize, guests: usize) -> Option<Step> {
         let enough = viewers >= CROWD || guests > 0;
         match self {
             Self::Off if enough => Some(Step::Start),
@@ -63,23 +63,32 @@ impl Room {
         if !SHARES || self.own_video().is_none() {
             return;
         }
-        match self.sharing.look(Instant::now(), self.up(Kind::Show).len(), self.guests()) {
+        // Зрителям маленькой версии большая не нужна.
+        let small = self.small_guests();
+        let (viewers, guests) = (self.up(Kind::Show).len() - small, self.guests() - small);
+        match self.sharing.look(Instant::now(), viewers, guests) {
             Some(Step::Start) => {
-                let Some(video) = self.own_video() else { return };
-                self.attempts += 1;
-                let attempt = self.attempts;
-                self.sharing = Sharing::Starting(attempt);
-                let (voice, calls) = (self.voice.clone(), self.calls.clone());
-                tokio::spawn(async move {
-                    let started = calls.share(video).await;
-                    if let Some(voice) = voice.upgrade() {
-                        voice.tell(Order::Shared(attempt, started));
-                    }
-                });
+                self.pick_format();
+                self.start_sharing();
             }
             Some(Step::Stop) => self.separate(Sharing::Off).await,
             None => {}
         }
+    }
+
+    /// Запускает общее сжатие — или перезапускает, если оно уже шло.
+    pub(super) fn start_sharing(&mut self) {
+        let Some(video) = self.own_video() else { return };
+        self.attempts += 1;
+        let attempt = self.attempts;
+        self.sharing = Sharing::Starting(attempt);
+        let (voice, calls) = (self.voice.clone(), self.calls.clone());
+        tokio::spawn(async move {
+            let started = calls.share(SHARED, video).await;
+            if let Some(voice) = voice.upgrade() {
+                voice.tell(Order::Shared(attempt, started));
+            }
+        });
     }
 
     pub(super) async fn started_sharing(&mut self, attempt: u64, result: anyhow::Result<()>) {
@@ -87,7 +96,7 @@ impl Room {
             // Пока запускалось, стрим закончился. Если уже запускается следующее, оно
             // остановит это само.
             if matches!(self.sharing, Sharing::Off | Sharing::Broken) {
-                self.calls.stop_sharing().await;
+                self.calls.stop_sharing(SHARED).await;
             }
             return;
         }
@@ -96,6 +105,10 @@ impl Room {
                 tracing::info!("стрим: одно сжатие на всех");
                 self.sharing = Sharing::On(None);
                 self.update_tracks(Kind::Show).await;
+            }
+            Err(error) if self.refuse_h265() => {
+                tracing::warn!("сжатие стрима в H265: {error:#}");
+                self.start_sharing();
             }
             Err(error) => {
                 tracing::warn!("общее сжатие стрима: {error:#}");
@@ -116,11 +129,12 @@ impl Room {
         }
         if shared {
             self.update_tracks(Kind::Show).await;
-            self.calls.stop_sharing().await;
+            self.calls.stop_sharing(SHARED).await;
         }
     }
 
     pub(super) async fn update_shared(&self) {
+        self.update_small().await;
         let Some(video) = self.own_video().filter(|_| self.shared()) else { return };
         let tracks = p2c_calls::Tracks { stereo: true, video: Some(video) };
         if let Err(error) = self.calls.set_tracks(SHARED, tracks).await {

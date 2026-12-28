@@ -15,9 +15,9 @@ use side::*;
 async fn frames_reach_the_outlet_without_viewers() {
     let ([a, _b], _) = sides(Duration::from_millis(5));
     let (sender, mut frames) = mpsc::unbounded_channel::<VideoPacket>();
-    a.engine.set_outlet(Some(Box::new(move |packet| drop(sender.send(packet)))));
+    a.engine.set_outlet(SHARED, Some(Box::new(move |packet| drop(sender.send(packet)))));
     a.engine.set_encoder(Some(PROCESSOR.to_owned()));
-    a.engine.share(Video::Frames(LARGE)).await.unwrap();
+    a.engine.share(SHARED, Video::Frames(LARGE)).await.unwrap();
     let film = film(a.engine.clone(), SHARED, true);
 
     let mut next = async || timeout(Duration::from_secs(10), frames.recv()).await.unwrap().unwrap();
@@ -28,7 +28,7 @@ async fn frames_reach_the_outlet_without_viewers() {
         next().await;
     }
     // Новому зрителю нужен полный кадр, и ждать его долго нельзя.
-    a.engine.want_key();
+    a.engine.want_key(SHARED);
     let start = Instant::now();
     while !next().await.key {
         assert!(start.elapsed() < Duration::from_secs(3), "полного кадра нет");
@@ -41,7 +41,7 @@ async fn frames_reach_the_outlet_without_viewers() {
     for _ in 0..60 {
         next().await;
     }
-    a.engine.set_outlet(None);
+    a.engine.set_outlet(SHARED, None);
     film.abort();
-    a.engine.stop_sharing().await;
+    a.engine.stop_sharing(SHARED).await;
 }

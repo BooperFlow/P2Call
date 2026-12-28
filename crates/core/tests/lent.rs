@@ -209,7 +209,7 @@ async fn a_stream_and_a_file_go_through_the_server_of_the_group() {
     let voice = channel(&anna, ChannelKind::Voice);
     for one in [&anna, &boris, &vera] {
         // Страница умеет распаковывать стримы сама.
-        one.core.voice().light(true, 60);
+        one.core.voice().light(true, 60, false);
         one.core.voice().join(OPEN, &id, &voice).await.unwrap();
     }
     for one in [&anna, &boris, &vera] {

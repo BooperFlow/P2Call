@@ -570,7 +570,7 @@ async fn private_call_with_a_stream() {
         let call = state.call.as_ref();
         call.and_then(|c| c.people[0].stream.clone()).filter(|key| key.starts_with(kind))
     };
-    b.core.voice().light(true, 100);
+    b.core.voice().light(true, 100, false);
     let state = b.until("сжатый стрим", |state| kind(state, 'p').is_some()).await;
     let key = kind(&state, 'p').unwrap();
     let end = Instant::now() + Duration::from_secs(15);
@@ -583,7 +583,7 @@ async fn private_call_with_a_stream() {
     };
     // Первым идёт полный кадр: длина, признак, а за ними размеры, время и само видео.
     assert_eq!((packets[4], &packets[32..37]), (1, &[0, 0, 0, 1, 0x67][..]));
-    b.core.voice().light(false, 0);
+    b.core.voice().light(false, 0, false);
     b.until("обычный стрим", |state| kind(state, 'v').is_some()).await;
     a.until("зритель один", |s| s.call.as_ref().is_some_and(|c| c.viewers == 1)).await;
     a.core.voice().stream(None).await.unwrap();
@@ -595,7 +595,7 @@ async fn private_call_with_a_stream() {
     // Стрим без картинки: слушатель о ней и не спрашивает.
     let nothing = a.core.voice().stream(Some(StreamRequest::default())).await;
     assert!(nothing.is_err(), "стрим ни о чём");
-    b.core.voice().light(true, 100);
+    b.core.voice().light(true, 100, false);
     let sound = Some("app:никто".to_owned());
     a.core.voice().stream(Some(StreamRequest { sound, ..Default::default() })).await.unwrap();
     let listening = |s: &View| {
@@ -607,7 +607,7 @@ async fn private_call_with_a_stream() {
         s.call.as_ref().is_some_and(|c| c.only_sound && c.viewers == 1 && c.sending.is_none())
     })
     .await;
-    b.core.voice().light(false, 0);
+    b.core.voice().light(false, 0, false);
     a.core.voice().stream(None).await.unwrap();
     b.until("конец звука", |s| s.call.as_ref().is_some_and(|c| !c.people[0].live)).await;
 
@@ -1295,7 +1295,7 @@ async fn the_media_server_hosts_a_stream() {
     for app in [&a, &b, &c] {
         app.core.show_address(&app.base, &server, true).unwrap();
         // Страница умеет распаковывать стримы сама.
-        app.core.voice().light(true, 60);
+        app.core.voice().light(true, 60, true);
         app.core.voice().join(&app.base, &server, &voice).await.unwrap();
     }
     let full = |state: &View| talking(state) && state.call.as_ref().unwrap().people.len() == 2;
@@ -1340,6 +1340,72 @@ async fn the_media_server_hosts_a_stream() {
         }
     };
     tokio::join!(watches(&b), watches(&c));
+
+    // H265 показывают оба, и если видеокарта так сжимает, то стрим в нём и идёт.
+    let format = async |app: &App| {
+        let end = Instant::now() + Duration::from_secs(20);
+        let viewer = uuid::Uuid::new_v4().to_string();
+        loop {
+            assert!(Instant::now() < end, "{}: нет полного кадра", app.login);
+            let state = app.state();
+            let mut people = state.call.iter().flat_map(|call| &call.people);
+            let Some(key) = people.find_map(|person| person.stream.clone()) else {
+                sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            let wait = app.core.voice().packets(&key, &viewer);
+            let got = tokio::time::timeout(Duration::from_secs(2), wait).await.unwrap_or_default();
+            // Полный кадр начинается с параметров картинки: у H265 их три, и первые — эти.
+            if got.len() > 40 && got[4] == 1 {
+                return got[32..].windows(5).any(|part| part == [0, 0, 1, 0x40, 1]);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let cards = a.core.voice().video_cards().await.unwrap();
+    let h265 = cards.iter().any(|card| card.h265);
+    println!("H265 у видеокарты: {h265}");
+    assert_eq!(tokio::join!(format(&b), format(&c)), (h265, h265));
+    // Один из них с ним не справился: на H264 переходят оба.
+    c.core.voice().light(true, 60, false);
+    let end = Instant::now() + Duration::from_secs(20);
+    while tokio::join!(format(&b), format(&c)) != (false, false) {
+        assert!(Instant::now() < end, "стрим остался в H265");
+    }
+    a.until("раздаёт сервер", hosted(true)).await;
+
+    // Одному канал мал: ему хватит маленькой версии, а сервер раздаёт обе.
+    let height = async |app: &App, wanted: u32| {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = app.state();
+            let people = state.call.iter().flat_map(|call| &call.people);
+            if let Some(key) = people.into_iter().find_map(|person| person.stream.clone()) {
+                let wait = app.core.voice().packets(&key, "зритель");
+                let got = tokio::time::timeout(Duration::from_secs(2), wait).await;
+                let size = got.ok().filter(|got| got.len() > 32);
+                let size = size.map(|got| u32::from_le_bytes(got[12..16].try_into().unwrap()));
+                if size == Some(wanted) {
+                    return key;
+                }
+            }
+            assert!(Instant::now() < end, "{}: нет картинки высотой {wanted}", app.login);
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    b.core.voice().pretend_narrow(&height(&b, 720).await);
+    let little = height(&b, 480).await;
+    a.until("раздаёт сервер обоих", hosted(true)).await;
+    height(&c, 720).await;
+    // Не проходит и она: дальше напрямую.
+    b.core.voice().pretend_narrow(&little);
+    a.until("один напрямую", |state: &View| {
+        let sending = state.call.as_ref().and_then(|call| call.sending.as_ref());
+        state.call.as_ref().is_some_and(|call| call.viewers == 2) && sending.is_some()
+    })
+    .await;
+    height(&b, 720).await;
+    height(&c, 720).await;
 
     if let Ok(stop) = std::env::var("P2CALL_MEDIA_STOP") {
         let done = std::process::Command::new("sh").args(["-c", &stop]).status().unwrap();

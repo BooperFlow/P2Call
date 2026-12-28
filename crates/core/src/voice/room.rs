@@ -3,7 +3,7 @@
 //! Соединение начинает устройство с меньшим номером, второе вступает, только если первое
 //! промолчало. Поэтому двойных соединений не бывает, а потерянное восстанавливается само.
 
-use p2c_calls::{ConnectionState, PROCESSOR, Paths, Tracks, Video};
+use p2c_calls::{ConnectionState, PROCESSOR, Paths, SMALL, Tracks, Video};
 use p2c_crypto::{Binding, CallKey, decode};
 use serde::Serialize;
 use serde_json::json;
@@ -69,11 +69,15 @@ pub(super) struct Room {
     pub camera: Option<String>,
     pub stream: Option<StreamRequest>,
     /// Чем сжимать видео, если выбрал человек, и что решило приложение, если нет.
-    encoder: String,
-    gear: Gear,
+    pub encoder: String,
+    pub gear: Gear,
+    /// В чём сжимать: H264 или H265.
+    pub format: super::format::Format,
     pub sharing: Sharing,
     /// Раздаёт ли наш стрим медиасервер.
     pub hosting: Hosting,
+    /// Маленькая версия стрима для тех, кому мал канал.
+    pub small: super::small::Small,
     /// Канал до него узок, и стрим сжимается сильнее.
     pub lean: bool,
     /// Захват запускается: система ещё может спрашивать разрешение.
@@ -151,6 +155,10 @@ pub(super) struct Peer {
     pub watch_retry: Instant,
     /// Через медиасервер его стрим до нас не доходит.
     pub narrow: bool,
+    /// Большая версия стрима не проходит: просим маленькую.
+    pub small: bool,
+    /// Покажет ли его видеокарта H265. Молчит — значит, нет.
+    pub h265: bool,
 }
 
 pub(super) struct Link {
@@ -168,6 +176,8 @@ pub(super) struct Link {
     pub packed: bool,
     /// Зритель умеет смотреть и через медиасервер.
     pub able: bool,
+    /// И даже в H265.
+    pub h265: bool,
     /// Стрим идёт через медиасервер, а не прямым соединением.
     pub seat: Option<Seat>,
 }
@@ -218,6 +228,12 @@ struct Note {
     /// Стрим можно прислать и через медиасервер.
     #[serde(default)]
     cast: bool,
+    /// И лучше бы маленькую версию: на большую не хватает канала.
+    #[serde(default)]
+    small: bool,
+    /// Его видеокарта показывает H265.
+    #[serde(default)]
+    h265: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,8 +281,10 @@ pub(super) async fn run(
         stream: None,
         encoder: String::new(),
         gear: Gear::default(),
+        format: Default::default(),
         sharing: Sharing::default(),
         hosting: Hosting::default(),
+        small: Default::default(),
         lean: false,
         starting: HashMap::new(),
         attempts: 0,
@@ -323,6 +341,8 @@ impl Peer {
             watch: false,
             watch_retry: now,
             narrow: false,
+            small: false,
+            h265: false,
         }
     }
 
@@ -347,7 +367,7 @@ impl Room {
         self.talk.as_ref().is_some_and(|talk| Arc::ptr_eq(&talk.online, online))
     }
 
-    fn post(&self, device: &str, message: Post) {
+    pub(super) fn post(&self, device: &str, message: Post) {
         if let Ok(online) = self.home() {
             post(&online, device, message);
         }
@@ -439,6 +459,22 @@ impl Room {
                 Ok(())
             }
             Order::Reach(link, at) => self.ask_reach(link, at),
+            Order::HostedSmall(attempt, host) => {
+                self.hosted_small(attempt, host);
+                Ok(())
+            }
+            Order::SharedSmall(attempt, result) => {
+                self.started_small(attempt, result).await;
+                Ok(())
+            }
+            Order::CardKnowsH265 => {
+                self.card_knows_h265();
+                Ok(())
+            }
+            Order::NoH265 => {
+                self.retry_in_h264().await;
+                Ok(())
+            }
             Order::Shared(attempt, result) => {
                 self.started_sharing(attempt, result).await;
                 Ok(())
@@ -535,7 +571,7 @@ impl Room {
         self.begin(online, place, None);
         self.add_peer(&device, Peer::new(user, key));
         self.audio(true);
-        self.answer(&device, link, Kind::Voice, false, *received).await
+        self.answer(&device, link, Kind::Voice, false, false, *received).await
     }
 
     async fn join(&mut self, online: Arc<Online>, server: String, channel: String) -> Result<()> {
@@ -842,6 +878,7 @@ impl Room {
             video: false,
             packed: false,
             able: false,
+            h265: false,
             seat: None,
         };
         self.links.insert(id, link);
@@ -857,7 +894,10 @@ impl Room {
         let kind_note = if kind == Kind::Voice { NoteKind::Voice } else { NoteKind::Watch };
         let take = self.talk.as_ref().is_some_and(|talk| talk.taking);
         let cast = kind == Kind::Watch && self.can_sit(device);
-        let note = serde_json::to_vec(&Note { at: now(), room, kind: kind_note, take, cast })?;
+        let small = cast && self.wants_small(device);
+        let h265 = cast && self.shows_h265();
+        let note = Note { at: now(), room, kind: kind_note, take, cast, small, h265 };
+        let note = serde_json::to_vec(&note)?;
         let binding = Binding { id: &name, place: "", from_device: &own, to_device: device };
         let sealed = self.core()?.seal_offer(&online, device, key, binding, &note)?;
         let body = json!({ "t": "offer", "link": name, "hs": sealed.text, "seal": sealed.seal });
@@ -874,17 +914,20 @@ impl Room {
         name: String,
         kind: Kind,
         able: bool,
+        small: bool,
         received: Received,
     ) -> Result<()> {
         let (key, sealed) = received.accept()?;
-        if able && let Some((seat, ticket)) = self.seat(device, &name, &key) {
+        if able && let Some((seat, ticket)) = self.seat(device, &name, &key, small) {
             let id = self.add_link(name.clone(), device, kind, Stage::Up);
             if let Some(link) = self.links.get_mut(&id) {
                 (link.able, link.seat) = (true, Some(seat));
             }
-            let body = json!({ "t": "answer", "link": name, "hs": sealed, "cast": ticket });
+            let mut body = json!({ "t": "answer", "link": name, "hs": sealed, "cast": ticket });
+            if small {
+                body["small"] = true.into();
+            }
             self.post(device, Post::Other(body));
-            self.match_viewers().await;
             return Ok(());
         }
         let id = self.add_link(name.clone(), device, kind, Stage::Opening);
@@ -1060,7 +1103,16 @@ impl Room {
             "bye" => self.on_bye(&online, &device, link, text("why")).await,
             // Остальное касается только идущего разговора, а он — в своей базе.
             _ if !self.at_home(&online) => Ok(()),
-            "answer" => self.on_answer(&device, link, text("hs"), text("cast")).await,
+            "answer" => {
+                let small = body["small"] == true;
+                self.on_answer(&device, link, text("hs"), text("cast"), small).await
+            }
+            "able" => {
+                if self.named(&device, link).is_some() {
+                    self.on_able(&device, link, &body);
+                }
+                Ok(())
+            }
             "reach" => match self.named(&device, link) {
                 Some(id) => self.on_reach(id, text("box")),
                 None => Ok(()),
@@ -1118,7 +1170,16 @@ impl Room {
 
         let ours = self.at_home(&online) && self.name().as_ref() == Some(&note.room);
         if note.kind == NoteKind::Watch {
-            return self.on_viewer(&online, &device, name, ours, note.cast, received).await;
+            return self
+                .on_viewer(
+                    &online,
+                    &device,
+                    name,
+                    ours,
+                    [note.cast, note.small, note.h265],
+                    received,
+                )
+                .await;
         }
         if ours {
             if !self.lets_in(&core, &online, &user, &device, &key, &name, note.take).await {
@@ -1160,7 +1221,7 @@ impl Room {
             self.begin(online, place, None);
             self.add_peer(&device, Peer::new(user, key));
             self.audio(true);
-            return self.answer(&device, name, Kind::Voice, false, received).await;
+            return self.answer(&device, name, Kind::Voice, false, false, received).await;
         }
         if self.talk.is_some() || self.incoming.is_some() {
             bye(&online, &device, &name, why::BUSY);
@@ -1255,7 +1316,7 @@ impl Room {
             }
             self.close(id, None).await;
         }
-        self.answer(&device, name, Kind::Voice, false, received).await
+        self.answer(&device, name, Kind::Voice, false, false, received).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1265,7 +1326,7 @@ impl Room {
         device: &str,
         name: String,
         ours: bool,
-        able: bool,
+        [able, small, h265]: [bool; 3],
         received: Received,
     ) -> Result<()> {
         let viewers = self.links.values().filter(|l| l.kind == Kind::Show && !l.is_guest()).count();
@@ -1277,7 +1338,14 @@ impl Room {
         if let Some(old) = self.find(device, Kind::Show) {
             self.close(old, None).await;
         }
-        self.answer(device, name, Kind::Show, able, received).await
+        self.answer(device, name.clone(), Kind::Show, able, small, received).await?;
+        if let Some(link) = self.named(device, &name).and_then(|id| self.links.get_mut(&id)) {
+            link.h265 = h265;
+        }
+        self.check_format().await;
+        self.match_viewers().await;
+        self.match_small().await;
+        Ok(())
     }
 
     async fn on_answer(
@@ -1286,6 +1354,7 @@ impl Room {
         name: &str,
         sealed: &str,
         ticket: &str,
+        small: bool,
     ) -> Result<()> {
         let Some(id) = self.named(device, name) else { return Ok(()) };
         let link = self.links.get_mut(&id).context("соединение исчезло")?;
@@ -1303,6 +1372,11 @@ impl Room {
             }
         };
         if !ticket.is_empty() && self.links[&id].kind == Kind::Watch {
+            if !small && self.wants_small(device) {
+                // Старая версия маленького стрима не умеет, а большой к нам не проходит.
+                self.unseated(id, "маленькой версии нет").await;
+                return Ok(());
+            }
             if let Err(error) = self.sit(id, &key, ticket) {
                 self.unseated(id, "билет не подошёл").await;
                 return Err(error);
@@ -1414,6 +1488,7 @@ impl Room {
         (peer.live, peer.only_sound) = (on, only_sound);
         // Новый стрим — новая попытка.
         peer.narrow &= on;
+        peer.small &= on;
         // В личном звонке стрим показывают именно вам.
         peer.watch = on && (private || peer.watch);
         peer.watch_retry = Instant::now();
@@ -1476,8 +1551,12 @@ impl Room {
                     self.notice(false, "Стрим остановлен");
                 }
             }
-            EngineEvent::SharingFailed => {
-                if self.shared() {
+            EngineEvent::SharingFailed(SMALL) => self.end_small().await,
+            EngineEvent::SharingFailed(_) => {
+                if self.refuse_h265() {
+                    // Видеокарта не справилась с H265, а с H264, может, и справится.
+                    self.start_sharing();
+                } else if self.shared() {
                     self.separate(Sharing::Broken).await;
                 }
             }
@@ -1511,6 +1590,7 @@ impl Room {
         }
         if self.stream.is_some() {
             self.post(&device, self.live_note(&name, true));
+            self.ask_format(id);
         }
     }
 
@@ -1623,6 +1703,7 @@ impl Room {
             self.calls.set_encoder((!encoder.is_empty()).then_some(encoder));
         }
         if changed {
+            self.check_format().await;
             self.update_tracks(Kind::Show).await;
         }
     }
@@ -1641,6 +1722,7 @@ impl Room {
         };
         tracing::info!("стрим: {sending:?}, а нужно {wanted:.0} к/с, теперь сжимает {turn:?}");
         self.calls.set_encoder((turn == Turn::Processor).then(|| PROCESSOR.to_owned()));
+        self.check_format().await;
         self.update_tracks(Kind::Show).await;
     }
 
@@ -1679,7 +1761,10 @@ impl Room {
             bail!("Выберите, что показывать");
         }
         match screen_input(&request) {
-            Some(input) => self.capture(Capture::Screen, request, input),
+            Some(input) => {
+                self.prepare_format();
+                self.capture(Capture::Screen, request, input);
+            }
             // Снимать нечего, а звук откроется сам.
             None => self.stream = Some(request),
         }
@@ -1736,6 +1821,8 @@ impl Room {
         let talk = self.talk.as_mut().context("Разговор уже закончился")?;
         let peer = talk.peers.get_mut(device).context("Этот человек уже вышел")?;
         peer.watch = on;
+        // Включили стрим заново: вдруг канал уже хорош и для большой версии.
+        peer.small = false;
         peer.watch_retry = Instant::now();
         if !on && let Some(id) = self.find(device, Kind::Watch) {
             self.close(id, Some(why::STOP)).await;
@@ -1869,7 +1956,9 @@ impl Room {
         self.watch_encoder().await;
         self.try_hosting();
         self.check_guests().await;
+        self.check_format().await;
         self.match_viewers().await;
+        self.match_small().await;
         let Some(talk) = &self.talk else { return Ok(()) };
         let ringing = matches!(talk.place, Place::Dm { answered: false, .. });
         if ringing && talk.started.elapsed() > RINGING {

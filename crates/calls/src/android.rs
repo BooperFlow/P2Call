@@ -178,17 +178,23 @@ impl CallEngine {
     }
 
     /// Общее сжатие есть только на компьютере, см. [`SHARES`].
-    pub async fn share(self: &std::sync::Arc<Self>, _video: Video) -> Result<()> {
+    pub async fn share(self: &std::sync::Arc<Self>, _which: LinkId, _video: Video) -> Result<()> {
         bail!("на телефоне каждому зрителю сжимают отдельно")
     }
 
-    pub async fn stop_sharing(&self) {}
+    pub async fn stop_sharing(&self, _which: LinkId) {}
 
-    pub fn set_outlet(&self, _outlet: Option<Box<Outlet>>) {}
+    pub fn set_outlet(&self, _which: LinkId, _outlet: Option<Box<Outlet>>) {}
 
     pub fn set_lean(&self, _lean: bool) {}
 
-    pub fn want_key(&self) {}
+    pub fn allow_h265(&self, _on: bool) {}
+
+    pub fn in_h265(&self) -> Option<bool> {
+        None
+    }
+
+    pub fn want_key(&self, _which: LinkId) {}
 
     pub async fn send_video(&self, link: LinkId, frame: &VideoFrame, time_ms: i64) -> Result<()> {
         let VideoFrame { width, height, rotation, .. } = *frame;

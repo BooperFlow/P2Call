@@ -5,11 +5,13 @@
 // Chromium (Windows, Android) раскрывает кадры по одному и сразу рисует. WebKit (Linux) рисует их
 // так медленно, что проще отдать поток обычному <video>.
 
-import { repack } from "./h264.js";
+import { repack } from "./units.js";
 import { CLOCK, join, opening, piece } from "./mp4.js";
 
 /** 1080p, 60 кадров в секунду. */
 const FULL = "avc1.42e02a";
+/** То же в H265: картинка не хуже, а канал нужен почти вдвое уже. */
+const FULL_H265 = "hvc1.1.6.L123.B0";
 /** Сколько видео держит в запасе <video>, в секундах. Настолько же придерживают и звук. */
 const RESERVE = 0.1;
 /** Дальше отставать нельзя: проще начать заново. */
@@ -31,13 +33,29 @@ const WARM = 2000;
 
 const chromium = Boolean(window.VideoDecoder) && /Chrom/.test(navigator.userAgent);
 
+/** H265 берём, только если раскрывает его видеокарта: процессору он втрое тяжелее. */
+async function handyH265() {
+  try {
+    const video = { contentType: `video/mp4; codecs="${FULL_H265}"`, width: 1920, height: 1080, framerate: 60, bitrate: 6_000_000 };
+    const { supported, smooth, powerEfficient } = await navigator.mediaCapabilities.decodingInfo({ type: "media-source", video });
+    if (!(supported && smooth && powerEfficient)) return false;
+    if (!chromium) return true;
+    const config = { codec: FULL_H265, codedWidth: 1920, codedHeight: 1080, hardwareAcceleration: "prefer-hardware" };
+    return (await VideoDecoder.isConfigSupported(config)).supported === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Умеет ли страница распаковывать стримы и на сколько миллисекунд картинка при этом отстаёт. */
 export async function ability() {
   try {
-    if (chromium) return { on: (await VideoDecoder.isConfigSupported({ codec: FULL })).supported === true, delay: 0 };
-    return { on: Boolean(window.MediaSource?.isTypeSupported(`video/mp4; codecs="${FULL}"`)), delay: RESERVE * 1000 };
+    const on = chromium
+      ? (await VideoDecoder.isConfigSupported({ codec: FULL })).supported === true
+      : Boolean(window.MediaSource?.isTypeSupported(`video/mp4; codecs="${FULL}"`));
+    return { on, delay: chromium ? 0 : RESERVE * 1000, h265: on && (await handyH265()) };
   } catch {
-    return { on: false, delay: 0 };
+    return { on: false, delay: 0, h265: false };
   }
 }
 
@@ -138,7 +156,7 @@ function filmPlayer(video, failed) {
     take({ width, height, chunk, config, time }) {
       if (config) {
         codec ??= config.codec;
-        waiting.push(opening(width, height, config.description));
+        waiting.push(opening(width, height, config));
       }
       if (before !== null) usual += (Math.min(Math.max(time - before, 4), 100) * (CLOCK / 1000) - usual) / 16;
       before = time;
@@ -185,12 +203,15 @@ export function parsePackets(answer) {
 const sleep = (time) => new Promise((resume) => setTimeout(resume, time));
 
 /**
- * Показывает стрим `key`, пока не позовут возвращённую функцию. `refuse` — плеер не справился,
+ * Показывает стрим `key`, пока не позовут возвращённую функцию. `refuse` — плеер не справился, и
+ * с H265 ли,
  * `slow` — кадр опоздал на столько миллисекунд из-за самого компьютера.
  */
 export function playLight(screen, key, refuse, slow = () => {}) {
   let viewer = "";
   let player = null;
+  /** В чём сжат стрим. */
+  let known;
   let alive = true;
   const mistakes = [];
   /** Докуда плеер дошёл и когда это было. */
@@ -225,7 +246,7 @@ export function playLight(screen, key, refuse, slow = () => {}) {
     mistakes.push(now);
     if (!hopeless && mistakes.filter((at) => now - at < 60_000).length < MISTAKES) return;
     alive = false;
-    refuse();
+    refuse(known?.name === "hvc");
   };
   /** Кадр опоздал. Пока плеер разгоняется, это не в счёт. */
   const check = (due) => {
@@ -246,12 +267,22 @@ export function playLight(screen, key, refuse, slow = () => {}) {
   };
   const show = (packet) => {
     if (!player && !packet.key) return;
+    const before = known;
+    const frame = repack(packet.data, known);
+    known = frame.known;
+    if (player && known !== before) {
+      // Стример сменил формат: прежний плеер настроен на другой.
+      player.close();
+      player = null;
+      begun = performance.now();
+      progress = { shown: -1, at: begun };
+    }
     player ??= (chromium ? framePlayer : filmPlayer)(screen, failed, done);
     if (!Number.isNaN(packet.due)) {
       if (chromium) dues.set(Math.round(packet.time * 1000), packet.due);
       else check(packet.due);
     }
-    player.take({ ...packet, ...repack(packet.data) });
+    player.take({ ...packet, ...frame });
   };
   const circle = () => {
     const now = performance.now();

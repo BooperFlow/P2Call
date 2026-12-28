@@ -76,7 +76,7 @@ async fn two_without_an_account() {
         Some(StreamRequest { sound: sound.map(str::to_owned), ..Default::default() })
     };
     assert!(anna.core.voice().stream(stream(None)).await.is_err(), "стрим ни о чём");
-    boris.core.voice().light(true, 100);
+    boris.core.voice().light(true, 100, false);
     anna.core.voice().stream(stream(Some("app:никто"))).await.unwrap();
     boris
         .until_state("стрим звука", |state, _| {

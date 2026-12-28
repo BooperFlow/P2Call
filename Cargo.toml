@@ -4,7 +4,7 @@ members = ["crates/*", "src-tauri"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.19.2"
+version = "0.20.0"
 edition = "2024"
 rust-version = "1.90"
 license = "GPL-3.0-only"
@@ -40,6 +40,8 @@ debug = "line-tables-only"
 # Обработка звука в реальном времени без оптимизаций не успевает даже в dev-сборке.
 [profile.dev.package]
 p2c-audio.opt-level = 2
+# Кадры для маленькой версии стрима уменьшаем сами.
+p2c-calls.opt-level = 2
 # Файлы идут через шифр целиком: без оптимизаций он медленнее сети.
 p2c-crypto.opt-level = 3
 unsafe-libopus.opt-level = 3
@@ -70,6 +72,7 @@ strip = "symbols"
 # Размер важен везде, кроме обработки голоса: ей нужны все оптимизации.
 [profile.release.package]
 p2c-audio.opt-level = 3
+p2c-calls.opt-level = 3
 p2c-crypto.opt-level = 3
 unsafe-libopus.opt-level = 3
 chacha20.opt-level = 3

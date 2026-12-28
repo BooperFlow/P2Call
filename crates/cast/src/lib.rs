@@ -21,7 +21,7 @@ mod tests;
 pub use host::{Guest, Host, HostEvent};
 pub use join::{Found, Place, Reach, Refused, answers, ask};
 pub use road::{Call, Crossing, Far, Road};
-pub use viewer::{Viewer, ViewerEvent};
+pub use viewer::{NARROW, Viewer, ViewerEvent};
 pub use wire::guest_login;
 
 use anyhow::Result;

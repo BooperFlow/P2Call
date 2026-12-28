@@ -30,6 +30,9 @@ pub struct VideoCard {
     pub id: String,
     pub name: String,
     pub compresses: bool,
+    /// Умеет ли она H265: картинка та же, а канал нужен почти вдвое уже.
+    #[serde(default)]
+    pub h265: bool,
 }
 
 /// Экран, окно или камера, которые можно показать.

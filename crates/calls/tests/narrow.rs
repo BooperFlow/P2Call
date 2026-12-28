@@ -60,7 +60,7 @@ async fn narrow_viewer_does_not_spoil_the_stream_for_others() {
 
     let ([a, mut b], _) = sides(Duration::from_millis(5));
     a.engine.set_encoder(Some(PROCESSOR.to_owned()));
-    a.engine.share(Video::Frames(LARGE)).await.unwrap();
+    a.engine.share(SHARED, Video::Frames(LARGE)).await.unwrap();
     let film = film(a.engine.clone(), SHARED, true);
     let shared = Tracks { stereo: true, video: Some(Video::Shared) };
     let narrow = |side: usize| Paths { servers: &servers[side], direct: false };

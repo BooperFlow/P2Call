@@ -43,6 +43,9 @@ const WATCH: Duration = Duration::from_secs(20);
 /// Кадры закрыты ключом, которого нам не дали.
 const LOCKED: Duration = Duration::from_secs(4);
 
+/// Стрим не помещается в канал зрителя.
+pub const NARROW: &str = "канал узок";
+
 #[derive(Debug)]
 pub enum ViewerEvent {
     /// Сервер впустил.
@@ -233,7 +236,7 @@ impl<'a> Show<'a> {
             let watch = WATCH + self.reserve.hold() * FREEZES as u32;
             self.freezes.retain(|at| now - *at < watch);
             if self.freezes.len() >= FREEZES {
-                return "канал узок";
+                return NARROW;
             }
             if self.locked.is_some_and(|since| now - since > LOCKED) {
                 return "сменился ключ";

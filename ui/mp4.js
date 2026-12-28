@@ -27,12 +27,13 @@ const box = (name, ...parts) => join([u32(8 + parts.reduce((sum, part) => sum + 
 const empty = (name) => box(name, u32(0, 0));
 const MATRIX = u32(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000);
 
-/** Начало файла; `description` — параметры H.264 в том виде, в каком они лежат в MP4. */
-export function opening(width, height, description) {
+/** Начало файла; `description` — параметры `codec` в том виде, в каком они лежат в MP4. */
+export function opening(width, height, { codec, description }) {
+  const kind = codec.slice(0, 3);
   const picture = box(
-    "avc1",
+    `${kind}1`,
     u32(0), u16(0, 1), new Uint8Array(16), u16(width, height), u32(0x480000, 0x480000, 0),
-    u16(1), new Uint8Array(32), u16(24, 0xffff), box("avcC", description),
+    u16(1), new Uint8Array(32), u16(24, 0xffff), box(`${kind}C`, description),
   );
   const samples = box(
     "stbl",
@@ -46,7 +47,7 @@ export function opening(width, height, description) {
   );
   const track = box("tkhd", u32(3, 0, 0, 1, 0, 0, 0, 0, 0, 0), MATRIX, u32(width * 65536, height * 65536));
   return join([
-    box("ftyp", text("iso5"), u32(1), text("iso5iso6avc1")),
+    box("ftyp", text("iso5"), u32(1), text(`iso5iso6${kind}1`)),
     box(
       "moov",
       box("mvhd", u32(0, 0, 0, CLOCK, 0, 0x10000), u16(0x100, 0), u32(0, 0), MATRIX, u32(0, 0, 0, 0, 0, 0, 2)),
