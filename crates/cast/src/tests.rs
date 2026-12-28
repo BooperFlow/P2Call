@@ -288,7 +288,10 @@ async fn lost_packets_are_sent_again() {
     lose(0);
     assert!(seen.pictures.len() > 180, "{} кадров", seen.pictures.len());
     assert!(seen.longest < Duration::from_millis(500), "замерло на {:?}", seen.longest);
-    assert!(seen.sounds > 370, "{} звуков", seen.sounds);
+    // На кадр приходится два звука. Занятая машина реже шлёт и то и другое, поэтому сверяем их друг с
+    // другом: без повторов пропал бы каждый десятый.
+    let (sounds, wanted) = (seen.sounds, seen.pictures.len() * 2);
+    assert!(sounds * 100 > wanted * 96, "{sounds} звуков из {wanted}");
     assert_eq!(seen.failed, None);
     for picture in &seen.pictures {
         assert_eq!(*picture, frame(picture.time as u32 / 20, picture.key), "кадр испорчен");
