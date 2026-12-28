@@ -566,6 +566,23 @@ index 6c404c3..9f88936 100644
 +if (NOT ANDROID AND NOT IOS)
      target_link_libraries(wrtc PRIVATE cisco::OpenH264)
  endif ()
+diff --git a/wrtc/include/wrtc/interfaces/media/audio_device_module.hpp b/wrtc/include/wrtc/interfaces/media/audio_device_module.hpp
+index 510ee8d..2bd493f 100644
+--- a/wrtc/include/wrtc/interfaces/media/audio_device_module.hpp
++++ b/wrtc/include/wrtc/interfaces/media/audio_device_module.hpp
+@@ -150,6 +150,12 @@ namespace wrtc::interfaces::media {
+         int32_t EnableBuiltInAGC(bool enable) override;
+ 
+         int32_t EnableBuiltInNS(bool enable) override;
++
++#ifdef IS_IOS
++        int GetPlayoutAudioParameters(webrtc::AudioParameters* params) const override;
++
++        int GetRecordAudioParameters(webrtc::AudioParameters* params) const override;
++#endif
+     };
+ 
+ } // wrtc::interfaces::media
 diff --git a/wrtc/include/wrtc/video_factory/ffmpeg/core_image_mapper.hpp b/wrtc/include/wrtc/video_factory/ffmpeg/core_image_mapper.hpp
 index bae9447..6c89056 100644
 --- a/wrtc/include/wrtc/video_factory/ffmpeg/core_image_mapper.hpp
@@ -601,6 +618,27 @@ index 4668024..6e9bc36 100644
          CoreImageMapper mapper_;
  #endif
  
+diff --git a/wrtc/src/interfaces/media/audio_device_module.cpp b/wrtc/src/interfaces/media/audio_device_module.cpp
+index c9d6cc8..93cdb12 100644
+--- a/wrtc/src/interfaces/media/audio_device_module.cpp
++++ b/wrtc/src/interfaces/media/audio_device_module.cpp
+@@ -258,6 +258,16 @@ namespace wrtc::interfaces::media {
+         return -1;
+     }
+ 
++#ifdef IS_IOS
++    int AudioDeviceModule::GetPlayoutAudioParameters(webrtc::AudioParameters*) const {
++        return -1;
++    }
++
++    int AudioDeviceModule::GetRecordAudioParameters(webrtc::AudioParameters*) const {
++        return -1;
++    }
++#endif
++
+     void AudioDeviceModule::update_processing(const bool start) {
+         if (start) {
+             if (!process_thread_) {
 diff --git a/wrtc/src/interfaces/mtproto/video_streaming_part_internal.cpp b/wrtc/src/interfaces/mtproto/video_streaming_part_internal.cpp
 index 75de0a8..828bf73 100644
 --- a/wrtc/src/interfaces/mtproto/video_streaming_part_internal.cpp
