@@ -22,7 +22,7 @@ const server = createServer(async (request, response) => {
   try {
     let body;
     const type = types[extname(path)] ?? "text/html";
-    if (path === "/" || path === "/stream.html") {
+    if (["/", "/stream.html", "/overlay.html"].includes(path)) {
       body = String(await readFile(join(dist, path === "/" ? "index.html" : path))).replace("<head>", '<head><script src="/mock.js"></script>');
     } else {
       body = await readFile(path === "/mock.js" ? join(root, "ui-tests/mock.js") : join(dist, path));

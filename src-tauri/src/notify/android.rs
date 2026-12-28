@@ -80,6 +80,35 @@ pub async fn hide_screen(on: bool) -> Result<()> {
     .await
 }
 
+/// Рисует оверлей; пусто — убирает.
+pub async fn overlay(scene: Option<String>) -> Result<()> {
+    JAVA.call(move |env, class| {
+        let scene = match scene {
+            Some(scene) => env.new_string(scene)?,
+            None => JString::default(),
+        };
+        let signature = "(Ljava/lang/String;)V";
+        env.call_static_method(class, "overlay", signature, &[(&scene).into()])?.v()
+    })
+    .await
+}
+
+pub async fn overlay_face(key: String, data: Vec<u8>) -> Result<()> {
+    JAVA.call(move |env, class| {
+        let (key, data) = (env.new_string(key)?, env.byte_array_from_slice(&data)?);
+        let args = [(&key).into(), (&data).into()];
+        env.call_static_method(class, "overlayFace", "(Ljava/lang/String;[B)V", &args)?.v()
+    })
+    .await
+}
+
+pub async fn overlay_allowed(ask: bool) -> Result<bool> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "overlayAllowed", "(Z)Z", &[ask.into()])?.z()
+    })
+    .await
+}
+
 /// Прячет системные полосы; `wide` — ещё и поворачивает экран набок.
 pub async fn full_screen(on: bool, wide: bool) -> Result<()> {
     JAVA.call(move |env, class| {

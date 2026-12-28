@@ -50,7 +50,7 @@ pub use p2c_net::explain;
 pub use p2c_shared as shared;
 pub use road::{MediaServer, MediaView};
 pub use shelf::{Disk, FileCard, Folders, file_name, free_place};
-pub use store::{Cues, Design, Nav, Palette, Paper, Settings, Trust};
+pub use store::{Corner, Cues, Design, Nav, Overlay, Palette, Paper, Settings, Trust};
 pub use voice::StreamRequest;
 
 /// Код подключения из адреса проекта Supabase и его публичного ключа.

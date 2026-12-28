@@ -657,6 +657,45 @@ export default {
     assert.deepEqual(await page.called("pin"), []);
   },
 
+  "оверлей: включить, выбрать место, цвета темы": async (page, assert) => {
+    await page.open("?os=windows");
+    await page.until("window.mock.calls.some(([n]) => n === 'paint')");
+    const [{ paint }] = await page.called("paint");
+    for (const color of [paint.back, paint.text, paint.ring, paint.icon, paint.letter, ...paint.faces]) assert.match(color, /^#[0-9a-f]{6}$/);
+    assert.equal(paint.faces.length, 8);
+    await page.click("button[aria-label='Настройки']");
+    await page.click("button[data-to='overlay']");
+    const last = async () => (await page.called("set_settings")).at(-1)?.settings.overlay;
+    await page.click("[data-page='overlay'] input.switch");
+    await page.until("window.mock.calls.some(([n]) => n === 'set_settings')");
+    assert.equal((await last()).on, true);
+    await page.run("(() => { const box = document.querySelector('[data-page=overlay] select'); box.value = 'bottom_right'; box.dispatchEvent(new Event('change')); })()");
+    await page.until("window.mock.calls.filter(([n]) => n === 'set_settings').length > 1");
+    assert.equal((await last()).corner, "bottom_right");
+    await page.shot("overlay-settings");
+    await page.open("?os=android&no-overlay", [390, 780]);
+    await page.click("button[aria-label='Настройки']");
+    await page.click("button[data-to='overlay']");
+    await page.until("document.querySelector('[data-page=overlay]').innerText.includes('Android пока не разрешает')");
+    await page.click("[data-page='overlay'] .button");
+    await page.until("!document.querySelector('[data-page=overlay]').innerText.includes('Android пока не разрешает')");
+  },
+
+  "оверлей: кто говорит, у кого выключен микрофон и сколько ещё": async (page, assert) => {
+    await page.open("overlay.html?os=windows", [280, 210]);
+    const paint = { back: "#112233", text: "#ffffff", ring: "#00ff00", icon: "#ff0000", letter: "#000000", faces: Array(8).fill("#abcdef") };
+    const row = (name, more) => ({ base: "b", id: name, name, letter: name[0], tint: 1, face: null, muted: false, live: false, speaking: false, ...more });
+    const scene = { corner: "top_right", paint, more: 3, rows: [row("Анна", { speaking: true, live: true }), row("Борис", { muted: true }), row("Очень длинное имя, которое не поместится", {})] };
+    await page.run(`void mock.emit("overlay", ${JSON.stringify(scene)})`);
+    await page.until("document.querySelectorAll('.over-row').length === 4");
+    assert.equal(await page.run("document.querySelectorAll('.over-row.speaking').length"), 1);
+    assert.equal(await page.run("getComputedStyle(document.querySelector('.speaking .face')).borderColor"), "rgb(0, 255, 0)");
+    assert.equal(await page.run("getComputedStyle(document.body).backgroundColor"), "rgba(0, 0, 0, 0)");
+    assert.equal(await page.run("document.querySelector('.more').textContent"), "+3");
+    assert.ok(await page.run("[...document.querySelectorAll('.over-row')].every((e) => { const box = e.getBoundingClientRect(); return box.left >= 0 && Math.round(box.right) === innerWidth && box.bottom <= innerHeight; })"), "строки прижаты вправо и помещаются");
+    await page.shot("overlay");
+  },
+
   "чат: сообщение ждёт собеседника, а незнакомый просит разрешения": async (page, assert) => {
     await page.open(`?chat=${base}/dm:anna`);
     await page.until("document.querySelectorAll('.message').length > 30");

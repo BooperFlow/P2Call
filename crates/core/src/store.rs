@@ -408,6 +408,27 @@ pub struct Settings {
     pub design: Design,
     pub cues: Cues,
     pub nav: Nav,
+    pub overlay: Overlay,
+}
+
+/// Кто в разговоре — поверх других программ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    pub on: bool,
+    pub corner: Corner,
+    /// Только те, кто сейчас говорит.
+    pub talking: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 /// Какие действия озвучивать.
@@ -578,6 +599,7 @@ impl Default for Settings {
             design: Design::default(),
             cues: Cues::default(),
             nav: Nav::default(),
+            overlay: Overlay::default(),
         }
     }
 }

@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 
 use crate::notify::{self, Note};
+use crate::overlay;
 use crate::update::{self, Updates};
 use crate::words::say;
 
@@ -140,7 +141,11 @@ impl App {
     fn on_event(&self, event: Event) {
         self.emit(&event);
         match event {
-            Event::State(state) => self.on_state(&state),
+            Event::State(state) => {
+                self.on_state(&state);
+                overlay::on_state(self, &state);
+            }
+            Event::Speaking(devices) => overlay::on_speaking(self, &devices),
             Event::Alert(alert) => {
                 self.core.play(p2c_core::Cue::Message);
                 if self.core.settings().notify {
@@ -279,6 +284,7 @@ impl App {
         if let Ok(handle) = self.handle() {
             let _ = handle.emit("visible", visible);
         }
+        overlay::refresh(self);
     }
 
     /// Окно открыто, пусть и без фокуса: на ПК рядом с ним работают в других программах.

@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Интерфейсу хватает событий; остальное — команды приложения",
-  "windows": ["main", "main-*", "stream-*"],
+  "windows": ["main", "main-*", "stream-*", "overlay"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

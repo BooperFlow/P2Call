@@ -597,3 +597,15 @@ dialog.roomy { width: min(880px, calc(100vw - 24px)); height: min(680px, calc(10
 }
 /* Обычная кнопка в полосе с вопросом того же цвета, что и сама полоса. */
 .stranger .button:not(.main) { box-shadow: inset 0 0 0 1px var(--soft); }
+
+/* Оверлей: размеры те же, что в overlay/windows.rs. */
+.over, html:has(> .over) { background: transparent; overflow: hidden; height: 100%; }
+.over #app { height: 100%; display: flex; flex-direction: column; align-items: flex-start; }
+.over #app.right { align-items: flex-end; }
+.over #app.below { justify-content: flex-end; }
+.over-row { height: 38px; margin: 2px 0; flex: none; max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 4px; border-radius: 19px; background: color-mix(in srgb, var(--plate) 72%, transparent); color: var(--plate-text); font-size: 14px; font-weight: 600; }
+.over-row.more { padding-left: 12px; }
+.over-row .face { --size: 28px; border: 2px solid transparent; }
+.over-row.speaking .face { border-color: var(--speaking); }
+.over-row .icon { width: 16px; height: 16px; flex: none; color: var(--tag-icon); }
+.over-live { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--speaking); }

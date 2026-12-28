@@ -13,6 +13,7 @@ use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 use crate::app::App;
+use crate::overlay;
 use crate::share;
 use crate::update;
 use crate::words::say;
@@ -444,6 +445,16 @@ pub enum Ask {
     /// Закрыть окно паролем сейчас.
     Cover,
     /// Android: какого цвета приложение у верхнего и нижнего края экрана.
+    /// Цвета темы для оверлея.
+    Paint {
+        paint: overlay::Paint,
+    },
+    /// Что показать на странице оверлея.
+    Overlay,
+    /// Можно ли показывать оверлей; на Android с `ask` — открыть страницу, где это разрешают.
+    OverlayAllowed {
+        ask: bool,
+    },
     Bars {
         top: String,
         bottom: String,
@@ -494,6 +505,7 @@ impl Ask {
                 | Self::SetLanguage { .. }
                 | Self::UnlockWith { .. }
                 | Self::Bars { .. }
+                | Self::Paint { .. }
                 | Self::Light { .. }
         )
     }
@@ -798,6 +810,7 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::SetSettings { settings } => {
             core.set_settings(*settings)?;
             app.guard_screen();
+            overlay::refresh(app);
             done
         }
         Ask::SetNav { nav } => json!(core.set_nav(nav)?),
@@ -807,6 +820,13 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Sound => sound(),
         Ask::Devices => json!(tokio::task::spawn_blocking(p2c_core::list_devices).await?),
         Ask::MicTest { on } => json!(voice.audio.set_mic_test(on)),
+        Ask::Paint { paint } => {
+            anyhow::ensure!(paint.is_sound(), "это не цвета");
+            overlay::paint(app, paint);
+            done
+        }
+        Ask::Overlay => json!(overlay::shown()),
+        Ask::OverlayAllowed { ask } => json!(overlay::allowed(ask).await?),
         Ask::Bars { top, bottom } => {
             let (_top, _bottom) = (paint(&top)?, paint(&bottom)?);
             #[cfg(target_os = "android")]

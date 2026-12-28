@@ -1184,6 +1184,28 @@ await tauri.event.listen("dropped", ({ payload }) => onDropped(payload, spot()))
 await tauri.event.listen("open", ({ payload }) => requested(payload));
 await tauri.event.listen("invite", () => ask("take_invite").then(invited));
 document.addEventListener("visibilitychange", view);
+/** Оверлей рисует не эта страница, но цвета у него те же, что у подписей в разговоре. */
+function colorOverlay() {
+  const scale = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const probe = h("i", { hidden: true });
+  document.body.append(probe);
+  const hex = (name) => {
+    probe.style.color = `var(--${name})`;
+    scale.fillStyle = getComputedStyle(probe).color;
+    scale.fillRect(0, 0, 1, 1);
+    return hexOf(scale);
+  };
+  let told = "";
+  const tell = () => {
+    const paint = { back: hex("plate"), text: hex("plate-text"), ring: hex("speaking"), icon: hex("tag-icon"), letter: hex("face-text"), faces: [0, 1, 2, 3, 4, 5, 6, 7].map((index) => hex(`face${index}`)) };
+    if (told === (told = JSON.stringify(paint))) return;
+    ask("paint", { paint }).catch(() => (told = ""));
+  };
+  document.addEventListener("dressed", tell);
+}
+
+const hexOf = (scale) => `#${[...scale.getImageData(0, 0, 1, 1).data].slice(0, 3).map((part) => part.toString(16).padStart(2, "0")).join("")}`;
+
 /** Android: полосы системы того же цвета, что и приложение у верхнего и нижнего края. */
 function colorBars() {
   const scale = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -1201,7 +1223,7 @@ function colorBars() {
       scale.fillStyle = color;
       scale.fillRect(0, 0, 1, 1);
     }
-    return `#${[...scale.getImageData(0, 0, 1, 1).data].slice(0, 3).map((part) => part.toString(16).padStart(2, "0")).join("")}`;
+    return hexOf(scale);
   };
   let told = "";
   let timer = 0;
@@ -1230,9 +1252,8 @@ ability().then(({ on, delay }) => please("light", { on, delay }));
 const start = await ask("start");
 adopt(start.state);
 Object.assign(app, { platform: start.platform, version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
-if (app.platform === "android") {
-  colorBars();
-}
+if (app.platform === "android") colorBars();
+colorOverlay();
 const readSettings = () => ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); adoptNav(options.nav); }, () => {});
 await readSettings();
 render();

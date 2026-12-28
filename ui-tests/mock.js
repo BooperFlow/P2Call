@@ -76,7 +76,7 @@
   let settings = {
     design: { theme: "system", accent: "mint", size: 100, dense: false, bubbles: false, wall: "", own: [] },
     audio: { input: null, output: null, output_volume: 1, processing, custom_presets: [], push_to_talk: false, channels: {}, output_equalizer: Array(10).fill(0) },
-    camera: null, quality: "P720F30", stream_sound: true, light_streams: true, encoder: "", hide_address: false, carry: true, strangers: null, lock_after: 0, hide_screen: false, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]") },
+    camera: null, quality: "P720F30", stream_sound: true, light_streams: true, encoder: "", hide_address: false, carry: true, strangers: null, lock_after: 0, hide_screen: false, notify: true, notify_text: false, ring_sound: true, ring_flash: true, tray: true, start_hidden: true, auto_update: true, background: true, volumes: {}, stream_volumes: {}, cues: { volume: 0.6, message: true, people: true, own: true, stream: true }, overlay: { on: false, corner: "top_left", talking: false }, nav: { folded: [], pinned: JSON.parse(query.get("pinned") ?? "[]") },
   };
   const device = (id, name) => ({ id, name, is_default: true });
   const callWith = (more) => ({ base: base.id, user: null, server: "s1", channel: "room", title: "Гостиная", phase: "connected", since: now - 65000, muted: false, deafened: false, camera: null, stream: false, only_sound: false, viewers: 0, people: [], ...more });
@@ -143,6 +143,9 @@
     let_strangers: ({ on }) => { settings = { ...settings, strangers: on }; change({ bases: state.bases.map((one) => ({ ...one, asks_strangers: false })) }); },
     set_settings: (args) => { settings = args.settings; },
     mic_test: ({ on }) => void (window.mock.testing = on),
+    overlay_allowed: ({ ask }) => (window.mock.allowed ||= ask || !query.has("no-overlay")),
+    paint: () => null,
+    overlay: () => ({ corner: "top_left", more: 0, paint: { back: "#10241f", text: "#ffffff", ring: "#5fd39a", icon: "#f2a59a", letter: "#10241f", faces: Array(8).fill("#8fd3a4") }, rows: [{ base: base.id, id: "me", name: "Саша", letter: "С", tint: 1, face: null, muted: false, live: false, speaking: false }] }),
     mic_channels: () => ({ device: "mic", mix: settings.audio.channels.mic ?? [], peaks: window.mock.testing ? [0.05, 0.8, 0.3, 0] : [0, 0, 0, 0], names: ["Вход 1", "Вход 2", "", ""], own: 2, open: Boolean(window.mock.testing) }),
     set_face: ({ base: home, data }) => dressUp(home, { face: Boolean(data) }),
     set_crest: ({ base: home, server, data }) => change({ bases: state.bases.map((one) => (one.id === home ? { ...one, servers: one.servers.map((known) => (known.id === server ? { ...known, face: data ? `m${data.length}` : null } : known)) } : one)) }),

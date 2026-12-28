@@ -455,7 +455,7 @@ pub enum Phase {
     Connected,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct CallPerson {
     pub device: String,
     pub person: Profile,

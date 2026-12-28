@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
@@ -19,6 +20,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -145,6 +147,27 @@ object Notifier {
     @JvmStatic
     fun barsOn(top: Int, bottom: Int) {
         mainThread.post { Edges.remember(app, top, bottom) }
+    }
+
+    @JvmStatic
+    fun overlay(scene: String?) {
+        val next = scene?.let(::JSONObject)
+        mainThread.post { Overlay.show(app, next) }
+    }
+
+    @JvmStatic
+    fun overlayFace(key: String, data: ByteArray) {
+        val picture = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return
+        mainThread.post { Overlay.faces[key] = picture }
+    }
+
+    /** Можно ли рисовать поверх других программ; `ask` — открыть страницу, где это разрешают. */
+    @JvmStatic
+    fun overlayAllowed(ask: Boolean): Boolean {
+        if (ask && !Settings.canDrawOverlays(app)) {
+            Prompts.openSettings(app, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+        }
+        return Settings.canDrawOverlays(app)
     }
 
     /** Окна может ещё не быть: тогда запрет подхватит оно само, когда откроется. */
