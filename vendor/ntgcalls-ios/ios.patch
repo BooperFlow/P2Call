@@ -214,6 +214,19 @@ index 09109ee..000c270 100644
          find_program(lib_tool libtool)
          set(ar_tool ${lib_tool})
  
+diff --git a/cmake/ThirdPartyNotices.cmake b/cmake/ThirdPartyNotices.cmake
+index e76ef01..35694b8 100644
+--- a/cmake/ThirdPartyNotices.cmake
++++ b/cmake/ThirdPartyNotices.cmake
+@@ -66,7 +66,7 @@ function(add_notice)
+         if (ARG_COMMENT AND text)
+             extract_license_comment("${text}" text)
+         endif ()
+-    elseif (ARG_FILE)
++    elseif (ARG_FILE AND EXISTS "${ROOT_DIR}/${ARG_FILE}")
+         file(READ "${ROOT_DIR}/${ARG_FILE}" text)
+     else ()
+         return()
 diff --git a/cmake/Toolchain.cmake b/cmake/Toolchain.cmake
 index ae233b4..76c6abb 100644
 --- a/cmake/Toolchain.cmake
@@ -378,7 +391,7 @@ index 0c560a9..c791bf4 100644
  #include <ntgcalls/exceptions.hpp>
  #include <ntgcalls/media/video_sink.hpp>
 diff --git a/ntgcalls/src/media/devices/mac_camera_capturer_module.mm b/ntgcalls/src/media/devices/mac_camera_capturer_module.mm
-index a962364..1ee10f2 100644
+index a962364..d12e43c 100644
 --- a/ntgcalls/src/media/devices/mac_camera_capturer_module.mm
 +++ b/ntgcalls/src/media/devices/mac_camera_capturer_module.mm
 @@ -2,7 +2,7 @@
@@ -400,6 +413,22 @@ index a962364..1ee10f2 100644
          ];
          AVCaptureDeviceDiscoverySession* const session = [AVCaptureDeviceDiscoverySession
              discoverySessionWithDeviceTypes:types
+@@ -146,7 +148,14 @@ namespace ntgcalls::media::devices {
+             const json metadata{
+                 {"id", std::string(dev.uniqueID.UTF8String)},
+             };
+-            result.emplace_back(std::string(dev.localizedName.UTF8String), metadata.dump());
++            DeviceInfo info(std::string(dev.localizedName.UTF8String), metadata.dump());
++#ifdef IS_IOS
++            if (dev.position == AVCaptureDevicePositionFront) {
++                result.insert(result.begin(), std::move(info));
++                continue;
++            }
++#endif
++            result.push_back(std::move(info));
+         }
+         return result;
+     }
 diff --git a/ntgcalls/src/media/devices/media_device.cpp b/ntgcalls/src/media/devices/media_device.cpp
 index 8ea2a75..b63b664 100644
 --- a/ntgcalls/src/media/devices/media_device.cpp
