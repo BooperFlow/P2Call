@@ -466,12 +466,17 @@ async fn private_call_with_a_stream() {
     })
     .await;
 
-    // Вместо экрана — кадры из файла: настоящего экрана на сервере проверок нет.
-    let file = a.dir.join("frames.yuv");
-    let mut picture = vec![180u8; 1280 * 720];
-    picture.resize(picture.len() * 3 / 2, 128);
-    std::fs::write(&file, picture.repeat(120)).unwrap();
-    let device = format!("file:{}", file.display());
+    // Вместо экрана — кадры из файла: настоящего на машинах проверок нет. В Windows он есть, и
+    // снимаем мы его там сами, без библиотеки звонков.
+    let device = if cfg!(windows) {
+        a.core.voice().screens().await.unwrap().remove(0).id
+    } else {
+        let file = a.dir.join("frames.yuv");
+        let mut picture = vec![180u8; 1280 * 720];
+        picture.resize(picture.len() * 3 / 2, 128);
+        std::fs::write(&file, picture.repeat(120)).unwrap();
+        format!("file:{}", file.display())
+    };
     let request = StreamRequest { device: Some(device), ..Default::default() };
     a.core.voice().stream(Some(request)).await.unwrap();
     let watching = |state: &View| {
