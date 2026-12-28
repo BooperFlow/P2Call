@@ -123,6 +123,9 @@ pub(crate) struct Word {
     pub at: i64,
     /// Какой устав я знаю.
     pub version: u64,
+    /// Каждый запуск приложения — новый: вернувшегося надо позвать заново.
+    #[serde(default)]
+    pub run: String,
     /// Пусто — ухожу.
     pub place: Option<Whereabouts>,
 }
@@ -534,9 +537,14 @@ impl Circle {
     // ---------------------------------------------------------------- слова
 
     /// Наше слово для всей группы.
-    pub fn say(&self, own: &str, at: i64, place: Option<Whereabouts>) -> Result<Signed> {
+    pub fn say(
+        &self,
+        (own, run): (&str, &str),
+        at: i64,
+        place: Option<Whereabouts>,
+    ) -> Result<Signed> {
         let card = self.cards.get(own).context("нас в группе нет")?.clone();
-        let word = Word { card, at, version: self.version(), place };
+        let word = Word { card, at, version: self.version(), run: run.to_owned(), place };
         Signed::new(&Signer::parse(&self.voice)?, WORD, &word)
     }
 
@@ -845,7 +853,7 @@ mod tests {
         let mut a = Circle::found("Дом", first_channels(), &anna.me(), 1).unwrap();
         let b = enter(&a, &anna, &boris, 2);
         let place = Some(Whereabouts { channel: Some("c".into()), live: false });
-        let word = b.say(&boris.user, 1000, place.clone()).unwrap();
+        let word = b.say((&boris.user, "1"), 1000, place.clone()).unwrap();
         let Heard::Word { user, word: heard, news } = a.hear(&word, 1000, &anna.user).unwrap()
         else {
             panic!("слово верное")
@@ -864,10 +872,12 @@ mod tests {
         assert_eq!(a.hear(&lie, 1000, &anna.user).unwrap(), Heard::Doubt(boris.user.clone()));
         // Чужой без ключа группы.
         let other = Circle::found("Дом", first_channels(), &eve.me(), 1).unwrap();
-        assert!(a.hear(&other.say(&eve.user, 1000, None).unwrap(), 1000, &anna.user).is_err());
+        assert!(
+            a.hear(&other.say((&eve.user, "1"), 1000, None).unwrap(), 1000, &anna.user).is_err()
+        );
         // Борис вернулся из копии: ключ подписи другой, но соединение подтверждает, что это он.
         let again = enter(&a, &anna, &boris, 3);
-        let word = again.say(&boris.user, 1000, None).unwrap();
+        let word = again.say((&boris.user, "2"), 1000, None).unwrap();
         assert_eq!(a.hear(&word, 1000, &anna.user).unwrap(), Heard::Doubt(boris.user.clone()));
         a.learn(again.news(), &anna.me(), &eve.user);
         assert_eq!(a.hear(&word, 1000, &anna.user).unwrap(), Heard::Doubt(boris.user.clone()));

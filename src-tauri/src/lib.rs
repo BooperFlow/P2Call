@@ -171,6 +171,7 @@ pub fn run() {
             tauri::async_runtime::block_on(async {
                 let bye = app.core.voice().hang_up();
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(4), bye).await;
+                app.core.say_bye().await;
             });
         }
         _ => {}

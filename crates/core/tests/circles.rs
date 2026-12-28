@@ -13,6 +13,12 @@ use tokio::time::sleep;
 use home::{App, talking};
 use relay::Relay;
 
+/// `RUST_LOG=p2c_core=debug` покажет, что происходит внутри.
+fn trace() {
+    let filter = tracing_subscriber::EnvFilter::from_default_env();
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_test_writer().try_init();
+}
+
 fn home(view: &BaseView) -> Option<&ServerView> {
     view.servers.first()
 }
@@ -64,6 +70,7 @@ async fn hears(app: &App, channel: &str, text: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_lives_without_any_base() {
+    trace();
     let relay = Relay::start().await;
     let anna = App::new("Анна Секретная", &[&relay]).await;
     let boris = App::new("Борис Тайный", &[&relay]).await;
@@ -79,7 +86,10 @@ async fn a_group_lives_without_any_base() {
     together(&[&anna, &boris, &vera]).await;
     for app in [&anna, &boris, &vera] {
         assert!(app.view().chats.is_empty(), "соседи по группе — ещё не друзья");
-        assert_eq!(home(&app.view()).unwrap().owner, anna.id());
+        let view = app.view();
+        let home = home(&view).unwrap();
+        assert!(home.owner == anna.id() && home.outside.is_empty() && home.shown == Some(true));
+        assert!(matches!(home.guard, HallView::Sealed), "названия закрыты ключом");
     }
 
     let text = channel(&anna, ChannelKind::Text);
@@ -142,6 +152,7 @@ async fn a_group_lives_without_any_base() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn news_reach_those_who_were_away() {
+    trace();
     let relay = Relay::start().await;
     let anna = App::new("Анна", &[&relay]).await;
     let boris = App::new("Борис", &[&relay]).await;
@@ -183,4 +194,50 @@ async fn news_reach_those_who_were_away() {
     let vera = back(vera);
     vera.until("роспуск", |view| view.servers.is_empty()).await;
     [anna, boris, vera].into_iter().for_each(App::close);
+}
+
+/// Соседи по группе знакомятся без ссылок, и дружба переживает саму группу. А копия возвращает и
+/// группу: владелец на новом устройстве остаётся владельцем.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn neighbours_become_friends_and_a_backup_keeps_the_group() {
+    trace();
+    let relay = Relay::start().await;
+    let mut anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let id = anna.core.create_server(OPEN, "Дом").await.unwrap();
+    let link = home(&anna.view()).unwrap().invite.clone();
+    boris.core.join_server(OPEN, &link).await.unwrap();
+    together(&[&anna, &boris]).await;
+    let (anna_id, boris_id) = (anna.id(), boris.id());
+
+    // Адреса друг друга в группе уже видны, поэтому переписка начинается сразу.
+    anna.core.open_chat(OPEN, &boris_id).await.unwrap();
+    anna.say(&boris_id, "давай дружить").await;
+    boris.hears(&anna_id, "давай дружить").await;
+    assert!(boris.view().chats.iter().any(|chat| chat.person.id == anna_id && !chat.asks));
+    boris.say(&anna_id, "давай").await;
+    anna.hears(&boris_id, "давай").await;
+
+    let file = anna.core.make_backup("надёжный пароль", false).await.unwrap();
+    sleep(Duration::from_secs(1)).await;
+    boris.core.leave_server(OPEN, &id).await.unwrap();
+    anna.until("одна", |view| home(view).is_some_and(|home| home.members.len() == 1)).await;
+    // Общей группы больше нет, соединение рвём, а друзья находят друг друга.
+    let boris = leave(boris).await;
+    anna.say(&boris_id, "ты здесь?").await;
+    let mut boris = back(boris);
+    boris.hears(&anna_id, "ты здесь?").await;
+
+    let phone = App::open(home::folder(), "Анна", &[&relay], home::port());
+    phone.core.restore_backup(file, "надёжный пароль").await.unwrap();
+    phone.until("группа из копии", |view| home(view).is_some_and(|home| home.mine)).await;
+    phone.core.rename_server(OPEN, &id, "Прежний дом").await.unwrap();
+    let vera = App::new("Вера", &[&relay]).await;
+    let link = home(&phone.view()).unwrap().invite.clone();
+    vera.core.join_server(OPEN, &link).await.unwrap();
+    vera.until("группа", |view| {
+        home(view).is_some_and(|home| home.name == "Прежний дом" && home.channels.len() == 2)
+    })
+    .await;
+    [anna, boris, phone, vera].into_iter().for_each(App::close);
 }

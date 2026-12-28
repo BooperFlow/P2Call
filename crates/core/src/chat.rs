@@ -215,11 +215,12 @@ impl Core {
         })?;
         online.contacts.notify_one();
         self.greet(&online, Some(&[user.to_owned()]));
+        self.share_friend_secret(&online, user);
         Ok(())
     }
 
     /// Убирает человека из списка вместе с перепиской на этом устройстве.
-    pub fn remove_contact(&self, base: &str, user: &str) -> Result<()> {
+    pub fn remove_contact(self: &Arc<Self>, base: &str, user: &str) -> Result<()> {
         let online = self.online(base)?;
         self.forget_history(base, &dm(user))?;
         self.change_account(&online, |account| {
@@ -235,6 +236,8 @@ impl Core {
         if let Some(open) = online.open() {
             online.mail.lock().hang_up(Some(user));
             open.friends_changed();
+            // Соседом по группе бывший друг остаётся.
+            self.show_circles(&online);
         }
         online.contacts.notify_one();
         Ok(())
@@ -969,6 +972,7 @@ impl Core {
                 false => account.people.entry(letter.from.clone()).or_default().asks = true,
             })?;
             online.contacts.notify_one();
+            self.share_friend_secret(online, &letter.from);
         }
         let alert = self.alert(online, &chat, &letter.from, &message.body);
         if self.record(online, &chat, message, true)? && !self.is_viewing(online, &chat) {

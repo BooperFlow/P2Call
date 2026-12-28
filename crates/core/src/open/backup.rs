@@ -1,6 +1,7 @@
 //! Резервная копия: ключ и друзья в файле под паролем. По просьбе человека — и вся переписка: так её
 //! переносят на другое устройство, когда оба сразу не включить.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use p2c_crypto::{Identity, PublicKey, Secret, open_backup, seal_backup};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{OPEN, clean_name, friend_nodes, user_id};
+use super::{Circle, OPEN, clean_name, friend_nodes, user_id};
 use crate::core::{Core, dm, now};
 use crate::model::{Profile, Restored};
 use crate::past::Book;
@@ -55,6 +56,9 @@ struct Copy {
     since: i64,
     nodes: Option<Vec<String>>,
     friends: Vec<Friend>,
+    /// Группы без базы вместе с ключами. Прежние версии их не заметят.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    circles: BTreeMap<String, Circle>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +99,7 @@ impl Core {
                 since: open.since,
                 nodes: open.nodes.clone(),
                 friends: friends.collect(),
+                circles: account.circles.clone(),
             })
         });
         let (core, password) = (self.clone(), Zeroizing::new(password.to_owned()));
@@ -205,6 +210,10 @@ impl Core {
                 person.devices = [(id.clone(), friend.key)].into();
                 let chat = account.chats.entry(dm(&id)).or_default();
                 chat.last = chat.last.max(now());
+            }
+            for (id, circle) in copy.circles {
+                account.shown_to.entry(id.clone()).or_insert(true);
+                account.circles.entry(id).or_insert(circle);
             }
             // Ключ теперь работает здесь: прежнее устройство, если оно живо, остановится.
             saved.open = Some(Open {

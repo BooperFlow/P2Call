@@ -4,7 +4,7 @@
 //! имя которого знает только группа. Одно слово слышат сразу все, поэтому узлам всё равно, сколько
 //! в группе людей. Всё остальное идёт внутри прямых соединений.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,14 +29,16 @@ const FRESH: i64 = 11 * 60 * 1000;
 const TALK_BEAT: Duration = Duration::from_secs(50);
 const TALK_FRESH: i64 = 130 * 1000;
 /// Перемены подряд говорим одним словом.
-const GAP: Duration = Duration::from_millis(1500);
+const GAP: Duration = Duration::from_millis(800);
 /// Сколько участников встречают вернувшегося и как часто можно звать одного человека.
 const GREETERS: usize = 3;
 const AGAIN: Duration = Duration::from_secs(20);
 /// Новичок сначала должен услышать наше имя, а потом уже нас.
-const POLITE: Duration = Duration::from_millis(900);
+const POLITE: Duration = Duration::from_millis(600);
 /// Столько карточек или слов помещается в одно сообщение.
 const PART: usize = 40;
+/// Дольше закрытие приложения ждать не заставляем.
+const GOODBYE: Duration = Duration::from_millis(700);
 /// Слово у двери дополняется до ровной длины.
 const EVEN: usize = 256;
 const MAX_CIRCLES: usize = 50;
@@ -241,6 +243,20 @@ impl Core {
         wake
     }
 
+    /// Приложение закрывают: пусть группы узнают сразу, а не когда слово устареет.
+    pub async fn say_bye(self: &Arc<Self>) {
+        let Ok((online, open)) = self.rendezvous() else { return };
+        let circles: Vec<String> = online.here.lock().keys().cloned().collect();
+        let words = circles.iter().map(|id| {
+            let circle = self.circle(&online, id)?;
+            let word = circle.say((&online.user, &open.run), open.nodes.now(), None)?;
+            knock(&circle, &open, &Said::Word(word))
+        });
+        let words: Vec<Result<Knock>> = words.collect();
+        let all = words.into_iter().map(|knock| tell(&open, knock));
+        let _ = tokio::time::timeout(GOODBYE, futures_util::future::join_all(all)).await;
+    }
+
     /// Говорит слово всей группе.
     fn say_at_door(
         &self,
@@ -250,7 +266,7 @@ impl Core {
         place: Option<Whereabouts>,
     ) {
         let said = self.circle(online, id).and_then(|circle| {
-            let word = circle.say(&online.user, open.nodes.now(), place)?;
+            let word = circle.say((&online.user, &open.run), open.nodes.now(), place)?;
             knock(&circle, open, &Said::Word(word))
         });
         send(open, said);
@@ -287,6 +303,10 @@ impl Core {
     ) -> Result<()> {
         let id = circle.id.clone();
         let now = open.nodes.now();
+        if signed.text.contains(&open.run) {
+            // Узел вернул нам наше же слово.
+            return Ok(());
+        }
         let (user, word, news) = match circle.hear(&signed, now, &online.user)? {
             Heard::Word { user, word, news } => (user, word, news),
             Heard::Doubt(user) => {
@@ -307,6 +327,12 @@ impl Core {
         if news {
             self.keep_circle(online, circle)?;
         }
+        tracing::debug!(
+            "{}: слово от {}, устав {}, наш {version}",
+            online.user,
+            user,
+            word.version
+        );
         let (came, chosen) = {
             let mut inside = open.inside.lock();
             let round = inside.rounds.entry(id.clone()).or_default();
@@ -314,7 +340,8 @@ impl Core {
             if before.is_some_and(|(_, known)| known.at >= word.at) || !is_fresh(&word, now) {
                 return Ok(());
             }
-            let came = before.is_none_or(|(_, known)| !is_fresh(known, now));
+            let came =
+                before.is_none_or(|(_, known)| !is_fresh(known, now) || known.run != word.run);
             let present = round.present.keys().chain([&online.user]);
             let chosen = greeters(present, &user, GREETERS).contains(&online.user);
             match word.place {
@@ -324,6 +351,11 @@ impl Core {
             (came && word.place.is_some(), chosen)
         };
         self.show_present(online, open, &id);
+        if came {
+            // Приглашения, посланные ему до этого, он уже не услышит.
+            online.mail.lock().wake(&BTreeSet::from([user.clone()]));
+            online.mailbox.notify_one();
+        }
         // Один из нас знает меньше другого, или человек только что пришёл и не знает, кто здесь.
         let differs = word.version != version;
         if aloud && !blocked && (came && chosen || version == 0 || differs && (came || chosen)) {
@@ -340,7 +372,7 @@ impl Core {
         id: &str,
         user: String,
     ) {
-        {
+        let turn = {
             let mut inside = open.inside.lock();
             let round = inside.rounds.entry(id.to_owned()).or_default();
             round.called.retain(|_, at| at.elapsed() < AGAIN);
@@ -348,14 +380,17 @@ impl Core {
                 return;
             }
             round.called.insert(user.clone(), Instant::now());
-        }
+            // Наше слово уйдёт не раньше, чем кончится пауза после прошлого.
+            round.said.map_or(Duration::ZERO, |said| (said + GAP).duration_since(Instant::now()))
+        };
         if online.mail.lock().is_up(&user) {
             return self.meet_member(online, &user);
         }
+        tracing::debug!("{}: зовём участника {}", online.user, user);
         open.moved(id);
         let (core, online) = (self.clone(), online.clone());
         tokio::spawn(async move {
-            tokio::time::sleep(POLITE).await;
+            tokio::time::sleep(turn + POLITE).await;
             let key = core.person(&online, &user);
             let key = key.and_then(|person| PublicKey::parse(person.devices.get(&user)?).ok());
             if let Some(key) = key
@@ -624,31 +659,37 @@ impl Core {
 
     // ---------------------------------------------------------------- дружба
 
-    /// Соседи по группе стали друзьями: им нужен свой секрет, чтобы дружба пережила группу.
-    fn share_friend_secret(&self, online: &Online, user: &str) {
+    /// Соседи по группе стали друзьями: им нужен свой секрет, чтобы дружба пережила группу. Просит
+    /// его тот, у кого секрета нет.
+    pub(crate) fn share_friend_secret(&self, online: &Online, user: &str) {
         let lacks = |person: Person| person.contact && person.secret.is_empty();
-        if online.user.as_str() < user
-            && self.person(online, user).is_some_and(lacks)
-            && let Ok(secret) = Secret::generate()
-        {
-            let word = json!({ "t": "friend", "secret": secret.to_text() });
-            say(online, user, &word);
+        if online.open().is_some() && self.person(online, user).is_some_and(lacks) {
+            say(online, user, &json!({ "t": "friend" }));
         }
     }
 
     pub(crate) fn on_friend_secret(&self, online: &Online, user: &str, body: &Value) -> Result<()> {
-        let secret = Secret::parse(body["secret"].as_str().context("неполное слово")?)?;
-        let news = self.change_account(online, |account| {
+        let given = body["secret"].as_str().map(Secret::parse).transpose()?;
+        let asked = given.is_none();
+        // Придумывает один из двоих, иначе секреты вышли бы разные.
+        let first = online.user.as_str() < user;
+        let fresh = given.or(Secret::generate().ok().filter(|_| first));
+        let word = self.change_account(online, |account| {
+            // Другом должен считать и он нас, и мы его.
             let person = account.people.get_mut(user).filter(|person| person.contact)?;
-            let lacks = person.secret.is_empty();
-            if lacks {
-                person.secret = secret.to_text();
+            let news = person.secret.is_empty();
+            match fresh {
+                Some(fresh) if news => person.secret = fresh.to_text(),
+                None if news => return Some((json!({ "t": "friend" }), false)),
+                _ => {}
             }
-            Some(lacks)
+            Some((json!({ "t": "friend", "secret": person.secret }), news))
         })?;
-        if news == Some(true) {
-            // Повторяем его же: друг запомнит, только когда мы согласны.
-            say(online, user, &json!({ "t": "friend", "secret": secret.to_text() }));
+        let Some((word, news)) = word else { return Ok(()) };
+        if asked {
+            say(online, user, &word);
+        }
+        if news {
             online.open().into_iter().for_each(|open| open.friends_changed());
         }
         Ok(())
@@ -706,16 +747,18 @@ fn knock(circle: &Circle, open: &Rendezvous, said: &Said) -> Result<Knock> {
 
 fn send(open: &Arc<Rendezvous>, knock: Result<Knock>) {
     let open = open.clone();
-    tokio::spawn(async move {
-        let said = async {
-            let (words, nodes) = knock?;
-            for (place, sealed) in words {
-                open.put(&place, &sealed, None, true, &nodes).await?;
-            }
-            anyhow::Ok(())
-        };
-        if let Err(error) = said.await {
-            tracing::info!("дверь группы: {error:#}");
+    tokio::spawn(async move { tell(&open, knock).await });
+}
+
+async fn tell(open: &Rendezvous, knock: Result<Knock>) {
+    let said = async {
+        let (words, nodes) = knock?;
+        for (place, sealed) in words {
+            open.put(&place, &sealed, None, true, &nodes).await?;
         }
-    });
+        anyhow::Ok(())
+    };
+    if let Err(error) = said.await {
+        tracing::info!("дверь группы: {error:#}");
+    }
 }

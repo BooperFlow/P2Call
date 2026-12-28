@@ -402,6 +402,7 @@ impl Rendezvous {
         let key = PublicKey::parse(person.devices.get(to).context("ключ друга неизвестен")?)?;
         let at = self.nodes.now();
         let secrets = self.secrets_with(&person, &user_id(&identity.public), to);
+        tracing::debug!("{}: сигнал для {to}, мест {}", user_id(&identity.public), secrets.len());
         ensure!(!secrets.is_empty(), "встречаться с этим человеком негде");
         let places = secrets.iter().map(|one| one.place("signal", to, at.div_euclid(PERIOD)));
         let places: Vec<Tag> = places.collect();
@@ -714,6 +715,7 @@ impl Core {
             let mut inside = open.inside.lock();
             let line = inside.lines.entry(user.to_owned()).or_default();
             let ready = line.accept(note, open.nodes.now());
+            tracing::debug!("{}: сигнал от {user}, годных {}", online.user, ready.len());
             let mut found = false;
             if let Some(from) = near.filter(|_| !ready.is_empty() || line.is_waiting()) {
                 found = line.address.replace((from, Instant::now())).is_none();
