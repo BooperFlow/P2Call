@@ -6,6 +6,10 @@ use std::process::{Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
+/// P2Call: архив правим один раз, когда скачали. Меняется правка — меняйте и это имя, иначе
+/// останется прежний архив: папка сборки переживает и обновления, и кэш на GitHub.
+const PATCH: &str = "h264";
+
 fn shared_name() -> Option<&'static str> {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -39,7 +43,7 @@ fn download_lib(out: &PathBuf) -> PathBuf {
     let base = env::var("NTGCALLS_RELEASE_BASE")
         .unwrap_or_else(|_| "https://github.com/pytgcalls/ntgcalls/releases/download".into());
     let url = format!("{base}/v{version}/ntgcalls.{name}-static_libs.zip");
-    let dir = out.join("ntgcalls-lib");
+    let dir = out.join(format!("ntgcalls-lib-{PATCH}"));
     if !dir.join("lib").exists() {
         let bytes = ureq::get(&url)
             .call()
@@ -133,7 +137,7 @@ fn lib_dir() -> PathBuf {
 /// например, при открытии окна выбора файла. Поэтому у копий здесь собственные имена.
 fn own_names(dir: &Path, out: &Path) -> PathBuf {
     const LIB: &str = "libntgcalls.a";
-    let ours = out.join("own-names");
+    let ours = out.join(format!("own-names-{PATCH}"));
     if ours.join(LIB).exists() {
         return ours;
     }
