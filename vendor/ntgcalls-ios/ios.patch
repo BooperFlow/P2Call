@@ -1,0 +1,700 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5e9d983..de12170 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -29,7 +29,7 @@ else ()
+     add_compile_options(-Wno-attributes)
+ endif ()
+ 
+-if (MACOS)
++if (MACOS OR IOS)
+     enable_language(OBJCXX)
+ endif ()
+ 
+diff --git a/cmake/DownloadProject.cmake b/cmake/DownloadProject.cmake
+index 10f1f09..9983da1 100644
+--- a/cmake/DownloadProject.cmake
++++ b/cmake/DownloadProject.cmake
+@@ -45,6 +45,13 @@ function(DownloadProject)
+             )
+         endif ()
+     endif ()
++    if (IOS)
++        file(STRINGS ${CMAKE_SOURCE_DIR}/cmake/ios.sha256 EXPECTED REGEX " ${filename}$")
++        file(SHA256 ${DOWNLOAD_OUTPUT_DIR} ACTUAL)
++        if (NOT EXPECTED STREQUAL "${ACTUAL}  ${filename}")
++            message(FATAL_ERROR "${ARG_URL} is not the file we trust")
++        endif ()
++    endif ()
+     if (NOT EXISTS ${ARG_SOURCE_DIR})
+         message(STATUS "Extracting...
+         src='${DOWNLOAD_OUTPUT_DIR}'
+diff --git a/cmake/FindBoost.cmake b/cmake/FindBoost.cmake
+index 23e3502..1ee2067 100644
+--- a/cmake/FindBoost.cmake
++++ b/cmake/FindBoost.cmake
+@@ -9,7 +9,9 @@ set(BOOST_FILESYSTEM_LIB ${CMAKE_STATIC_LIBRARY_PREFIX}boost_filesystem${CMAKE_S
+ set(BOOST_PROCESS_LIB ${CMAKE_STATIC_LIBRARY_PREFIX}boost_process${CMAKE_STATIC_LIBRARY_SUFFIX})
+ set(BOOST_JSON_LIB ${CMAKE_STATIC_LIBRARY_PREFIX}boost_json${CMAKE_STATIC_LIBRARY_SUFFIX})
+ 
+-if (ANDROID)
++if (IOS)
++    set(BOOST_LIB_DIR ${BOOST_LIB_DIR}/arm64)
++elseif (ANDROID)
+     set(BOOST_LIB_DIR ${BOOST_LIB_DIR}/${ANDROID_ABI})
+ endif ()
+ 
+@@ -29,6 +31,9 @@ elseif (WINDOWS_x86_64)
+     set(PLATFORM windows)
+     set(ARCHIVE_FORMAT .zip)
+     set(ARCH x86_64)
++elseif (IOS_ARM64)
++    set(PLATFORM ios)
++    set(ARCHIVE_FORMAT .tar.gz)
+ elseif (ANDROID)
+     set(PLATFORM android)
+     set(ARCHIVE_FORMAT .tar.gz)
+@@ -43,7 +48,7 @@ GetProperty("version.boost" BOOST_VERSION)
+ message(STATUS "boost v${BOOST_VERSION}")
+ 
+ set(FILE_NAME boost.${PLATFORM})
+-if (NOT ANDROID)
++if (NOT ANDROID AND NOT IOS)
+     set(FILE_NAME ${FILE_NAME}-${ARCH})
+ endif ()
+ set(FILE_NAME ${FILE_NAME}${ARCHIVE_FORMAT})
+@@ -63,7 +68,7 @@ if (NOT TARGET Boost::json)
+     )
+ endif ()
+ 
+-if (NOT ANDROID)
++if (NOT ANDROID AND NOT IOS)
+     if (NOT TARGET Boost::atomic)
+         add_library(Boost::atomic STATIC IMPORTED GLOBAL)
+         set_target_properties(Boost::atomic PROPERTIES
+diff --git a/cmake/FindClang.cmake b/cmake/FindClang.cmake
+index 7cb31f2..691db16 100644
+--- a/cmake/FindClang.cmake
++++ b/cmake/FindClang.cmake
+@@ -1,12 +1,12 @@
+ GetProperty("version.clang" CLANG_VERSION)
+-if ((LINUX_x86_64 AND NOT LINUX_MUSL) OR MACOS_ARM64 OR WINDOWS_x86_64 OR ANDROID_ABI)
++if ((LINUX_x86_64 AND NOT LINUX_MUSL) OR MACOS_ARM64 OR IOS_ARM64 OR WINDOWS_x86_64 OR ANDROID_ABI)
+     set(CLANG_DIR ${DEPS_DIR}/clang)
+     set(CLANG_LIB_DIR ${CLANG_DIR}/lib)
+     set(CLANG_BIN_DIR ${CLANG_DIR}/bin)
+     set(CLANG_UPDATE ${CLANG_DIR}/update.py)
+     set(CLANG_API_DIR ${CLANG_DIR}/result.xml)
+ 
+-    if (MACOS_ARM64)
++    if (MACOS_ARM64 OR IOS_ARM64)
+         set(CLANG_OS_PREFIX Mac_arm64)
+     elseif (WINDOWS_x86_64)
+         set(CLANG_OS_PREFIX Win)
+@@ -116,7 +116,7 @@ if ((LINUX_x86_64 AND NOT LINUX_MUSL) OR MACOS_ARM64 OR WINDOWS_x86_64 OR ANDROI
+         set(CMAKE_LINKER "${CLANG_BIN_DIR}/lld-link.exe")
+     elseif (NOT JUST_INSTALL_CLANG)
+         set(CMAKE_AR "${CLANG_BIN_DIR}/llvm-ar")
+-        if (MACOS_ARM64)
++        if (MACOS_ARM64 OR IOS_ARM64)
+             set(CMAKE_STRIP /usr/bin/strip)
+         else ()
+             set(CMAKE_STRIP "${CLANG_BIN_DIR}/llvm-strip")
+diff --git a/cmake/FindFFmpeg.cmake b/cmake/FindFFmpeg.cmake
+index 4dddb65..25644d2 100644
+--- a/cmake/FindFFmpeg.cmake
++++ b/cmake/FindFFmpeg.cmake
+@@ -2,7 +2,9 @@ set(FFMPEG_DIR ${DEPS_DIR}/ffmpeg)
+ set(FFMPEG_SRC ${FFMPEG_DIR}/src)
+ set(FFMPEG_GIT https://github.com/pytgcalls/ffmpeg)
+ set(FFMPEG_LIB_DIR ${FFMPEG_SRC}/lib)
+-if (ANDROID)
++if (IOS)
++    set(FFMPEG_LIB_DIR ${FFMPEG_LIB_DIR}/arm64)
++elseif (ANDROID)
+     set(FFMPEG_LIB_DIR ${FFMPEG_LIB_DIR}/${ANDROID_ABI})
+ endif ()
+ set(AVCODEC_LIB ${CMAKE_STATIC_LIBRARY_PREFIX}avcodec${CMAKE_STATIC_LIBRARY_SUFFIX})
+@@ -31,6 +33,9 @@ elseif (WINDOWS_x86_64)
+     set(PLATFORM windows)
+     set(ARCHIVE_FORMAT .zip)
+     set(ARCH x86_64)
++elseif (IOS_ARM64)
++    set(PLATFORM ios)
++    set(ARCHIVE_FORMAT .tar.gz)
+ elseif (ANDROID)
+     set(PLATFORM android)
+     set(ARCHIVE_FORMAT .tar.gz)
+@@ -44,7 +49,7 @@ GetProperty("version.ffmpeg" FFMPEG_VERSION)
+ message(STATUS "ffmpeg v${FFMPEG_VERSION}")
+ 
+ set(FILE_NAME ffmpeg.${PLATFORM})
+-if (NOT ANDROID)
++if (NOT ANDROID AND NOT IOS)
+     set(FILE_NAME ${FILE_NAME}-${ARCH})
+ endif ()
+ set(FILE_NAME ${FILE_NAME}${ARCHIVE_FORMAT})
+diff --git a/cmake/FindLibCXX.cmake b/cmake/FindLibCXX.cmake
+index 0c97c6c..db9a779 100644
+--- a/cmake/FindLibCXX.cmake
++++ b/cmake/FindLibCXX.cmake
+@@ -1,7 +1,7 @@
+ set(LIBCXX_INCLUDE ${DEPS_DIR}/libcxx)
+ set(LIBCXXABI_INCLUDE ${DEPS_DIR}/libcxxabi)
+ 
+-if((LINUX OR MACOS OR WINDOWS OR ANDROID) AND USE_LIBCXX)
++if((LINUX OR MACOS OR IOS OR WINDOWS OR ANDROID) AND USE_LIBCXX)
+     GitClone(
+         URL https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx.git
+         COMMIT ${LIBCXX_COMMIT}
+diff --git a/cmake/FindWebRTC.cmake b/cmake/FindWebRTC.cmake
+index 5c8a2c0..c60b375 100644
+--- a/cmake/FindWebRTC.cmake
++++ b/cmake/FindWebRTC.cmake
+@@ -27,6 +27,9 @@ if(NOT TARGET WebRTC::webrtc)
+         set(PLATFORM macos)
+         set(ARCHIVE_FORMAT .tar.gz)
+         set(ARCH arm64)
++    elseif (IOS_ARM64)
++        set(PLATFORM ios)
++        set(ARCHIVE_FORMAT .tar.gz)
+     elseif (ANDROID)
+         set(PLATFORM android)
+         set(ARCHIVE_FORMAT .tar.gz)
+@@ -53,7 +56,7 @@ if(NOT TARGET WebRTC::webrtc)
+         message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} with ${CMAKE_HOST_SYSTEM_PROCESSOR} is not supported yet")
+     endif ()
+     set(FILE_NAME webrtc.${PLATFORM})
+-    if (NOT ANDROID)
++    if (NOT ANDROID AND NOT IOS)
+         set(FILE_NAME ${FILE_NAME}_${ARCH})
+     endif ()
+     set(FILE_NAME ${FILE_NAME}${ARCHIVE_FORMAT})
+@@ -74,7 +77,7 @@ if(NOT TARGET WebRTC::webrtc)
+         ${WEBRTC_INCLUDE}/third_party/opus/src/include
+         ${WEBRTC_INCLUDE}/third_party/zlib
+     )
+-    if (MACOS)
++    if (MACOS OR IOS)
+         list(APPEND _DIRS
+             ${WEBRTC_INCLUDE}/sdk/objc
+             ${WEBRTC_INCLUDE}/sdk/objc/base
+diff --git a/cmake/PlatformUtils.cmake b/cmake/PlatformUtils.cmake
+index 09109ee..000c270 100644
+--- a/cmake/PlatformUtils.cmake
++++ b/cmake/PlatformUtils.cmake
+@@ -8,7 +8,11 @@ elseif (UNIX AND NOT APPLE)
+         set(OS_NAME LINUX)
+     endif ()
+ elseif (UNIX AND APPLE)
+-    set(OS_NAME MACOS)
++    if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++        set(OS_NAME IOS)
++    else ()
++        set(OS_NAME MACOS)
++    endif ()
+ endif ()
+ set(${OS_NAME} ON)
+ 
+@@ -55,6 +59,8 @@ function(setup_platform_flags target_name import_libraries)
+         include(${cmake_dir}/Linux.cmake)
+     elseif (MACOS)
+         include(${cmake_dir}/macOS.cmake)
++    elseif (IOS)
++        include(${cmake_dir}/iOS.cmake)
+     else()
+         message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} with ${OS_ARCH} is not supported yet")
+     endif ()
+@@ -175,7 +181,7 @@ function(bundle_static_library tgt_name bundled_tgt_name bundle_output_dir)
+             OUTPUT ${bundled_tgt_full_name}
+             VERBATIM
+         )
+-    elseif (MACOS)
++    elseif (MACOS OR IOS)
+         find_program(lib_tool libtool)
+         set(ar_tool ${lib_tool})
+ 
+diff --git a/cmake/Toolchain.cmake b/cmake/Toolchain.cmake
+index ae233b4..76c6abb 100644
+--- a/cmake/Toolchain.cmake
++++ b/cmake/Toolchain.cmake
+@@ -16,12 +16,17 @@ if (ANDROID_ABI)
+     include(${CMAKE_CURRENT_LIST_DIR}/FindNDK.cmake)
+     include(${CMAKE_CURRENT_LIST_DIR}/FindClang.cmake)
+ else ()
+-    if (LINUX OR MACOS)
++    if (LINUX OR MACOS OR IOS)
+         if (MACOS)
+             set(CMAKE_OSX_ARCHITECTURES "arm64")
+             set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0")
+             set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+         endif ()
++        if (IOS)
++            set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0")
++            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
++            set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
++        endif ()
+         include(${CMAKE_CURRENT_LIST_DIR}/FindClang.cmake)
+         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE")
+         if (LINUX_MUSL)
+diff --git a/cmake/iOS.cmake b/cmake/iOS.cmake
+new file mode 100644
+index 0000000..ed6d8cc
+--- /dev/null
++++ b/cmake/iOS.cmake
+@@ -0,0 +1,34 @@
++target_compile_definitions(${target_name} PUBLIC
++    WEBRTC_POSIX
++    WEBRTC_MAC
++    WEBRTC_IOS
++    _LIBCPP_DISABLE_AVAILABILITY
++    _LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS
++    _LIBCXXABI_DISABLE_VISIBILITY_ANNOTATIONS
++    _LIBCPP_ENABLE_NODISCARD
++    _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE
++    NDEBUG
++)
++target_compile_options(${target_name} PRIVATE -fconstant-string-class=NSConstantString)
++target_link_options(${target_name} PUBLIC -ObjC)
++set_target_properties(${target_name} PROPERTIES CXX_VISIBILITY_PRESET hidden)
++
++if (import_libraries)
++    target_link_libraries(${target_name} PUBLIC
++        "-framework AVFoundation"
++        "-framework AudioToolbox"
++        "-framework CoreAudio"
++        "-framework QuartzCore"
++        "-framework CoreMedia"
++        "-framework CoreImage"
++        "-framework CoreVideo"
++        "-framework VideoToolbox"
++        "-framework UIKit"
++        "-framework Metal"
++        "-framework MetalKit"
++        "-framework IOSurface"
++        "iconv"
++        "z"
++        "bz2"
++    )
++endif ()
+diff --git a/cmake/ios.sha256 b/cmake/ios.sha256
+new file mode 100644
+index 0000000..4fb5559
+--- /dev/null
++++ b/cmake/ios.sha256
+@@ -0,0 +1,3 @@
++ba7d7b3d0a369ff76129f590b62baed3e95b6d4f70e59b73201cd3f1c438570d  webrtc.ios.tar.gz
++2c18b55ce92e623eec4bc3ae9aa890e95000e1a06075cad92b62c74fc5b225cc  ffmpeg.ios.tar.gz
++e39ecc17332f2e2a8731d3616d5f98c717a2df51011a4447adc1935d7c692c2b  boost.ios.tar.gz
+diff --git a/ntgcalls/CMakeLists.txt b/ntgcalls/CMakeLists.txt
+index 3af7fc3..8d32879 100644
+--- a/ntgcalls/CMakeLists.txt
++++ b/ntgcalls/CMakeLists.txt
+@@ -7,7 +7,7 @@ set(NTG_LIB_NAME ntgcalls)
+ include("${TARGET_CODE_DIR}/build.cmake")
+ split_debug_symbols(${NTG_LIB_NAME} "${ROOT_DIR}/symbols")
+ 
+-if (MACOS)
++if (MACOS OR IOS)
+     file(GLOB_RECURSE MODULE_MM_SRC *.mm)
+     target_sources(${NTG_LIB_NAME} PRIVATE ${MODULE_MM_SRC})
+ endif ()
+diff --git a/ntgcalls/include/ntgcalls/media/devices/camera_capturer_module.hpp b/ntgcalls/include/ntgcalls/media/devices/camera_capturer_module.hpp
+index 965a675..41b2c96 100644
+--- a/ntgcalls/include/ntgcalls/media/devices/camera_capturer_module.hpp
++++ b/ntgcalls/include/ntgcalls/media/devices/camera_capturer_module.hpp
+@@ -4,7 +4,7 @@
+ 
+ #pragma once
+ 
+-#if !defined(IS_ANDROID) && !defined(IS_MACOS)
++#if !defined(IS_ANDROID) && !defined(IS_MACOS) && !defined(IS_IOS)
+ #include <api/video/video_frame.h>
+ #include <api/video/video_sink_interface.h>
+ #include <modules/video_capture/video_capture_factory.h>
+diff --git a/ntgcalls/include/ntgcalls/media/devices/desktop_capturer_module.hpp b/ntgcalls/include/ntgcalls/media/devices/desktop_capturer_module.hpp
+index d55a4ab..05c86d7 100644
+--- a/ntgcalls/include/ntgcalls/media/devices/desktop_capturer_module.hpp
++++ b/ntgcalls/include/ntgcalls/media/devices/desktop_capturer_module.hpp
+@@ -4,7 +4,7 @@
+ 
+ #pragma once
+ 
+-#ifndef IS_ANDROID
++#if !defined(IS_ANDROID) && !defined(IS_IOS)
+ #include <modules/desktop_capture/delegated_source_list_controller.h>
+ #include <modules/desktop_capture/desktop_and_cursor_composer.h>
+ #include <ntgcalls/io/base_reader.hpp>
+diff --git a/ntgcalls/include/ntgcalls/media/devices/mac_camera_capturer_module.hpp b/ntgcalls/include/ntgcalls/media/devices/mac_camera_capturer_module.hpp
+index 05b5b06..3705e73 100644
+--- a/ntgcalls/include/ntgcalls/media/devices/mac_camera_capturer_module.hpp
++++ b/ntgcalls/include/ntgcalls/media/devices/mac_camera_capturer_module.hpp
+@@ -4,7 +4,7 @@
+ 
+ #pragma once
+ 
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ #include <ntgcalls/io/base_reader.hpp>
+ #include <ntgcalls/media/media_description.hpp>
+ #include <ntgcalls/media/devices/device_info.hpp>
+diff --git a/ntgcalls/include/ntgcalls/utils/hardware_info.hpp b/ntgcalls/include/ntgcalls/utils/hardware_info.hpp
+index ece0698..7e7215c 100644
+--- a/ntgcalls/include/ntgcalls/utils/hardware_info.hpp
++++ b/ntgcalls/include/ntgcalls/utils/hardware_info.hpp
+@@ -6,7 +6,7 @@
+ 
+ #ifdef IS_WINDOWS
+ #include <windows.h>
+-#elif IS_MACOS
++#elif defined(IS_MACOS) || defined(IS_IOS)
+ #include <sys/sysctl.h>
+ #elif defined(IS_LINUX) || defined(IS_ANDROID)
+ #include <sys/times.h>
+diff --git a/ntgcalls/src/media/devices/camera_capturer_module.cpp b/ntgcalls/src/media/devices/camera_capturer_module.cpp
+index d18dd02..49b3a62 100644
+--- a/ntgcalls/src/media/devices/camera_capturer_module.cpp
++++ b/ntgcalls/src/media/devices/camera_capturer_module.cpp
+@@ -2,7 +2,7 @@
+ // Created by Lauren on 17/10/24.
+ //
+ 
+-#if !defined(IS_ANDROID) && !defined(IS_MACOS)
++#if !defined(IS_ANDROID) && !defined(IS_MACOS) && !defined(IS_IOS)
+ #include <libyuv/scale.h>
+ #include <ntgcalls/exceptions.hpp>
+ #include <ntgcalls/media/devices/camera_capturer_module.hpp>
+diff --git a/ntgcalls/src/media/devices/desktop_capturer_module.cpp b/ntgcalls/src/media/devices/desktop_capturer_module.cpp
+index 0c560a9..c791bf4 100644
+--- a/ntgcalls/src/media/devices/desktop_capturer_module.cpp
++++ b/ntgcalls/src/media/devices/desktop_capturer_module.cpp
+@@ -2,7 +2,7 @@
+ // Created by Lauren on 15/10/24.
+ //
+ 
+-#ifndef IS_ANDROID
++#if !defined(IS_ANDROID) && !defined(IS_IOS)
+ #include <modules/desktop_capture/desktop_capturer_differ_wrapper.h>
+ #include <ntgcalls/exceptions.hpp>
+ #include <ntgcalls/media/video_sink.hpp>
+diff --git a/ntgcalls/src/media/devices/mac_camera_capturer_module.mm b/ntgcalls/src/media/devices/mac_camera_capturer_module.mm
+index a962364..1ee10f2 100644
+--- a/ntgcalls/src/media/devices/mac_camera_capturer_module.mm
++++ b/ntgcalls/src/media/devices/mac_camera_capturer_module.mm
+@@ -2,7 +2,7 @@
+ // Created by Lauren on 23/06/26.
+ //
+ 
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ 
+ #import <AVFoundation/AVFoundation.h>
+ #import <sdk/objc/components/capturer/RTCCameraVideoCapturer.h>
+@@ -131,7 +131,9 @@ namespace ntgcalls::media::devices {
+     void* MacCameraCapturerModule::capture_devices() {
+         NSArray<AVCaptureDeviceType>* const types = @[
+             AVCaptureDeviceTypeBuiltInWideAngleCamera,
++#ifdef IS_MACOS
+             AVCaptureDeviceTypeExternal,
++#endif
+         ];
+         AVCaptureDeviceDiscoverySession* const session = [AVCaptureDeviceDiscoverySession
+             discoverySessionWithDeviceTypes:types
+diff --git a/ntgcalls/src/media/devices/media_device.cpp b/ntgcalls/src/media/devices/media_device.cpp
+index 8ea2a75..b63b664 100644
+--- a/ntgcalls/src/media/devices/media_device.cpp
++++ b/ntgcalls/src/media/devices/media_device.cpp
+@@ -18,6 +18,8 @@
+ #elif IS_MACOS
+ #include <ntgcalls/media/devices/mac_audio_device_module.hpp>
+ #include <ntgcalls/media/devices/mac_camera_capturer_module.hpp>
++#elif IS_IOS
++#include <ntgcalls/media/devices/mac_camera_capturer_module.hpp>
+ #endif
+ 
+ namespace ntgcalls::media::devices {
+@@ -62,7 +64,7 @@ namespace ntgcalls::media::devices {
+             };
+             return {DeviceInfo("Device Screen", metadata.dump())};
+         }
+-#else
++#elif !defined(IS_IOS)
+         if (DesktopCapturerModule::is_supported()) {
+             return DesktopCapturerModule::get_sources();
+         }
+@@ -71,14 +73,14 @@ namespace ntgcalls::media::devices {
+     }
+ 
+     std::vector<DeviceInfo> MediaDevice::get_camera_devices() {
+-#if !defined(IS_ANDROID) && !defined(IS_MACOS)
++#if !defined(IS_ANDROID) && !defined(IS_MACOS) && !defined(IS_IOS)
+         return CameraCapturerModule::get_sources();
+ #elif IS_ANDROID
+         if (JavaVideoCapturerModule::is_supported(false)) {
+             return JavaVideoCapturerModule::get_devices();
+         }
+         return {};
+-#elif IS_MACOS
++#elif defined(IS_MACOS) || defined(IS_IOS)
+         return MacCameraCapturerModule::get_sources();
+ #else
+         return {};
+@@ -86,7 +88,7 @@ namespace ntgcalls::media::devices {
+     }
+ 
+     std::unique_ptr<io::BaseReader> MediaDevice::create_desktop_capture(const VideoDescription& desc, BaseSink* sink) {
+-#ifndef IS_ANDROID
++#if !defined(IS_ANDROID) && !defined(IS_IOS)
+         if (DesktopCapturerModule::is_supported()) {
+             RTC_LOG(LS_INFO) << "Using DesktopCapturer module for input";
+             return std::make_unique<DesktopCapturerModule>(desc, sink);
+@@ -101,7 +103,7 @@ namespace ntgcalls::media::devices {
+     }
+ 
+     std::unique_ptr<io::BaseReader> MediaDevice::create_camera_capture(const VideoDescription& desc, BaseSink* sink) {
+-#if !defined(IS_ANDROID) && !defined(IS_MACOS)
++#if !defined(IS_ANDROID) && !defined(IS_MACOS) && !defined(IS_IOS)
+         RTC_LOG(LS_INFO) << "Using CameraCapturer module for input";
+         return std::make_unique<CameraCapturerModule>(desc, sink);
+ #elif IS_ANDROID
+@@ -110,7 +112,7 @@ namespace ntgcalls::media::devices {
+             return std::make_unique<JavaVideoCapturerModule>(false, desc, sink);
+         }
+         throw MediaDeviceError("Unsupported platform for camera capture");
+-#elif IS_MACOS
++#elif defined(IS_MACOS) || defined(IS_IOS)
+         RTC_LOG(LS_INFO) << "Using macOS AVFoundation camera module for input";
+         return std::make_unique<MacCameraCapturerModule>(desc, sink);
+ #else
+diff --git a/ntgcalls/src/utils/hardware_info.cpp b/ntgcalls/src/utils/hardware_info.cpp
+index a57ec23..a6acf28 100644
+--- a/ntgcalls/src/utils/hardware_info.cpp
++++ b/ntgcalls/src/utils/hardware_info.cpp
+@@ -6,7 +6,7 @@
+ 
+ #if defined(IS_LINUX) || defined(IS_ANDROID)
+ #include <unistd.h>
+-#elif IS_MACOS
++#elif defined(IS_MACOS) || defined(IS_IOS)
+ #include <sys/resource.h>
+ #elif IS_WINDOWS
+ #include <cstring>
+@@ -26,7 +26,7 @@ namespace ntgcalls::utils {
+         GetProcessTimes(self, &ftime, &ftime, &fsys, &fuser);
+         std::memcpy(&last_sys_cpu_, &fsys, sizeof(FILETIME));
+         std::memcpy(&last_user_cpu_, &fuser, sizeof(FILETIME));
+-#elif IS_MACOS
++#elif defined(IS_MACOS) || defined(IS_IOS)
+         size_t len = sizeof(num_processors_);
+         sysctlbyname("hw.ncpu", &num_processors_, &len, NULL, 0);
+         struct rusage usage;
+@@ -66,7 +66,7 @@ namespace ntgcalls::utils {
+         last_cpu_ = now;
+         last_user_cpu_ = user;
+         last_sys_cpu_ = sys;
+-#elif IS_MACOS
++#elif defined(IS_MACOS) || defined(IS_IOS)
+         struct rusage usage;
+         getrusage(RUSAGE_SELF, &usage);
+         const clock_t now = (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000 + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
+diff --git a/version.properties b/version.properties
+index c5f15c9..7e6fb53 100644
+--- a/version.properties
++++ b/version.properties
+@@ -5,7 +5,7 @@ version.clang=23
+ version.openh264=2.7.1
+ # https://chromiumdash.appspot.com/branches
+ version.webrtc=159.8154.0.1
+-version.boost=1.92.2
++version.boost=1.92.3
+ version.ffmpeg=9.1.0
+ version.libX11=1.8.14
+ version.mesa=26.3.0
+diff --git a/wrtc/CMakeLists.txt b/wrtc/CMakeLists.txt
+index 6c404c3..9f88936 100644
+--- a/wrtc/CMakeLists.txt
++++ b/wrtc/CMakeLists.txt
+@@ -5,9 +5,13 @@ set_target_properties(wrtc PROPERTIES CXX_STANDARD 20 C_STANDARD 20)
+ set_target_properties(wrtc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ 
+ target_include_directories(wrtc PUBLIC include)
++if (IOS)
++    # Готового OpenH264 для iOS нет: H.264 сжимает сама система.
++    list(FILTER MODULE_SRC EXCLUDE REGEX "/software/cisco/")
++endif ()
+ target_sources(wrtc PRIVATE ${MODULE_SRC})
+ 
+-if (MACOS)
++if (MACOS OR IOS)
+     file(GLOB_RECURSE MODULE_SRC *.mm)
+     target_sources(wrtc PRIVATE ${MODULE_SRC})
+ endif ()
+@@ -18,6 +22,6 @@ setup_platform_flags(wrtc ON)
+ 
+ target_link_libraries(wrtc PUBLIC ffmpeg::avfilter ffmpeg::swscale ffmpeg::avformat ffmpeg::avcodec ffmpeg::swresample ffmpeg::avutil)
+ 
+-if (NOT ANDROID)
++if (NOT ANDROID AND NOT IOS)
+     target_link_libraries(wrtc PRIVATE cisco::OpenH264)
+ endif ()
+diff --git a/wrtc/include/wrtc/video_factory/ffmpeg/core_image_mapper.hpp b/wrtc/include/wrtc/video_factory/ffmpeg/core_image_mapper.hpp
+index bae9447..6c89056 100644
+--- a/wrtc/include/wrtc/video_factory/ffmpeg/core_image_mapper.hpp
++++ b/wrtc/include/wrtc/video_factory/ffmpeg/core_image_mapper.hpp
+@@ -4,7 +4,7 @@
+ 
+ #pragma once
+ 
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ #include <memory>
+ #include <wrtc/video_factory/ffmpeg/av_buffer_deleter.hpp>
+ extern "C" {
+diff --git a/wrtc/include/wrtc/video_factory/ffmpeg/hardware_scaler.hpp b/wrtc/include/wrtc/video_factory/ffmpeg/hardware_scaler.hpp
+index 4668024..6e9bc36 100644
+--- a/wrtc/include/wrtc/video_factory/ffmpeg/hardware_scaler.hpp
++++ b/wrtc/include/wrtc/video_factory/ffmpeg/hardware_scaler.hpp
+@@ -9,7 +9,7 @@
+ #include <string>
+ #include <wrtc/models/hdr_mapping.hpp>
+ #include <wrtc/video_factory/ffmpeg/av_filter_graph_deleter.hpp>
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ #include <wrtc/video_factory/ffmpeg/core_image_mapper.hpp>
+ #endif
+ extern "C" {
+@@ -31,7 +31,7 @@ namespace ffmpeg {
+         int height_ = 0;
+         AVPixelFormat format_ = AV_PIX_FMT_NONE;
+         bool colors_ = false;
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+         CoreImageMapper mapper_;
+ #endif
+ 
+diff --git a/wrtc/src/interfaces/mtproto/video_streaming_part_internal.cpp b/wrtc/src/interfaces/mtproto/video_streaming_part_internal.cpp
+index 75de0a8..828bf73 100644
+--- a/wrtc/src/interfaces/mtproto/video_streaming_part_internal.cpp
++++ b/wrtc/src/interfaces/mtproto/video_streaming_part_internal.cpp
+@@ -3,7 +3,7 @@
+ //
+ 
+ #include <api/video/i420_buffer.h>
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ #include <wrtc/interfaces/mtproto/extract_cv_pixel_buffer.hpp>
+ #endif
+ #include <rtc_base/logging.h>
+@@ -110,7 +110,7 @@ namespace wrtc::interfaces::mtproto {
+     }
+ 
+     std::optional<media::VideoStreamingPartFrame> VideoStreamingPartInternal::convert_current_frame() {
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+         if (const auto rtc_frame = frame_->get_frame(); rtc_frame && rtc_frame->format == AV_PIX_FMT_VIDEOTOOLBOX && rtc_frame->data[3]) {
+             const auto native_frame = extract_cv_pixel_buffer(rtc_frame->data[3]);
+             const auto video_frame = webrtc::VideoFrame::Builder()
+diff --git a/wrtc/src/video_factory/ffmpeg/core_image_mapper.mm b/wrtc/src/video_factory/ffmpeg/core_image_mapper.mm
+index 9e7f5b8..5c6a4dd 100644
+--- a/wrtc/src/video_factory/ffmpeg/core_image_mapper.mm
++++ b/wrtc/src/video_factory/ffmpeg/core_image_mapper.mm
+@@ -2,7 +2,7 @@
+ // Created by Lauren on 06/12/26.
+ //
+ 
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ #import <CoreImage/CoreImage.h>
+ #import <CoreVideo/CoreVideo.h>
+ #include <algorithm>
+diff --git a/wrtc/src/video_factory/ffmpeg/gpu_catalog.cpp b/wrtc/src/video_factory/ffmpeg/gpu_catalog.cpp
+index a7d07ac..0b600af 100644
+--- a/wrtc/src/video_factory/ffmpeg/gpu_catalog.cpp
++++ b/wrtc/src/video_factory/ffmpeg/gpu_catalog.cpp
+@@ -20,7 +20,7 @@ extern "C" {
+ #include <libavutil/hwcontext_vaapi.h>
+ }
+ #endif
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ #include <VideoToolbox/VideoToolbox.h>
+ #endif
+ 
+@@ -107,7 +107,7 @@ namespace ffmpeg {
+     }
+ 
+     bool GpuCatalog::videotoolbox_decodes(const webrtc::VideoCodecType codec_type) {
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+         switch (codec_type) {
+         case webrtc::kVideoCodecH264:
+             return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
+diff --git a/wrtc/src/video_factory/ffmpeg/hardware_scaler.cpp b/wrtc/src/video_factory/ffmpeg/hardware_scaler.cpp
+index a5f3d9e..a6ccf52 100644
+--- a/wrtc/src/video_factory/ffmpeg/hardware_scaler.cpp
++++ b/wrtc/src/video_factory/ffmpeg/hardware_scaler.cpp
+@@ -126,7 +126,7 @@ namespace ffmpeg {
+         if (!frame->hw_frames_ctx) {
+             return false;
+         }
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+         if (format == AV_PIX_FMT_NV12 && mapping_ == wrtc::models::HdrMapping::Auto && mapper_.map(frame, width, height, output)) {
+             return true;
+         }
+@@ -158,7 +158,7 @@ namespace ffmpeg {
+         height_ = 0;
+         format_ = AV_PIX_FMT_NONE;
+         colors_ = false;
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+         mapper_.reset();
+ #endif
+     }
+diff --git a/wrtc/src/video_factory/software_device.cpp b/wrtc/src/video_factory/software_device.cpp
+index 25a5331..0962470 100644
+--- a/wrtc/src/video_factory/software_device.cpp
++++ b/wrtc/src/video_factory/software_device.cpp
+@@ -11,7 +11,7 @@
+ #ifdef IS_WINDOWS
+ #include <windows.h>
+ #endif
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+ #include <sys/sysctl.h>
+ #endif
+ #ifdef IS_ANDROID
+@@ -21,7 +21,7 @@
+ namespace wrtc::video_factory {
+     std::optional<std::string> SoftwareDevice::name() {
+         std::string name;
+-#ifdef IS_MACOS
++#if defined(IS_MACOS) || defined(IS_IOS)
+         size_t size = 0;
+         if (sysctlbyname("machdep.cpu.brand_string", nullptr, &size, nullptr, 0) != 0 || size == 0) {
+             return std::nullopt;
+diff --git a/wrtc/src/video_factory/video_factory_config.cpp b/wrtc/src/video_factory/video_factory_config.cpp
+index e02dae6..bceeb37 100644
+--- a/wrtc/src/video_factory/video_factory_config.cpp
++++ b/wrtc/src/video_factory/video_factory_config.cpp
+@@ -6,7 +6,9 @@
+ #include <wrtc/video_factory/video_factory_config.hpp>
+ #include <wrtc/video_factory/ffmpeg/ffmpeg.hpp>
+ #include <wrtc/video_factory/software/google/google.hpp>
++#ifndef IS_IOS
+ #include <wrtc/video_factory/software/openh264/openh264.hpp>
++#endif
+ #include <wrtc/video_factory/software/vlc/vlc.hpp>
+ 
+ namespace wrtc::video_factory {
+@@ -27,8 +29,10 @@ namespace wrtc::video_factory {
+         // VLC (Software, AV1)
+         vlc::add_encoders(encoders);
+ 
++#ifndef IS_IOS
+         // OpenH264 (Software, H264)
+         openh264::add_encoders(encoders);
++#endif
+     }
+ 
+     void VideoFactoryConfig::add_software_decoders(std::vector<VideoDecoderConfig>& decoders) {
