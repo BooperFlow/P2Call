@@ -82,7 +82,7 @@ jobs:
         run: |
           test -n "$P2CALL_MEDIA"
           cargo test -p p2c-cast
-          cargo test -p p2c-core --test media one_link -- --nocapture
+          cargo test -p p2c-core --test media -- --nocapture one_link same_device
           # Последней: она выключает сервер.
           cargo test -p p2c-core --test live the_media_server -- --nocapture
         env:
@@ -164,6 +164,11 @@ jobs:
       - run: rustup component add clippy
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Сервер, база и приложение на одном компьютере
+        shell: bash
+        run: |
+          go install github.com/BooperFlow/P2Call-Media@98ed334c39eeaeb963ae7447da188c65202256c6
+          .github/home-base.sh "$(cygpath -m "$(go env GOPATH)")/bin/P2Call-Media.exe" private_call
       - name: Звуковая карта с драйвером ASIO
         shell: pwsh
         run: |

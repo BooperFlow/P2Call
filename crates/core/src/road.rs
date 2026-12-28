@@ -83,8 +83,8 @@ impl MediaServer {
         Ok(Self { host, user: user.to_owned(), password: password.to_owned(), always })
     }
 
-    /// Ссылка на сервер одна, откуда бы к нему ни шли. Сначала его ищут по адресу из ссылки и там,
-    /// где видели в прошлый раз (`seen`). Молчит — значит, адрес сменился или до него не достать
+    /// Ссылка на сервер одна, откуда бы к нему ни шли. Сначала его ищут на этом же устройстве, потом
+    /// по адресу из ссылки и там, где видели в прошлый раз (`seen`). Молчит — значит, адрес сменился или до него не достать
     /// изнутри своей же сети: тогда нынешние адреса, и внешний, и домашний, узнают по записке,
     /// которую сервер оставил на публичных узлах.
     ///
@@ -97,6 +97,11 @@ impl MediaServer {
         seen: &[SocketAddrV4],
         old: Option<Arc<p2c_cast::Road>>,
     ) -> Result<Settled> {
+        let port = self.host.rsplit_once(':').and_then(|(_, port)| port.parse().ok());
+        let port = port.unwrap_or(PORT);
+        if let Some(settled) = self.beside(port).await {
+            return Ok(settled.keeping(old, &[]).await);
+        }
         let named = self.find().await;
         let mut refused = None;
         let mut places: Vec<SocketAddr> = named.iter().map(|relay| relay.address).collect();
@@ -140,6 +145,11 @@ impl MediaServer {
                 None => named.map(|relay| Settled { relay, cast: None, road: None, sure: false }),
             };
         };
+        if let Some(local) = note.local.filter(|local| local.port() != port)
+            && let Some(settled) = self.beside(local.port()).await
+        {
+            return Ok(settled.keeping(old, &[]).await);
+        }
         let places: Vec<_> = note.local.into_iter().chain(note.external).collect();
         let first = *places.first().context("Адрес медиасервера не нашёлся")?;
         let relay = self.relay(note.external.unwrap_or(first).into());
@@ -157,6 +167,14 @@ impl MediaServer {
                 Ok(Settled { relay, cast: Some(place), road: None, sure: true })
             }
         }
+    }
+
+    /// Сервер на этом же устройстве. До своего внешнего адреса изнутри часто не достать, а домашнего
+    /// у телефона в мобильной сети нет вовсе. Чужой сервер на том же порту ссылку не признает, и
+    /// тогда ищем дальше.
+    async fn beside(&self, port: u16) -> Option<Settled> {
+        let at = beside(port).await?.into();
+        settle(&self.relay(at), &[at]).await.ok()
     }
 
     /// Прокладывает к серверу дорогу: дальше через неё идёт всё.
@@ -216,6 +234,12 @@ impl MediaServer {
     fn relay(&self, address: SocketAddr) -> RelayServer {
         RelayServer { address, user: self.user.clone(), password: self.password.clone() }
     }
+}
+
+/// Где на этом же устройстве отвечает P2Call Media, если он тут есть.
+pub(crate) async fn beside(port: u16) -> Option<SocketAddrV4> {
+    let at = SocketAddrV4::new(p2c_direct::here()?, port);
+    p2c_cast::answers(at, NEAR).await.then_some(at)
 }
 
 /// Найденный медиасервер.
@@ -381,7 +405,7 @@ impl Online {
     pub(crate) fn media_moved(&self) {
         let mut media = self.media.lock();
         let near = |relay: &mut RelayServer| match relay.address.ip() {
-            IpAddr::V4(ip) => ip.is_private(),
+            IpAddr::V4(ip) => !is_public(ip),
             IpAddr::V6(_) => false,
         };
         // Другой TURN сам о себе не расскажет, и его адрес остаётся из ссылки.

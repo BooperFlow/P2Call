@@ -189,6 +189,17 @@ pub fn home() -> (Option<IpAddr>, Option<[u16; 4]>) {
     (v4, v6)
 }
 
+/// Под каким адресом мы видим сами себя: на нём отвечают программы этого же устройства.
+///
+/// Он лучше, чем `127.0.0.1`: движок звонков пишет с адреса сети, а с него на `127.0.0.1` попасть
+/// можно не везде.
+pub fn here() -> Option<Ipv4Addr> {
+    own_address(true).and_then(|address| match address {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    })
+}
+
 /// С какого адреса система пошла бы в интернет. Пакетов при этом не отправляется.
 pub(crate) fn own_address(v4: bool) -> Option<IpAddr> {
     let (any, far): (IpAddr, IpAddr) = if v4 {

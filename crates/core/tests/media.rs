@@ -233,6 +233,34 @@ async fn one_link_leads_to_the_server_from_anywhere() {
     boris.close();
 }
 
+/// Сервер на этом же устройстве, а ни по адресу из ссылки, ни по записке до него не дойти: так бывает
+/// на телефоне в мобильной сети. Чужая ссылка к нему при этом не подходит.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_on_the_same_device_is_found_at_once() {
+    let Some(real) = server(true) else { return };
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+
+    let port = real.host.rsplit_once(':').unwrap().1;
+    let link = MediaServer { host: format!("192.0.2.1:{port}"), ..real };
+    let other = MediaServer { password: "other".to_owned(), ..link.clone() };
+    assert!(anna.core.set_media(OPEN, Some(other)).await.is_err(), "чужая ссылка подошла");
+    let start = Instant::now();
+    if let Err(error) = anna.core.set_media(OPEN, Some(link)).await {
+        assert!(std::env::var("P2CALL_MEDIA").is_err(), "сервер не нашёлся: {error:#}");
+        eprintln!("пропущено: это не P2Call Media");
+        return;
+    }
+    assert!(start.elapsed() < Duration::from_secs(2), "искали {:?}", start.elapsed());
+    anna.say(&boris_id, "рядом").await;
+    boris.hears(&anna_id, "рядом").await;
+    call(&anna, &boris, &boris_id).await;
+    anna.close();
+    boris.close();
+}
+
 /// Сеть, которую поднимает `tests/strict.sh` медиасервера: он за закрытым роутером, мы — за другим.
 fn strict() -> Option<(Vec<String>, MediaServer)> {
     let node = std::env::var("P2CALL_STRICT").ok()?;

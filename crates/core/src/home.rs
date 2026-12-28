@@ -14,7 +14,7 @@ use p2c_net::{Beacon, Closed, Connection, Home, Knock, Tunnel};
 use tokio::time::sleep;
 
 use crate::core::Core;
-use crate::road::{PORT, knock};
+use crate::road::{PORT, beside, knock};
 
 /// Сколько ждать сервер там, где он назван в коде или был в прошлый раз.
 const NEAR: Duration = Duration::from_secs(2);
@@ -117,8 +117,17 @@ impl Way {
                 at.push(one);
             }
         }
-        // Сначала там, где его ждут: дома и на VPS этого достаточно.
         let simple = Crossing { mirrors: Vec::new(), tell: Box::new(|_| {}) };
+        // База может жить и на этом же устройстве, а до своего внешнего адреса изнутри не достать.
+        // Если на том же порту чужой сервер, он откажет, и ищем дальше.
+        let port = host.rsplit_once(':').and_then(|(_, port)| port.parse().ok()).unwrap_or(PORT);
+        if let Some(own) = beside(port).await {
+            let far = Far { at: vec![own], ..Far::default() };
+            if let Ok(road) = self.open(&far, &simple, NEAR, old.clone()).await {
+                return Ok(road);
+            }
+        }
+        // Дальше там, где его ждут: дома и на VPS этого достаточно.
         let far = Far { at: at.clone(), ..Far::default() };
         let refused = match self.open(&far, &simple, NEAR, old.clone()).await {
             Err(error) if !error.is::<Refused>() => None,

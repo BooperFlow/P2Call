@@ -1,9 +1,10 @@
 //! Знакомство с сервером: где он сейчас и пускает ли.
 
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use tokio::net::UdpSocket;
 use tokio::time::{Instant, timeout_at};
 
 use crate::line::{Line, mirrored};
@@ -88,6 +89,28 @@ pub struct Reach {
 pub async fn ask(place: &Place, reach: Option<&Reach>, patience: Duration) -> Result<Found> {
     let line = Line::new()?;
     enter(&line, &place.at, &Who::Host { place, group: &[0; 16] }, reach, patience).await
+}
+
+/// Стоит ли по этому адресу медиасервер. Для адреса своего же устройства ответ приходит сразу: если
+/// порт никто не слушает, система так и говорит.
+pub async fn answers(at: SocketAddrV4, patience: Duration) -> bool {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await;
+    let (Ok(socket), Ok(nonce)) = (socket, p2c_crypto::random::<8>()) else { return false };
+    if socket.connect(at).await.is_err() {
+        return false;
+    }
+    let (end, mut buffer) = (Instant::now() + patience, [0; 2048]);
+    while Instant::now() < end {
+        if socket.send(&hello(&nonce)).await.is_err() {
+            return false;
+        }
+        match timeout_at((Instant::now() + REPEAT).min(end), socket.recv(&mut buffer)).await {
+            Ok(Ok(size)) if welcomed(&buffer[..size], &nonce).is_some() => return true,
+            Ok(Err(_)) => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Стучится во все адреса и входит через лучший из ответивших.
