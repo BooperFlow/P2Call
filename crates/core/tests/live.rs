@@ -223,7 +223,12 @@ impl App {
     async fn close(self) {
         self.core.delete_account(&self.base).await.unwrap();
         drop(self.core);
-        std::fs::remove_dir_all(self.dir).unwrap();
+        // Начатые дела ещё дописывают своё.
+        let end = Instant::now() + Duration::from_secs(5);
+        while let Err(error) = std::fs::remove_dir_all(&self.dir) {
+            assert!(Instant::now() < end, "папка не удаляется: {error}");
+            sleep(Duration::from_millis(100)).await;
+        }
     }
 }
 
