@@ -1,10 +1,9 @@
 name: Проверки для Mac и iPhone
 
-# Отдельно от остальных: машин с Mac у GitHub бывает не дождаться, и другие системы ждать их не должны.
+# Версии для Mac и iPhone пока отложены, а машин для них у GitHub бывает не дождаться. Поэтому
+# проверка запускается только вручную.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

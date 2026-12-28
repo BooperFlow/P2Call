@@ -1,11 +1,10 @@
 name: Релиз
 
-# Запускается только тегом. Все выпуски собираются здесь. Адреса сервера и его ключа среди секретов
+# Запускается только тегом. Файлы для Mac и iPhone добавляет release-apple.yml. Адреса сервера и его ключа среди секретов
 # нет: их вводит каждый пользователь, и в приложение они попасть не могут.
 on:
   push:
-    # 0.19.1 — бета только для Mac и iPhone, её собирает release-apple.yml.
-    tags: ["v*", "!v0.19.1"]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -28,10 +27,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for checks in ci.yml apple.yml; do
-            passed="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow $checks --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
-            [ "$passed" -gt 0 ] || { echo "Сначала дождитесь зелёных проверок этого коммита: $checks"; exit 1; }
-          done
+          passed="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          [ "$passed" -gt 0 ] || { echo "Сначала дождитесь зелёных проверок этого коммита"; exit 1; }
 
   desktop:
     name: ${{ matrix.name }}
@@ -43,7 +40,6 @@ jobs:
           # Старая система — чтобы сборка запускалась и на дистрибутивах постарше.
           - { name: Linux, os: ubuntu-22.04, bundles: "deb,rpm,appimage" }
           - { name: Windows, os: windows-latest, bundles: "nsis" }
-          - { name: macOS, os: macos-15, bundles: "app" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,13 +57,7 @@ jobs:
         run: |
           mkdir out
           find target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.exe' \) -exec cp {} out/ \;
-          if [ "$RUNNER_OS" = macOS ]; then
-            tar -czf "out/P2Call_${GITHUB_REF_NAME#v}_macos-arm64.app.tar.gz" -C target/release/bundle/macos P2Call.app
-          fi
           ls -l out
-      - name: Запустить
-        if: runner.os == 'macOS'
-        run: .github/check-mac.sh target/release/bundle/macos/P2Call.app
       # По этой карте запись о вылете превращается в имена функций. В выпуск она не входит.
       - name: Найти карту программы
         if: runner.os == 'Windows'
@@ -85,7 +75,7 @@ jobs:
         run: .github/check-installer.ps1 out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ runner.os == 'macOS' && 'unsigned' || 'desktop' }}-${{ matrix.name }}
+          name: desktop-${{ matrix.name }}
           path: out
           if-no-files-found: error
 
@@ -125,11 +115,6 @@ jobs:
           path: out
           if-no-files-found: error
 
-  ios:
-    name: iPhone
-    needs: version
-    uses: ./.github/workflows/ios.yml
-
   # При сборке исполняется код сотен чужих библиотек, поэтому ключей подписи на тех машинах нет.
   # Здесь же ничего не собирают: только подписывают готовое.
   sign:
@@ -154,8 +139,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          MAC_SIGNING_PEM: ${{ secrets.MAC_SIGNING_PEM }}
-        run: .github/sign.sh files .AppImage .deb .rpm -setup.exe .app.tar.gz .apk
+        run: .github/sign.sh files .AppImage .deb .rpm -setup.exe .apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
@@ -194,7 +178,7 @@ jobs:
 
   publish:
     name: Публикация
-    needs: [desktop, sign, apt, ios]
+    needs: [desktop, sign, apt]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -205,7 +189,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
-          pattern: "{desktop-*,signed,iphone}"
+          pattern: "{desktop-*,signed}"
           merge-multiple: true
       - name: Внутри файлов нет чужих ключей и адресов
         run: .github/check-files.sh files

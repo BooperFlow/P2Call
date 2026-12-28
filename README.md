@@ -38,7 +38,7 @@ Linux, Windows, macOS, Android и iPhone.
 | Android 8 и новее | `…android-arm64.apk`, для старых телефонов `…android-armv7.apk` |
 | iPhone и iPad с iOS 16.4 и новее | `…ios.ipa`, [как поставить](#iphone) |
 
-Версии для Mac и iPhone пока в бете и лежат отдельно, в [0.19.1](https://github.com/BooperFlow/P2Call/releases/tag/v0.19.1).
+Версии для Mac и iPhone ещё готовятся: в выпусках их файлов пока нет.
 
 Дальше приложение обновляется само, кроме iPhone.
 
