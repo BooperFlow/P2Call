@@ -1,0 +1,120 @@
+name: Релиз для Mac и iPhone
+
+# Запускается руками на теге готового выпуска, когда прошли проверки из apple.yml, и добавляет в него
+# файлы для Mac и iPhone:
+#   gh workflow run release-apple.yml --ref v0.19.0
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Версия
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Собираем именно выпуск
+        run: '[ "$GITHUB_REF_TYPE" = tag ]'
+      - name: Тег совпадает с версией в Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Этот код уже прошёл все проверки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow apple.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          [ "$passed" -gt 0 ] || { echo "Сначала дождитесь зелёных проверок этого коммита"; exit 1; }
+
+  mac:
+    name: macOS
+    needs: version
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/setup-tools.sh
+      - run: cargo tauri build --bundles app
+      - name: Собрать файлы
+        run: |
+          mkdir out
+          tar -czf "out/P2Call_${GITHUB_REF_NAME#v}_macos-arm64.app.tar.gz" -C target/release/bundle/macos P2Call.app
+      - name: Запустить
+        run: .github/check-mac.sh target/release/bundle/macos/P2Call.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-mac
+          path: out
+          if-no-files-found: error
+
+  ios:
+    name: iPhone
+    needs: version
+    uses: ./.github/workflows/ios.yml
+
+  # Как и в release.yml, ключи есть только там, где ничего не собирают.
+  sign:
+    name: Подпись
+    needs: mac
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/setup-tools.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-mac
+          path: files
+      - run: sudo apt-get update -q > /dev/null && sudo apt-get install -yq minisign > /dev/null
+      - name: Подписать и проверить подписи
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MAC_SIGNING_PEM: ${{ secrets.MAC_SIGNING_PEM }}
+        run: .github/sign.sh files .app.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: files/signed
+          if-no-files-found: error
+
+  publish:
+    name: Добавить в выпуск
+    needs: [sign, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          pattern: "{signed,iphone}"
+          merge-multiple: true
+      - name: Внутри файлов нет чужих ключей и адресов
+        run: .github/check-files.sh files
+      - name: Дополнить описание для автообновления и контрольные суммы
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir files -p latest.json -p SHA256SUMS
+          .github/add-files.sh files
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          # Описание — последним: по нему приложение ищет остальное.
+          gh release upload "$GITHUB_REF_NAME" P2Call_* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS latest.json --repo "$GITHUB_REPOSITORY" --clobber

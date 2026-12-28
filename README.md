@@ -38,6 +38,8 @@ Linux, Windows, macOS, Android и iPhone.
 | Android 8 и новее | `…android-arm64.apk`, для старых телефонов `…android-armv7.apk` |
 | iPhone и iPad с iOS 16.4 и новее | `…ios.ipa`, [как поставить](#iphone) |
 
+Файлы для Mac и iPhone добавляются в выпуск позже остальных: их проверки идут отдельно.
+
 Дальше приложение обновляется само, кроме iPhone.
 
 **Debian и Ubuntu.** Пакет `.deb` подключает источник обновлений, поэтому P2Call обновляется вместе с системой:
