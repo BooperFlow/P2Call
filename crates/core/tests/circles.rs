@@ -196,6 +196,48 @@ async fn news_reach_those_who_were_away() {
     [anna, boris, vera].into_iter().for_each(App::close);
 }
 
+/// Новости группы рассказывают, а человек их не получил: пропал по дороге или вернулся из старой копии.
+/// При новой встрече их надо повторить.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn news_are_told_again_to_those_who_lost_them() {
+    trace();
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let boris = App::new("Борис", &[&relay]).await;
+    let id = anna.core.create_server(OPEN, "Дом").await.unwrap();
+    let link = home(&anna.view()).unwrap().invite.clone();
+    boris.core.join_server(OPEN, &link).await.unwrap();
+    together(&[&anna, &boris]).await;
+
+    let boris = leave(boris).await;
+    let old = home::folder();
+    copy(&boris.0, &old);
+    let boris = back(boris);
+    together(&[&anna, &boris]).await;
+    anna.core.rename_server(OPEN, &id, "Новый дом").await.unwrap();
+    let renamed = |view: &BaseView| home(view).unwrap().name == "Новый дом";
+    boris.until("новое название", renamed).await;
+
+    let Away(dir, name, options) = leave(boris).await;
+    std::fs::remove_dir_all(dir).unwrap();
+    let boris = back(Away(old, name, options));
+    assert!(!renamed(&boris.view()));
+    boris.until("новое название ещё раз", renamed).await;
+    [anna, boris].into_iter().for_each(App::close);
+}
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let place = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &place);
+        } else {
+            std::fs::copy(entry.path(), place).unwrap();
+        }
+    }
+}
+
 /// Соседи по группе знакомятся без ссылок, и дружба переживает саму группу. А копия возвращает и
 /// группу: владелец на новом устройстве остаётся владельцем.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

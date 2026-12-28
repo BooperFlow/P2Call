@@ -505,6 +505,13 @@ impl Post {
         Some(told)
     }
 
+    /// Номер соединения, по которому дойдёт слово. Новое соединение — новый номер.
+    pub fn road(&self, device: &str) -> Option<u64> {
+        let peer = self.peers.get(&(device.to_owned(), Lane::Letters));
+        let open = |peer: &&Peer| matches!(peer.stage, Stage::Open(_));
+        peer.filter(|peer| peer.answers() && peer.modern).filter(open).map(|peer| peer.turn)
+    }
+
     /// Говорит устройству то, что повторять незачем: не дошло сейчас — скажем при новой встрече.
     /// `false` — сказать сейчас некому.
     pub fn whisper(&mut self, device: &str, body: &Value) -> bool {
@@ -625,6 +632,14 @@ impl Post {
                 link.check();
             }
         }
+    }
+
+    /// Человек, похоже, перезапустил программу: живо ли соединение с ним. `false` — его и нет.
+    pub fn doubt(&self, device: &str) -> bool {
+        let peer = self.peers.get(&(device.to_owned(), Lane::Letters)).filter(|peer| peer.up);
+        let Some(Peer { stage: Stage::Open(link), .. }) = peer else { return false };
+        link.check();
+        true
     }
 
     /// Связь с сервером вернулась: приглашения, которые в неё не попали, пора послать снова.

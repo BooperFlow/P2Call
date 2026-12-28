@@ -29,11 +29,15 @@ const BEAT: Duration = Duration::from_secs(270);
 const FRESH: i64 = 11 * 60 * 1000;
 const TALK_BEAT: Duration = Duration::from_secs(50);
 const TALK_FRESH: i64 = 130 * 1000;
+/// Первое слово могло пропасть: пока никто не ответил, здороваемся снова, но всё реже.
+const FIRST_BEAT: Duration = Duration::from_secs(5);
 /// Перемены подряд говорим одним словом.
 const GAP: Duration = Duration::from_millis(800);
 /// Сколько участников встречают вернувшегося и как часто можно звать одного человека.
 const GREETERS: usize = 3;
 const AGAIN: Duration = Duration::from_secs(20);
+/// За это время мёртвое соединение закрывается, если в нём усомниться.
+const SETTLES: Duration = Duration::from_millis(4500);
 /// Новичок сначала должен услышать наше имя, а потом уже нас.
 const POLITE: Duration = Duration::from_millis(600);
 /// Правила о сетевых адресах сменились: прежние соединения закроются не раньше этого.
@@ -58,13 +62,15 @@ const REMEMBER: i64 = 30 * 24 * 60 * 60 * 1000;
 pub(super) struct Round {
     present: BTreeMap<String, (Signed, Word)>,
     said: Option<Instant>,
+    /// Сколько раз поздоровались без ответа.
+    knocks: u32,
     /// Есть что сказать, не дожидаясь своего часа.
     news: bool,
     called: HashMap<String, Instant>,
     /// Кого ещё позвать, когда пройдёт пауза.
     later: BTreeSet<String>,
-    /// Какие новости каждому уже отдали.
-    told: HashMap<String, String>,
+    /// Какие новости каждому уже отдали и по какому соединению: сказанное в прежнее могло пропасть.
+    told: HashMap<String, (u64, String)>,
     story: Option<Story>,
     /// Эти отдали прежние сообщения, но сами знают не все. Спросим снова, когда они скажут, что
     /// дослушали, а тех, кто промолчал или отказал, — в указанный срок.
@@ -272,14 +278,22 @@ impl Core {
         let circles: Vec<String> = online.here.lock().keys().cloned().collect();
         for id in circles {
             let place = self.voice.whereabouts(OPEN, &id);
-            let beat = if place.channel.is_some() { TALK_BEAT } else { BEAT };
+            let mut beat;
+            // Нас ещё никто не услышал — или здесь и правда никого.
+            let new = self.circle(online, &id).is_ok_and(|circle| circle.version() == 0);
             let due = {
                 let mut inside = open.inside.lock();
                 let round = inside.rounds.entry(id.clone()).or_default();
+                let alone = new || round.present.is_empty();
+                beat = if place.channel.is_some() { TALK_BEAT } else { BEAT };
+                if alone {
+                    beat = beat.min(FIRST_BEAT * 2_u32.pow(round.knocks));
+                }
                 let pause = if round.news { GAP } else { beat };
                 let at = round.said.map_or(now, |said| said + pause);
                 if at <= now {
                     (round.said, round.news) = (Some(now), false);
+                    round.knocks = (round.knocks + u32::from(alone)).min(6);
                 }
                 at
             };
@@ -385,7 +399,7 @@ impl Core {
             user,
             word.version
         );
-        let (came, chosen) = {
+        let (came, chosen, restarted) = {
             let mut inside = open.inside.lock();
             let round = inside.rounds.entry(id.clone()).or_default();
             let before = round.present.get(&user);
@@ -394,19 +408,30 @@ impl Core {
             }
             let came =
                 before.is_none_or(|(_, known)| !is_fresh(known, now) || known.run != word.run);
+            let restarted = before.is_some_and(|(_, known)| known.run != word.run);
+            if came {
+                // Звали мы ещё прошлый запуск: нынешний об этом не знает.
+                round.called.remove(&user);
+            }
             let present = round.present.keys().chain([&online.user]);
             let chosen = greeters(present, &user, GREETERS).contains(&online.user);
             match word.place {
                 Some(_) => drop(round.present.insert(user.clone(), (signed, (*word).clone()))),
                 None => drop(round.present.remove(&user)),
             }
-            (came && word.place.is_some(), chosen)
+            (came && word.place.is_some(), chosen, restarted && word.place.is_some())
         };
         self.show_present(online, open, &id);
         if came {
             // Приглашения, посланные ему до этого, он уже не услышит.
             online.mail.lock().wake(&BTreeSet::from([user.clone()]));
             online.mailbox.notify_one();
+        }
+        if restarted && aloud && !blocked && online.mail.lock().doubt(&user) {
+            // Соединение осталось от прошлого запуска, и сказанное в него пропадёт. Мёртвое скоро
+            // закроется, тогда и позовём, а живому вопрос не повредит.
+            tokio::spawn(call_anew((Arc::downgrade(self), Arc::downgrade(online), id), user));
+            return Ok(());
         }
         // Один из нас знает меньше другого, или человек только что пришёл и не знает, кто здесь.
         let differs = word.version != version;
@@ -546,11 +571,12 @@ impl Core {
 
     /// Рассказывает участнику всё, что знаем сами; одно и то же дважды не повторяем.
     fn tell_news(&self, online: &Online, open: &Rendezvous, circle: &Circle, user: &str) {
-        let summary = circle.summary();
+        let Some(road) = online.mail.lock().road(user) else { return };
+        let told = (road, circle.summary());
         {
             let mut inside = open.inside.lock();
             let round = inside.rounds.entry(circle.id.clone()).or_default();
-            if round.told.insert(user.to_owned(), summary.clone()) == Some(summary) {
+            if round.told.insert(user.to_owned(), told.clone()) == Some(told) {
                 return;
             }
         }
@@ -975,6 +1001,14 @@ fn meet_members(account: &mut Account, own: &str) {
             (person.name, person.nodes) = (card.name.clone(), card.nodes.clone());
         }
     }
+}
+
+/// Человек перезапустил программу, а соединение у нас ещё прежнее.
+async fn call_anew(place: (Weak<Core>, Weak<Online>, String), user: String) {
+    tokio::time::sleep(SETTLES).await;
+    let (Some(core), Some(online)) = (place.0.upgrade(), place.1.upgrade()) else { return };
+    let Some(open) = online.open() else { return };
+    core.invite_member(&online, open, &place.2, user);
 }
 
 async fn call_later(place: (Weak<Core>, Weak<Online>, String), user: String, at: Instant) {
