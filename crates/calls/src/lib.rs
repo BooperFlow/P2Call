@@ -9,14 +9,21 @@ mod backend;
 #[cfg(target_os = "android")]
 #[path = "android.rs"]
 mod backend;
-#[cfg(not(target_os = "android"))]
+/// На телефонах сжимает сама система.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod encoder;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(windows)]
 mod windows_screen;
 
 pub use backend::CallEngine;
 #[cfg(target_os = "android")]
 pub use backend::platform;
+#[cfg(target_os = "ios")]
+pub mod platform {
+    pub use crate::ios::request_permission;
+}
 
 /// Обработчик событий; вызывается из потоков WebRTC и не должен надолго блокироваться.
 pub type EventHandler = Box<dyn Fn(EngineEvent) + Send + Sync>;

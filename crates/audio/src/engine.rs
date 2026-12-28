@@ -303,6 +303,8 @@ fn control_loop(
     let mut natural = false;
     let mut idle = false;
     let mut cue: Option<Instant> = None;
+    #[cfg(target_os = "ios")]
+    let mut mood = crate::session::Mood::Rest;
 
     loop {
         let pause = match cue {
@@ -337,6 +339,23 @@ fn control_loop(
         if now_natural != natural {
             natural = now_natural;
             input = None;
+        }
+        #[cfg(target_os = "ios")]
+        {
+            use crate::session::{Mood, enter};
+            let next = match (playing, cue.is_some()) {
+                (true, _) => Mood::Talk,
+                (false, true) => Mood::Chime,
+                (false, false) => Mood::Rest,
+            };
+            if next != mood {
+                // Вид сеанса меняют, пока ничего не играет, иначе потоки остались бы без звука.
+                (input, output) = (None, None);
+                match enter(next) {
+                    Ok(()) => mood = next,
+                    Err(error) => tracing::warn!("{error:#}"),
+                }
+            }
         }
         let default_of = |list: &[p2c_shared::AudioDevice]| {
             list.iter().find(|d| d.is_default).map(|d| d.id.clone())

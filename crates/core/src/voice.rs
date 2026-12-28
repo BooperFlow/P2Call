@@ -641,7 +641,7 @@ async fn send_frames(
 }
 
 pub(crate) async fn request_permission(_kind: &'static str, _refusal: &str) -> Result<()> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     if !p2c_calls::platform::request_permission(_kind).await? {
         bail!("{_refusal}");
     }

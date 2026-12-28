@@ -170,6 +170,7 @@ impl CallEngine {
 
         // SAFETY: функция живёт всё время программы и не ждёт данных.
         unsafe { sys::ntg_set_log_callback(Some(log_line), std::ptr::null_mut()) };
+        #[cfg(not(target_os = "ios"))]
         crate::encoder::improve();
         let handler = Arc::new(handler);
         let (steps, capture) = mpsc::unbounded_channel();
@@ -572,6 +573,9 @@ impl CallEngine {
 
     /// Для проверок: сколько кадров сжал процессор.
     pub fn compressed() -> u64 {
+        #[cfg(target_os = "ios")]
+        return 0;
+        #[cfg(not(target_os = "ios"))]
         crate::encoder::COMPRESSED.load(Ordering::Relaxed)
     }
 

@@ -3207,6 +3207,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6948501a91121d6399b79abaa33a8aa4ea7857fe019f341b8c23ad6e81b79b08"
 dependencies = [
  "bitflags",
+ "block2",
  "libc",
  "objc2",
  "objc2-core-audio",
@@ -3222,7 +3223,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13a380031deed8e99db00065c45937da434ca987c034e13b87e4441f9e4090be"
 dependencies = [
  "bitflags",
+ "block2",
  "objc2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
  "objc2-foundation",
 ]
 
@@ -3601,6 +3605,7 @@ dependencies = [
  "libc",
  "nnnoiseless",
  "objc2",
+ "objc2-avf-audio",
  "objc2-core-audio",
  "objc2-core-audio-types",
  "objc2-core-foundation",
@@ -3625,12 +3630,15 @@ name = "p2c-calls"
 version = "0.19.0"
 dependencies = [
  "anyhow",
+ "block2",
  "futures-util",
  "jni 0.21.1",
  "libc",
  "log",
  "ntgcalls",
  "ntgcalls-sys",
+ "objc2",
+ "objc2-foundation",
  "p2c-audio",
  "p2c-crypto",
  "p2c-direct",

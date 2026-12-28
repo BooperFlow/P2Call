@@ -99,6 +99,7 @@ pub fn sounds() -> Vec<AudioDevice> {
 }
 
 /// `Some(None)` — весь звук, `Some(Some(…))` — одна программа, `None` — это не звук компьютера.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub(crate) fn sound_of(id: &str) -> Option<Option<String>> {
     if id == SYSTEM_EXCEPT_SELF {
         Some(None)

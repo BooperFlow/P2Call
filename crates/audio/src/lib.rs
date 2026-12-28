@@ -24,6 +24,8 @@ mod process_loopback;
 #[cfg(target_os = "linux")]
 mod pulse;
 mod resample;
+#[cfg(target_os = "ios")]
+mod session;
 mod speech;
 
 #[cfg(target_os = "android")]

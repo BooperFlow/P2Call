@@ -63,6 +63,10 @@ fn lib_dir() -> PathBuf {
     if let Ok(dir) = env::var("NTGCALLS_LIB_DIR") {
         return PathBuf::from(dir);
     }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        // P2Call: готовой сборки для iPhone у авторов нет.
+        println!("cargo:warning=set NTGCALLS_LIB_DIR to the output of vendor/ntgcalls-ios/build.sh");
+    }
     let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../static-output/lib");
     if local.exists() {
         return local;
@@ -179,6 +183,18 @@ fn main() {
                 "Foundation", "CoreFoundation", "AppKit", "AudioToolbox", "AVFoundation",
                 "CoreAudio", "CoreGraphics", "CoreImage", "CoreMedia", "CoreVideo",
                 "IOSurface", "ScreenCaptureKit", "VideoToolbox",
+            ] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+        }
+        Ok("ios") => {
+            for lib in ["c++", "z", "bz2", "iconv"] {
+                println!("cargo:rustc-link-lib=dylib={lib}");
+            }
+            for framework in [
+                "Foundation", "CoreFoundation", "UIKit", "AudioToolbox", "AVFoundation",
+                "CoreAudio", "CoreGraphics", "CoreImage", "CoreMedia", "CoreVideo",
+                "IOSurface", "Metal", "QuartzCore", "VideoToolbox",
             ] {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
