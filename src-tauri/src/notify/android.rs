@@ -72,6 +72,14 @@ pub async fn bars_on(top: i32, bottom: i32) -> Result<()> {
     .await
 }
 
+/// Стрим таких размеров останется в окошке, если приложение свернуть; нули — никакой.
+pub async fn keep_film(width: i32, height: i32) -> Result<()> {
+    JAVA.call(move |env, class| {
+        env.call_static_method(class, "keepFilm", "(II)V", &[width.into(), height.into()])?.v()
+    })
+    .await
+}
+
 /// Запрещает снимать экран приложения и показывать его в списке недавних.
 pub async fn hide_screen(on: bool) -> Result<()> {
     JAVA.call(move |env, class| {

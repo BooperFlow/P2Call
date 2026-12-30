@@ -9,13 +9,16 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioPlaybackConfiguration
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.annotation.RequiresApi
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -396,6 +399,62 @@ object AudioBridge {
             .setAudioPlaybackCaptureConfig(rules.build())
             .build()
         startRecording(record) { add(Recording(handle, "p2call-app-audio", false, record, 2)) }
+        manager.registerAudioPlaybackCallback(Silence, mainThread)
+        mainThread.post { Silence.look(manager.activePlaybackConfigurations) }
+    }
+
+    /**
+     * Приложение вправе запретить записывать свой звук, и тогда система отдаёт вместо него тишину.
+     * Так делают, например, браузеры. Обойти запрет нельзя, но стример должен о нём узнать.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private object Silence : AudioManager.AudioPlaybackCallback() {
+        /** Короткие звуки интерфейса не считаются. */
+        private const val PATIENCE_MS = 1_500L
+        private const val AGAIN_MS = 60_000L
+
+        private var toldAt = 0L
+        private var waiting = false
+        private val tell = Runnable {
+            waiting = false
+            toldAt = SystemClock.elapsedRealtime()
+            Toast.makeText(app, app.words(R.string.silent_app), Toast.LENGTH_LONG).show()
+        }
+
+        override fun onPlaybackConfigChanged(playing: List<AudioPlaybackConfiguration>) =
+            look(playing)
+
+        fun look(playing: List<AudioPlaybackConfiguration>) {
+            val sounds = playing.map { it.audioAttributes }.filter {
+                it.usage == AudioAttributes.USAGE_MEDIA ||
+                    it.usage == AudioAttributes.USAGE_GAME ||
+                    it.usage == AudioAttributes.USAGE_UNKNOWN
+            }
+            val (open, closed) = sounds.partition {
+                it.allowedCapturePolicy == AudioAttributes.ALLOW_CAPTURE_BY_ALL
+            }
+            // Разговор в наушниках тоже числится музыкой, но это наш собственный звук.
+            val heard = open.any { it.contentType != AudioAttributes.CONTENT_TYPE_SPEECH }
+            val silent = closed.isNotEmpty() && !heard
+            if (silent == waiting) return
+            if (!silent) return forget()
+            if (toldAt != 0L && SystemClock.elapsedRealtime() - toldAt < AGAIN_MS) return
+            waiting = true
+            mainThread.postDelayed(tell, PATIENCE_MS)
+        }
+
+        fun forget() {
+            waiting = false
+            mainThread.removeCallbacks(tell)
+        }
+
+        fun stop() {
+            manager.unregisterAudioPlaybackCallback(this)
+            mainThread.post {
+                forget()
+                toldAt = 0
+            }
+        }
     }
 
     private inline fun startRecording(record: AudioRecord, started: () -> Unit) {
@@ -451,7 +510,9 @@ object AudioBridge {
 
     @JvmStatic
     fun close(handle: Long) {
-        streams.remove(handle)?.close()
+        val stream = streams.remove(handle)
+        stream?.close()
+        if (stream?.partOfTalk == false) Silence.stop()
         route()
     }
 

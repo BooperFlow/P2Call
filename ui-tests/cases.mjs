@@ -662,6 +662,71 @@ export default {
     assert.ok(given - released <= 4, `не возвращено: ${given - released} из ${given}`);
   },
 
+  "стрим: Android оставляет его в окошке, когда приложение свернули": async (page, assert) => {
+    await page.open("?os=android", [390, 780]);
+    await enter(page, "Гостиная");
+    const kept = async () => (await page.called("keep_film")).at(-1);
+    const until = async (width, what) => {
+      await page.until(`window.mock.calls.filter(([n]) => n === "keep_film").at(-1)?.[1].width === ${width}`, what, 9000);
+    };
+    const show = (more) => page.run(`void mock.changeCall({ people: [mock.inCall(mock.anna, { live: true, watching: true, stream: "v2", ...${JSON.stringify(more)} })] })`);
+    assert.equal(await kept(), undefined, "стрим ещё не смотрят, а окошко уже заказано");
+    await show({});
+    await page.until("!!document.querySelector('.tile > canvas.live')");
+    await until(await page.run("document.querySelector('.tile > canvas').width"), "размер картинки");
+    assert.equal((await kept()).height, await page.run("document.querySelector('.tile > canvas').height"));
+    const float = (on) => page.run(`void window.dispatchEvent(new CustomEvent("p2call-float", { detail: ${on} }))`);
+    const looks = () => page.run(`(() => {
+      const box = document.querySelector(".tile.big > canvas")?.getBoundingClientRect();
+      const seen = (name) => [...document.querySelectorAll(name)].some((one) => one.getClientRects().length > 0);
+      return { whole: box?.x === 0 && box.y === 0 && box.width === innerWidth && box.height === innerHeight, extra: seen(".controls") || seen(".tag") || seen(".corner") || seen("dialog[open]") };
+    })()`);
+    // В окошке только стрим, даже если открыты настройки, а назад возвращается всё как было.
+    await page.run("void document.querySelector('.stage .tile:not(:has(canvas))').click()");
+    await page.run("void document.body.append(Object.assign(document.createElement('dialog'), { id: 'probe', open: true }))");
+    await float(true);
+    assert.deepEqual(await looks(), { whole: true, extra: false });
+    await page.shot?.("floating");
+    await float(false);
+    await page.run("void document.querySelector('#probe').remove()");
+    assert.equal(await page.run("!!document.querySelector('.tile.big > canvas')"), false, "стрим остался развёрнутым");
+    assert.ok((await looks()).extra, "кнопки не вернулись");
+    // Короткий обрыв окошко не закрывает, а конец стрима закрывает.
+    await float(true);
+    await show({ stream: null });
+    await new Promise((resume) => setTimeout(resume, 1500));
+    assert.notEqual((await kept()).width, 0, "окошко закрылось от обрыва");
+    await show({ live: false, watching: false, stream: null });
+    await until(0, "стрим кончился");
+    await float(false);
+    // Выключили в настройках.
+    await page.run("void document.querySelector('.stage .tile.big').click()");
+    await show({});
+    await page.until("!!document.querySelector('.tile > canvas.live')");
+    await page.until("window.mock.calls.filter(([n]) => n === 'keep_film').at(-1)[1].width > 0", "окошко снова готово", 5000);
+    await page.run("void document.querySelector('[aria-label=\"Настройки\"], [title=\"Настройки\"]').click()");
+    await page.until("[...document.querySelectorAll('label')].some((one) => one.textContent.includes('Стрим в окошке'))");
+    const box = "[...document.querySelectorAll('label')].find((one) => one.textContent.includes('Стрим в окошке')).querySelector('input')";
+    assert.equal(await page.run(`${box}.checked`), true, "по умолчанию включено");
+    await page.run(`void ${box}.click()`);
+    await until(0, "выключили");
+    assert.equal((await page.called("set_settings")).at(-1).settings.float_streams, false);
+  },
+
+  "стрим: в окошке он и тогда, когда планшет показывал список чатов": async (page, assert) => {
+    await page.open("?os=android&watching", [1200, 760]);
+    await page.until("!!document.querySelector('.tile > canvas.live')");
+    assert.equal(await page.run("!!document.querySelector('.frame.inside-chat')"), false, "на планшете открыт список");
+    await page.size(417, 235);
+    await page.run(`void window.dispatchEvent(new CustomEvent("p2call-float", { detail: true }))`);
+    const seen = await page.run("(() => { const one = document.elementFromPoint(innerWidth / 2, innerHeight / 2), box = one.getBoundingClientRect(); return [one.matches('.tile.big > canvas'), box.width, box.height]; })()");
+    assert.deepEqual(seen, [true, 417, 235]);
+    await page.shot?.("floating-tablet");
+    await page.run(`void window.dispatchEvent(new CustomEvent("p2call-float", { detail: false }))`);
+    await page.size(1200, 760);
+    assert.ok(await page.run("document.querySelector('.side').getClientRects().length > 0"), "список вернулся");
+  },
+
   "стрим: плеер страницы, а если он не справился — прежний способ": async (page, assert) => {
     await page.open("?os=linux&watching");
     await page.until("window.mock.calls.some(([n]) => n === 'light')", "страница рассказала о плеере");

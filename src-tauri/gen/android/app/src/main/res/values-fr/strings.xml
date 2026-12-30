@@ -22,6 +22,7 @@
     <string name="hdmi">HDMI</string>
     <string name="music_quality">%s : son clair, micro du téléphone</string>
     <string name="app_audio">Son des applications</string>
+    <string name="silent_app">Cette application ne partage pas son audio : les spectateurs ne l’entendront pas</string>
     <string name="phone_screen">Écran du téléphone</string>
     <string name="front_camera">Caméra avant</string>
     <string name="back_camera">Caméra principale</string>

@@ -78,8 +78,9 @@ try {
 
   const page = {
     problems,
+    size: (width, height) => send("browsingContext.setViewport", { context, viewport: { width, height } }),
     open: async (query = "", [width, height] = [1200, 760]) => {
-      await send("browsingContext.setViewport", { context, viewport: { width, height } });
+      await page.size(width, height);
       await send("browsingContext.navigate", { context, url: `${address}/${query}`, wait: "complete" });
       // Отладочная сборка на занятой машине запускается долго.
       await page.until("window.mock.ready()", "запуск интерфейса", 30000);

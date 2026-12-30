@@ -417,6 +417,14 @@ dialog section { border-top: 1px solid var(--window-line); padding-top: 16px; di
 .stage.full .controls, .stage.full .tag, .stage.full .corner, .solo .corner, .solo .tag { transition: opacity 0.2s; }
 .stage.full.idle, .solo.idle { cursor: none; }
 .stage.full.idle .controls, .stage.full.idle .tag, .stage.full.idle .corner, .solo.idle .corner, .solo.idle .tag { opacity: 0; pointer-events: none; }
+/* Окошко Android: в нём помещается только стрим. */
+.floating dialog, .floating .menu, .floating .controls, .floating .tag, .floating .corner { display: none !important; }
+/* На узком экране виден или список, или разговор, а окошко узкое всегда. */
+.floating .side { display: none !important; }
+.floating .frame > .main { display: flex !important; }
+.floating .stage { position: fixed; inset: 0; z-index: 90; background: var(--video); }
+.floating .tiles { padding: 0; overflow: hidden; }
+.floating .tile { min-height: 0; border-radius: 0; background: var(--video); }
 .solo-stage { position: fixed; inset: 0; display: grid; place-items: center; background: var(--video); color: var(--stage-text); }
 .solo-stage > :is(canvas, video) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .solo-stage .tag .icon { color: var(--speaking); }

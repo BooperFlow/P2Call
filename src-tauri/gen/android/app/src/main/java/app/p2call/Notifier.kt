@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.util.Rational
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import org.json.JSONObject
@@ -142,6 +143,18 @@ object Notifier {
     @JvmStatic
     fun fullScreen(on: Boolean, wide: Boolean) {
         mainThread.post { MainActivity.current?.get()?.fullScreen(on, wide) }
+    }
+
+    /** Стрим, который останется в окошке, если приложение свернуть; нули — никакой. */
+    @JvmStatic
+    fun keepFilm(width: Int, height: Int) {
+        // Уже и шире этого система окошки не делает.
+        val shape = if (width <= 0 || height <= 0) null else when {
+            width * 100L > height * 239L -> Rational(239, 100)
+            height * 100L > width * 239L -> Rational(100, 239)
+            else -> Rational(width, height)
+        }
+        mainThread.post { MainActivity.current?.get()?.keepFilm(shape) }
     }
 
     @JvmStatic

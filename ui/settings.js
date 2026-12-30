@@ -222,7 +222,8 @@ export async function settings(at) {
         later(please("video_cards"), wait(tr("Чем сжимать видео")), (cards) => encoder(cards ?? [], options.encoder ?? "")),
         flag(tr("Передавать звук компьютера"), null, options, "stream_sound")),
       part(tr("Чужие стримы"),
-        flag(tr("Лёгкий просмотр стримов"), tr("Видео распаковывает видеокарта, как на сайтах. Выключите, если картинка идёт с ошибками."), options, "light_streams"))]],
+        flag(tr("Лёгкий просмотр стримов"), tr("Видео распаковывает видеокарта, как на сайтах. Выключите, если картинка идёт с ошибками."), options, "light_streams"),
+        android && check(tr("Стрим в окошке"), tr("Сверните P2Call, и стрим продолжится в маленьком окне поверх других приложений"), options.float_streams, (on) => { options.float_streams = app.floats = on; save(); }))]],
     !iphone && ["overlay", "pin", tr("Оверлей"), [
       part(null, h("p.soft", tr("Кто в разговоре и кто говорит — поверх игр и других программ. Нажатия проходят сквозь него, а пока открыт P2Call, он прячется.")),
         check(tr("Показывать оверлей"), null, options.overlay.on, (on) => { options.overlay.on = on; save(); if (on && android) please("overlay_allowed", { ask: true }).then(allowOverlay); }), noOverlay),

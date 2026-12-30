@@ -510,6 +510,7 @@ export async function startStream() {
   const heard = soundChoice(sounds, options.stream_sound ? sounds[0]?.id ?? "" : "");
   let silent = !screens.length;
   const picture = h("div.stack", choices, h("label.field", tr("Качество"), quality), sounds.length > 0 && h("label.field", tr("Звук"), heard.select),
+    sounds.length > 0 && app.platform === "android" && h("p.soft.small", tr("Браузеры и некоторые другие приложения запрещают отдавать свой звук: вместо него зрители услышат тишину.")),
     h("p.soft.small", tr("Каждый зритель получает видео прямо от вас. Чем их больше, тем сильнее нагрузка на компьютер и интернет.")));
   const audio = h("div.stack", heard.rows, h("p.soft.small", app.platform === "android"
     ? tr("Android спросит разрешение на запись экрана: без него звук не отдать. Картинку никто не увидит. Некоторые приложения записывать свой звук запрещают.")

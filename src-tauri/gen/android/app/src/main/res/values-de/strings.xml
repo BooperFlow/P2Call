@@ -22,6 +22,7 @@
     <string name="hdmi">HDMI</string>
     <string name="music_quality">%s: klarer Ton, Telefonmikrofon</string>
     <string name="app_audio">App-Ton</string>
+    <string name="silent_app">Diese App gibt ihren Ton nicht weiter: Zuschauer hören ihn nicht</string>
     <string name="phone_screen">Telefonbildschirm</string>
     <string name="front_camera">Frontkamera</string>
     <string name="back_camera">Hauptkamera</string>

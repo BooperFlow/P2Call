@@ -27,6 +27,8 @@ export const app = {
   phone: false,
   version: "",
   visible: true,
+  /** Android: оставлять ли стрим в окошке, когда приложение свернули. */
+  floats: false,
   update: { state: "none" },
   /** Открытый разговор: «база/dm:…» или «база/ch:…». */
   chat: null,
@@ -805,7 +807,7 @@ function renderCall() {
   const { call } = app.state;
   const here = place(app.chat);
   const mine = sameCall(here);
-  const show = Boolean(call && (mine || (!here && app.stageOpen) || (!here && !narrow.matches)));
+  const show = Boolean(call && (floating || mine || (!here && app.stageOpen) || (!here && !narrow.matches)));
   frame.stage.hidden = !show;
   frame.body.classList.toggle("calling", show);
   frame.body.classList.toggle("no-chat", show && (!here || hidden));
@@ -829,6 +831,7 @@ function renderCall() {
     stopTiles();
     [big, hidden, app.stageOpen] = [null, false, false];
     fullScreen(false);
+    keepFilm();
     return;
   }
   frame.live.classList.remove("away");
@@ -836,6 +839,7 @@ function renderCall() {
   if (!show) {
     fullScreen(false);
     stopTiles();
+    keepFilm();
     const back = () => {
       if (place(callName(call))) return openChat(callName(call));
       openChat(null, false);
@@ -848,6 +852,7 @@ function renderCall() {
     return;
   }
   renderTiles(call);
+  keepFilm();
   const round = (name, label, onclick, extra) => h("button.round", { type: "button", title: label, "aria-label": label, class: extra, onclick }, icon(name));
   const focus = frame.controls.contains(document.activeElement) ? [...frame.controls.children].indexOf(document.activeElement) : -1;
   frame.controls.replaceChildren(
@@ -889,6 +894,45 @@ function fullScreen(on, id = null) {
   } else leaveFull();
   if (app.state.call) renderCall();
 }
+
+/** Приложение свёрнуто в окошко Android, и видно в нём только стрим. */
+let floating = false;
+let film = "0x0";
+let gone = 0;
+
+/** Стрим, который смотрят: развёрнутый, а если такого нет — первый. */
+function filmTile() {
+  const people = (app.state.stage === "main" && app.state.call?.people) || [];
+  const watched = people.filter((one) => one.live && one.watching && !one.only_sound).map((one) => `${one.device}/screen`);
+  return watched.includes(big) ? big : watched[0];
+}
+
+/** Говорит Android, что оставить в окошке, если приложение свернут. */
+function keepFilm() {
+  if (app.platform !== "android") return;
+  const id = app.floats && filmTile();
+  // Стрим мог лишь переподключаться: закрытое окошко назад само не вернётся.
+  if (id || !floating) gone = 0;
+  else if (Date.now() - (gone ||= Date.now()) < 5000 && app.state.call) return;
+  const canvas = tiles.get(id)?.canvas;
+  const [width, height] = [canvas?.videoWidth ?? canvas?.width, canvas?.videoHeight ?? canvas?.height];
+  // Пока картинки нет, холст пустой страницы — это 300 на 150, а плеер — ноль.
+  const known = canvas?.classList.contains("live") && width && height;
+  const now = !id ? "0x0" : known ? `${width}x${height}` : film === "0x0" ? "16x9" : film;
+  if (now === film) return;
+  film = now;
+  const [w, h] = now.split("x").map(Number);
+  ask("keep_film", { width: w, height: h }).catch(() => (film = ""));
+}
+
+window.addEventListener("p2call-float", ({ detail }) => {
+  floating = detail;
+  document.documentElement.classList.toggle("floating", floating);
+  closeMenu();
+  if (frame) renderCall();
+});
+// О размере картинки и о конце стрима страница узнаёт не только из перемен в разговоре.
+setInterval(keepFilm, 1000);
 
 const popOut = (device, pinned) => please("pop_out", { device, pinned });
 const canPopOut = () => !app.phone;
@@ -997,6 +1041,7 @@ function renderTiles(call) {
     tiles.delete(id);
   }
   if (big && !ids.has(big)) big = null;
+  const shown = (floating && filmTile()) || big;
   wanted.forEach((want, index) => {
     let tile = tiles.get(want.id);
     if (!tile) {
@@ -1036,11 +1081,11 @@ function renderTiles(call) {
       element.append(extra);
     }
     element.setAttribute("aria-label", want.tag.filter((part) => typeof part === "string").join(" "));
-    element.classList.toggle("big", big === want.id);
+    element.classList.toggle("big", shown === want.id);
     if (frame.tiles.children[index] !== element) frame.tiles.insertBefore(element, frame.tiles.children[index] ?? null);
     if (arrived) appear(element, { y: 0, time: 200 });
   });
-  frame.tiles.classList.toggle("focused", Boolean(big));
+  frame.tiles.classList.toggle("focused", Boolean(shown));
 }
 
 function markSpeaking() {
@@ -1264,7 +1309,7 @@ adopt(start.state);
 Object.assign(app, { platform: start.platform, phone: ["android", "ios"].includes(start.platform), version: start.version, visible: start.visible, update: start.update, popped: new Set(start.popped), canPin: start.can_pin });
 if (app.phone) colorBars();
 colorOverlay();
-const readSettings = () => ask("settings").then((options) => { app.ringSound = options.ring_sound; dress(options.design); adoptNav(options.nav); }, () => {});
+const readSettings = () => ask("settings").then((options) => { app.ringSound = options.ring_sound; app.floats = options.float_streams; dress(options.design); adoptNav(options.nav); }, () => {});
 await readSettings();
 render();
 requested(start.chat);

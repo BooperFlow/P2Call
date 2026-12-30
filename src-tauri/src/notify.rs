@@ -13,7 +13,7 @@ mod platform;
 
 #[cfg(target_os = "android")]
 pub use platform::{
-    allow_background, background_allowed, bars_on, full_screen, hide_screen, overlay,
+    allow_background, background_allowed, bars_on, full_screen, hide_screen, keep_film, overlay,
     overlay_allowed, overlay_face, rename, ring_screen, save_file, stay_connected,
 };
 

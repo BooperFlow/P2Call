@@ -22,6 +22,7 @@
     <string name="hdmi">HDMI</string>
     <string name="music_quality">%s: чысты гук, мікрафон тэлефона</string>
     <string name="app_audio">Гук праграм</string>
+    <string name="silent_app">Гэта праграма не аддае свой гук: гледачы стрыму яго не пачуюць</string>
     <string name="phone_screen">Экран тэлефона</string>
     <string name="front_camera">Пярэдняя камера</string>
     <string name="back_camera">Асноўная камера</string>

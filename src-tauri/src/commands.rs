@@ -490,6 +490,11 @@ pub enum Ask {
     OverlayAllowed {
         ask: bool,
     },
+    /// Android: стрим таких размеров останется в окошке, если приложение свернуть; нули — никакой.
+    KeepFilm {
+        width: u16,
+        height: u16,
+    },
     Bars {
         top: String,
         bottom: String,
@@ -540,6 +545,7 @@ impl Ask {
                 | Self::SetLanguage { .. }
                 | Self::UnlockWith { .. }
                 | Self::Bars { .. }
+                | Self::KeepFilm { .. }
                 | Self::Paint { .. }
                 | Self::Light { .. }
         )
@@ -884,6 +890,11 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         }
         Ask::Overlay => json!(overlay::shown()),
         Ask::OverlayAllowed { ask } => json!(overlay::allowed(ask).await?),
+        Ask::KeepFilm { width: _width, height: _height } => {
+            #[cfg(target_os = "android")]
+            crate::notify::keep_film(_width.into(), _height.into()).await?;
+            done
+        }
         Ask::Bars { top, bottom } => {
             let (_top, _bottom) = (paint(&top)?, paint(&bottom)?);
             #[cfg(target_os = "android")]

@@ -22,6 +22,7 @@
     <string name="hdmi">HDMI</string>
     <string name="music_quality">%s: чистий звук, мікрофон телефону</string>
     <string name="app_audio">Звук застосунків</string>
+    <string name="silent_app">Цей застосунок не віддає свій звук: глядачі стріму його не почують</string>
     <string name="phone_screen">Екран телефону</string>
     <string name="front_camera">Передня камера</string>
     <string name="back_camera">Основна камера</string>
