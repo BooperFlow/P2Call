@@ -113,6 +113,8 @@ export default {
   "Выйти из полного экрана": "Quitter le plein écran",
   "На весь экран": "Plein écran",
   "Стрим: {0}": "Stream : {0}",
+  "Куда идёт звук": "Sortie du son",
+  "Звук: {0}": "Son : {0}",
   "Громкость стрима": "Volume du stream",
   "В отдельном окне": "Dans une fenêtre séparée",
   "Поверх всех окон": "Au-dessus des fenêtres",

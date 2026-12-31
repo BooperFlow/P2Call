@@ -179,6 +179,8 @@
     take_history: ({ base }) => window.mock.changeBase({ past: { asks: null, takes: { started: false, done: 0, total: 0 } } }),
     stop_history: () => window.mock.changeBase({ past: { asks: null, takes: null } }),
     give_history: () => window.mock.changeBase({ past: { asks: null, takes: null } }),
+    routes: () => window.mock.routes,
+    route: ({ id }) => { window.mock.routes = window.mock.routes.map((one) => ({ ...one, active: one.id === id })); emit("event", { event: "devices_changed" }); },
     own_devices: () => [{ id: "d1", key: "", created: now, seen: now, current: true }, { id: "d2", key: "", created: now, seen: now, current: false }],
     autostart: () => false,
     background: () => false,
@@ -298,6 +300,7 @@
     slow: Promise.resolve(),
     // Чей звук можно отдать в стрим.
     sounds: [device("loop", "Весь звук"), { id: "app:Плеер", name: "Плеер", is_default: false }],
+    routes: [{ id: "2:P", name: "Динамик телефона", kind: "speaker", active: true }, { id: "1:P", name: "Разговорный динамик (у уха)", kind: "earpiece", active: false }],
     calls: [], shared, state, change, changeOpen, base: base.id, changeBase: (more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, ...more })) }), changeChat: (name, more) => change({ bases: state.bases.map((one, index) => (index ? one : { ...one, chats: one.chats.map((chat) => (chat.name === name ? { ...chat, ...more } : chat)) })) }), changeCall, emit, callWith, inCall, anna, say,
     event: (event, data) => emit("event", { event, data }),
     fromPhone: (who, text, minutes) => {

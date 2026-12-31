@@ -46,6 +46,7 @@ object AudioBridge {
     private val streams = ConcurrentHashMap<Long, Stream>()
 
     private var chosenInput: AudioDeviceInfo? = null
+    @Volatile
     private var chosenOutput: AudioDeviceInfo? = null
     private var routed = false
     private var earLock: PowerManager.WakeLock? = null
@@ -147,6 +148,27 @@ object AudioBridge {
             .put("inputs", list(inputs()))
             .put("outputs", list(outputs()))
             .toString()
+    }
+
+    /** Куда можно отправить разговор и куда он идёт сейчас: для кнопки в самом разговоре. */
+    @JvmStatic
+    fun routes(): String {
+        val now = chosenOutput?.key?.takeIf { streams.values.any { stream -> stream is Playing } }
+        return JSONArray().apply {
+            outputs().forEach {
+                val kind = when {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+                    it.isWireless || it.isMusicOnly -> "wireless"
+                    it.type == AudioDeviceInfo.TYPE_HDMI -> "screen"
+                    else -> "headset"
+                }
+                put(
+                    JSONObject().put("id", it.key).put("name", it.label).put("kind", kind)
+                        .put("active", it.key == now),
+                )
+            }
+        }.toString()
     }
 
     /** Весь звук телефона и отдельно каждое приложение со значком. */

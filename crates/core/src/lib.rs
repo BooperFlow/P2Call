@@ -48,6 +48,8 @@ pub use lent::LentView;
 pub use model::*;
 pub use open::{OPEN, picture as qr_code};
 pub use p2c_audio::Cue;
+#[cfg(target_os = "android")]
+pub use p2c_audio::routes;
 pub use p2c_audio::{list_devices, sounds};
 pub use p2c_calls as calls;
 pub use p2c_direct::Scope;

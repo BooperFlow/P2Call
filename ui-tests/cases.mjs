@@ -715,6 +715,64 @@ export default {
     assert.equal((await page.called("set_settings")).at(-1).settings.float_streams, false);
   },
 
+  "звук: в разговоре на Android видно, куда он идёт, и это можно сменить": async (page, assert) => {
+    await page.open("?os=android", [390, 780]);
+    await enter(page, "Гостиная");
+    const names = () => page.run("[...document.querySelectorAll('.controls button')].map((one) => one.title)");
+    const sound = "document.querySelector('.controls button[title^=\"Звук: \"]')";
+    const items = () => page.run("[...document.querySelectorAll('.menu .item')].map((one) => one.textContent)");
+    await page.until(`${sound}?.title === "Звук: Динамик телефона"`);
+    // Кнопок столько же, сколько было: выключение звука ушло в список.
+    assert.equal((await names()).length, 7);
+    await page.run(`void ${sound}.click()`);
+    assert.deepEqual(await items(), ["Динамик телефона", "Разговорный динамик (у уха)", "Выключить звук"]);
+    const apart = `(() => { const list = document.querySelector(".menu").getBoundingClientRect(), button = ${sound}.getBoundingClientRect(); return list.top >= button.bottom ? "снизу" : list.bottom <= button.top ? "сверху" : "поверх кнопок"; })()`;
+    assert.equal(await page.run(apart), "снизу");
+    await page.shot?.("routes");
+    await page.click(".menu .item", "Разговорный динамик");
+    await page.until(`${sound}?.title === "Звук: Разговорный динамик (у уха)"`);
+    assert.deepEqual((await page.called("route")).at(-1), { id: "1:P" });
+    assert.equal(await page.run("!!document.querySelector('.menu')"), false, "список не закрылся");
+    // Выключить и включить звук можно там же.
+    for (const [label, on] of [["Выключить звук", true], ["Включить звук", false]]) {
+      await page.run(`void ${sound}.click()`);
+      await page.click(".menu .item", label);
+      await page.until(`${sound}.classList.contains("off") === ${on}`);
+      assert.deepEqual((await page.called("deafen")).at(-1), { on });
+    }
+    // Подключили наушники — они появились в списке.
+    await page.run(`void (mock.routes = [{ id: "7:B", name: "Наушники", kind: "wireless", active: true }, ...mock.routes.map((one) => ({ ...one, active: false }))], mock.event("devices_changed"))`);
+    await page.until(`${sound}?.title === "Звук: Наушники"`);
+    await page.run(`void ${sound}.click()`);
+    await page.until("document.querySelectorAll('.menu .item').length === 4");
+    await page.shot?.("routes-menu");
+    await page.click(".menu .item", "Динамик телефона");
+    await page.until(`${sound}?.title === "Звук: Динамик телефона"`);
+    assert.deepEqual((await page.called("route")).at(-1), { id: "2:P" });
+    // Все кнопки помещаются и на узком экране.
+    for (const width of [390, 360]) {
+      await page.size(width, 700);
+      assert.ok(await page.run("[...document.querySelectorAll('.controls button')].every((one) => { const box = one.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && box.width >= 32; })"), `кнопки не влезли в ${width}`);
+    }
+    // Чат скрыт, кнопки у нижнего края: список раскрывается вверх.
+    await page.click(".controls button[title='Скрыть чат']");
+    await page.run(`void ${sound}.click()`);
+    assert.equal(await page.run(apart), "сверху");
+    await page.key(".menu", "Escape");
+    // Идти звуку больше некуда — выбирать не из чего, и кнопка просто выключает звук.
+    await page.run("void (mock.routes = mock.routes.slice(1, 2), mock.event('devices_changed'))");
+    await page.until(`!${sound}`);
+    assert.ok((await names()).includes("Выключить звук"));
+  },
+
+  "звук: на компьютере кнопки выбора динамика нет": async (page, assert) => {
+    await page.open();
+    await enter(page, "Гостиная");
+    await page.until("!!document.querySelector('.controls .round')");
+    assert.deepEqual(await page.called("routes"), []);
+    assert.equal(await page.run("!!document.querySelector('.controls button[title^=\"Звук: \"]')"), false);
+  },
+
   "стрим: в окошке он и тогда, когда планшет показывал список чатов": async (page, assert) => {
     await page.open("?os=android&watching", [1200, 760]);
     await page.until("!!document.querySelector('.tile > canvas.live')");

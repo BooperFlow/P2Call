@@ -29,7 +29,7 @@ mod session;
 mod speech;
 
 #[cfg(target_os = "android")]
-pub use android::{list_devices, sounds};
+pub use android::{list_devices, routes, sounds};
 pub use cues::Cue;
 #[cfg(not(target_os = "android"))]
 pub use devices::{list_devices, sounds};

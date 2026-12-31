@@ -75,6 +75,14 @@ pub fn list_devices() -> AudioDevices {
     })
 }
 
+/// Куда можно отправить разговор: список JSON с `id`, `name`, `kind` и `active`.
+pub fn routes() -> Result<String> {
+    call(|env, bridge| {
+        let value = env.call_static_method(bridge, "routes", "()Ljava/lang/String;", &[])?.l()?;
+        string(env, value)
+    })
+}
+
 /// Весь звук телефона и отдельно каждое приложение.
 pub fn sounds() -> Vec<AudioDevice> {
     let read = || -> Result<Vec<AudioDevice>> {

@@ -416,6 +416,11 @@ impl Voice {
         self.ask(Order::Deafen(deafened)).await
     }
 
+    /// Отправляет звук этого разговора в другое устройство.
+    pub fn route(&self, output: String) {
+        self.audio.set_route(output);
+    }
+
     pub async fn camera(&self, device: Option<String>) -> Result<()> {
         if device.is_some() {
             request_permission("camera", "Нет доступа к камере").await?;

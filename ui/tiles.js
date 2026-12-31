@@ -40,8 +40,9 @@ export function closeMenu() {
   opened = null;
 }
 
-/** Меню у курсора. `items` — ползунки и пары «значок, подпись, действие». */
-export function openMenu(event, title, items) {
+/** Меню у курсора, а с `drop` — под самой кнопкой или над ней, если снизу нет места. `items` — ползунки и
+ * тройки «значок, подпись, действие». */
+export function openMenu(event, title, items, drop = false) {
   event.preventDefault();
   event.stopPropagation();
   closeMenu();
@@ -54,7 +55,8 @@ export function openMenu(event, title, items) {
   // На весь экран показана только сцена: снаружи неё меню не было бы видно.
   document.body.append(menu);
   const button = event.currentTarget?.getBoundingClientRect?.();
-  const [x, y] = event.clientX || event.clientY ? [event.clientX, event.clientY] : [button?.left ?? 0, button?.bottom ?? 0];
+  let [x, y] = !drop && (event.clientX || event.clientY) ? [event.clientX, event.clientY] : [button?.left ?? 0, button?.bottom ?? 0];
+  if (drop && button) y = y + 6 + menu.offsetHeight + 8 > innerHeight ? button.top - 6 - menu.offsetHeight : y + 6;
   menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
   menu.querySelector("input, button")?.focus({ preventScroll: true });

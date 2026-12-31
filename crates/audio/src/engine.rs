@@ -11,7 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use p2c_shared::{AudioDevices, AudioSettings, BANDS, MicChannels, MicLevel, VoiceProcessing};
+use p2c_shared::{
+    AudioDevice, AudioDevices, AudioSettings, BANDS, MicChannels, MicLevel, VoiceProcessing,
+};
 use parking_lot::Mutex;
 
 #[cfg(not(target_os = "android"))]
@@ -68,6 +70,8 @@ struct Wanted {
     mic_test: bool,
     input: Option<String>,
     output: Option<String>,
+    /// Куда отправили звук прямо в разговоре. Действует до его конца и важнее настроек.
+    route: Option<String>,
     system: Option<String>,
     /// До какого времени вывод нужен ради звука действия.
     cue: Option<Instant>,
@@ -203,9 +207,15 @@ impl AudioEngine {
         self.update(|w| {
             w.in_call = active;
             if !active {
-                w.system = None;
+                (w.system, w.route) = (None, None);
             }
         });
+    }
+
+    /// Отправляет разговор в другие наушники или динамик, пока он не кончится или пока не
+    /// подключат новое устройство.
+    pub fn set_route(&self, output: String) {
+        self.update(|w| w.route = w.in_call.then_some(output));
     }
 
     /// Проверка микрофона: пользователь слышит себя уже после обработки.
@@ -327,7 +337,14 @@ fn control_loop(
             (shared.callbacks.devices_changed)();
         }
 
-        let wanted = shared.wanted.lock().clone();
+        if known.as_ref().is_some_and(|known| plugged(&known.outputs, &devices.outputs)) {
+            shared.wanted.lock().route = None;
+        }
+        let mut wanted = shared.wanted.lock().clone();
+        if let Some(route) = wanted.route.take() {
+            wanted.input = microphone_beside(&route, wanted.input, &devices.inputs);
+            wanted.output = Some(route);
+        }
         let playing = wanted.in_call || wanted.mic_test;
         idle = !playing && wanted.system.is_none();
         cue = wanted.cue.filter(|end| *end > Instant::now());
@@ -357,11 +374,9 @@ fn control_loop(
                 }
             }
         }
-        let default_of = |list: &[p2c_shared::AudioDevice]| {
-            list.iter().find(|d| d.is_default).map(|d| d.id.clone())
-        };
         let mut errors = Vec::new();
         let sounding = playing || cue.is_some();
+        let before = output.as_ref().map(|output| output.actual.clone());
         refresh(&mut output, sounding, &wanted.output, default_of(&devices.outputs), || {
             platform::open_output(&shared, &commands, wanted.output.as_deref())
         })
@@ -372,6 +387,10 @@ fn control_loop(
                 false => tracing::debug!("звук действия: {e:#}"),
             }
         });
+        // На телефоне кнопка в разговоре показывает, куда звук идёт на самом деле.
+        if cfg!(target_os = "android") && before != output.as_ref().map(|o| o.actual.clone()) {
+            (shared.callbacks.devices_changed)();
+        }
         refresh(&mut input, playing, &wanted.input, default_of(&devices.inputs), || {
             platform::open_microphone(&shared, &commands, wanted.input.as_deref())
         })
@@ -405,6 +424,45 @@ fn control_loop(
             }
         }
     }
+}
+
+/// Виды устройств Android — число в начале их имени: разговорный динамик и громкий.
+const PHONE_SPEAKERS: [&str; 2] = ["1", "2"];
+/// Микрофон самого телефона.
+const PHONE_MICROPHONE: &str = "15";
+/// Bluetooth: обычная гарнитура, слуховой аппарат и BLE.
+const WIRELESS: [&str; 3] = ["7", "23", "26"];
+
+fn default_of(list: &[AudioDevice]) -> Option<String> {
+    list.iter().find(|device| device.is_default).map(|device| device.id.clone())
+}
+
+fn kind(id: &str) -> &str {
+    id.split(':').next().unwrap_or_default()
+}
+
+/// Микрофон Bluetooth-гарнитуры уводит в неё и звук. Кто выбрал динамик телефона, говорит и в
+/// микрофон телефона.
+fn microphone_beside(route: &str, input: Option<String>, inputs: &[AudioDevice]) -> Option<String> {
+    let used = input.clone().or_else(|| default_of(inputs));
+    if !PHONE_SPEAKERS.contains(&kind(route))
+        || !used.is_some_and(|id| WIRELESS.contains(&kind(&id)))
+    {
+        return input;
+    }
+    let own = inputs.iter().find(|device| kind(&device.id) == PHONE_MICROPHONE);
+    own.map(|device| device.id.clone()).or(input)
+}
+
+/// Появились ли новые наушники. Одни и те же бывают в списке дважды, для разговора и для музыки, и
+/// вторая запись то пропадает, то возвращается, поэтому сравниваем названия после `тип:`.
+fn plugged(before: &[AudioDevice], now: &[AudioDevice]) -> bool {
+    fn name(device: &AudioDevice) -> &str {
+        device.id.split_once(':').map_or(&*device.id, |(_, name)| name)
+    }
+    now.iter()
+        .filter(|device| !PHONE_SPEAKERS.contains(&kind(&device.id)))
+        .any(|device| before.iter().all(|known| name(known) != name(device)))
 }
 
 /// Приводит одно устройство к желаемому состоянию.
@@ -501,6 +559,36 @@ impl MicrophoneState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Первое — по умолчанию.
+    fn list(ids: &[&str]) -> Vec<AudioDevice> {
+        let device = |(place, id): (usize, &&str)| AudioDevice {
+            id: (*id).into(),
+            name: String::new(),
+            is_default: place == 0,
+        };
+        ids.iter().enumerate().map(device).collect()
+    }
+
+    #[test]
+    fn phone_speaker_brings_its_microphone() {
+        let some = |id: &str| Some(id.to_owned());
+        let inputs = list(&["7:Buds", "3:Phone", "15:Phone"]);
+        assert_eq!(microphone_beside("2:Phone", None, &inputs), some("15:Phone"));
+        assert_eq!(microphone_beside("1:Phone", some("7:Buds"), &inputs), some("15:Phone"));
+        // Проводной микрофон звук за собой не уводит, а гарнитуре нужен её собственный.
+        assert_eq!(microphone_beside("2:Phone", some("3:Phone"), &inputs), some("3:Phone"));
+        assert_eq!(microphone_beside("7:Buds", None, &inputs), None);
+    }
+
+    #[test]
+    fn only_new_headphones_take_the_sound() {
+        let phone = list(&["7:Buds", "8:Buds", "2:Phone"]);
+        assert!(plugged(&phone, &list(&["3:Phone jack", "7:Buds", "2:Phone"])));
+        assert!(!plugged(&phone, &list(&["7:Buds", "2:Phone"])), "отключили");
+        // Музыкальная запись тех же наушников пропала и вернулась.
+        assert!(!plugged(&list(&["7:Buds", "2:Phone"]), &phone));
+    }
 
     /// Разговор через карту ASIO целиком: и микрофон, и наушники.
     #[cfg(windows)]

@@ -38,6 +38,8 @@ export const app = {
   /** Чьи стримы показаны в отдельных окнах. */
   popped: new Set(),
   canPin: false,
+  /** Android: куда можно отправить разговор. */
+  routes: [],
   /** Звенеть ли о вызове: настройка компьютера. */
   ringSound: true,
 };
@@ -858,7 +860,7 @@ function renderCall() {
   frame.controls.replaceChildren(
     h("span.clock", { data: { since: call.since ?? "" } }, call.since ? length(Math.max(0, Math.floor((Date.now() - call.since) / 1000))) : phase),
     round(call.muted ? "micOff" : "mic", call.muted ? tr("Включить микрофон") : tr("Выключить микрофон"), () => please("mute", { on: !call.muted }), call.muted ? "off" : ""),
-    round(call.deafened ? "earOff" : "ear", call.deafened ? tr("Включить звук") : tr("Выключить звук"), () => please("deafen", { on: !call.deafened }), call.deafened ? "off" : ""),
+    soundButton(call, round),
     round("camera", call.camera ? tr("Выключить камеру") : tr("Включить камеру"), () => toggleCamera(call), call.camera ? "on" : ""),
     // iPhone отдаёт приложению только его собственный экран.
     ...(app.platform === "ios" ? [] : [round("screen", call.stream ? tr("Остановить стрим") : tr("Начать стрим"), () => (call.stream ? please("stream", { request: null }) : startStream()), call.stream ? "on" : "")]),
@@ -869,6 +871,30 @@ function renderCall() {
   if (focus >= 0) frame.controls.children[focus]?.focus();
   markSpeaking();
 }
+
+const ROUTES = { speaker: "voice", earpiece: "earpiece", wireless: "wireless", screen: "screen", headset: "ear" };
+
+/** Выключает звук, а если ему есть куда идти, открывает список: динамики, наушники и «Выключить звук». */
+function soundButton(call, round) {
+  const label = call.deafened ? tr("Включить звук") : tr("Выключить звук");
+  const toggle = () => please("deafen", { on: !call.deafened });
+  const look = call.deafened ? "off" : "";
+  if (app.routes.length < 2) return round(call.deafened ? "earOff" : "ear", label, toggle, look);
+  const now = app.routes.find((one) => one.active) ?? app.routes[0];
+  return round(call.deafened ? "earOff" : ROUTES[now.kind], tr`Звук: ${now.name}`, (event) => openMenu(event, tr("Куда идёт звук"), [
+    ...app.routes.map((one) => [one === now ? "check" : ROUTES[one.kind], one.name, () => please("route", { id: one.id })]),
+    [call.deafened ? "ear" : "earOff", label, toggle],
+  ], true), look);
+}
+
+async function readRoutes() {
+  if (app.platform !== "android") return;
+  const routes = await ask("routes").catch(() => []);
+  if (JSON.stringify(routes) === JSON.stringify(app.routes)) return;
+  app.routes = routes;
+  if (frame) renderCall();
+}
+document.addEventListener("devices", readRoutes);
 
 /** Есть, пока сцена развёрнута на весь экран: возвращает всё как было. */
 let leaveFull = null;
@@ -1312,6 +1338,7 @@ colorOverlay();
 const readSettings = () => ask("settings").then((options) => { app.ringSound = options.ring_sound; app.floats = options.float_streams; dress(options.design); adoptNav(options.nav); }, () => {});
 await readSettings();
 render();
+readRoutes();
 requested(start.chat);
 const takeInvite = () => ask("take_invite").then(invited, () => {});
 takeInvite();

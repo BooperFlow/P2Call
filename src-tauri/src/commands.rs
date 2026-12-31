@@ -395,6 +395,11 @@ pub enum Ask {
     Deafen {
         on: bool,
     },
+    /// Android: куда можно отправить разговор.
+    Routes,
+    Route {
+        id: String,
+    },
     Camera {
         device: Option<String>,
     },
@@ -834,6 +839,16 @@ async fn answer(app: &App, window: &tauri::WebviewWindow, ask: Ask) -> Result<Va
         Ask::Leave => json!(voice.hang_up().await),
         Ask::Mute { on } => json!(voice.mute(on).await?),
         Ask::Deafen { on } => json!(voice.deafen(on).await?),
+        #[cfg(target_os = "android")]
+        Ask::Routes => {
+            serde_json::from_str(&tokio::task::spawn_blocking(p2c_core::routes).await??)?
+        }
+        #[cfg(not(target_os = "android"))]
+        Ask::Routes => json!([]),
+        Ask::Route { id } => {
+            voice.route(id);
+            done
+        }
         Ask::Camera { device } => json!(voice.camera(device).await?),
         Ask::Stream { request } => json!(voice.stream(request).await?),
         Ask::Watch { device, on } => json!(voice.watch(&device, on).await?),
