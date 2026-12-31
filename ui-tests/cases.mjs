@@ -670,6 +670,8 @@ export default {
       await page.until(`window.mock.calls.filter(([n]) => n === "keep_film").at(-1)?.[1].width === ${width}`, what, 9000);
     };
     const show = (more) => page.run(`void mock.changeCall({ people: [mock.inCall(mock.anna, { live: true, watching: true, stream: "v2", ...${JSON.stringify(more)} })] })`);
+    // Пока в канал не вошли, менять в разговоре нечего.
+    await page.until("[...document.querySelectorAll('.tile button')].some((e) => e.textContent.includes('Смотреть'))");
     assert.equal(await kept(), undefined, "стрим ещё не смотрят, а окошко уже заказано");
     await show({});
     await page.until("!!document.querySelector('.tile > canvas.live')");
