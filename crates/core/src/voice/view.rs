@@ -26,7 +26,9 @@ impl Room {
         }
 
         let call = self.describe(&core);
-        let incoming = self.incoming.as_ref().map(|incoming| Caller {
+        // Отзвеневший вызов ждёт молча, строкой над чатом.
+        let loud = self.incoming.as_ref().filter(|incoming| !incoming.quiet());
+        let incoming = loud.map(|incoming| Caller {
             base: incoming.online.base.clone(),
             person: core.profile(&incoming.online, &incoming.user),
         });
@@ -80,7 +82,7 @@ impl Room {
             }
         };
         let frames = |id: &LinkId| format!("v{id}");
-        let people = talk.peers.iter().map(|(device, peer)| {
+        let people = talk.peers.iter().filter(|_| !talk.gone).map(|(device, peer)| {
             let find = |kind: Kind| {
                 self.links.iter().find(|(_, link)| link.kind == kind && link.device == *device)
             };
@@ -108,7 +110,9 @@ impl Room {
             channel,
             title,
             phase: match &talk.place {
+                Place::Dm { answered: false, .. } if !talk.rings() => Phase::Waiting,
                 Place::Dm { answered: false, .. } => Phase::Calling,
+                Place::Dm { .. } if talk.gone => Phase::Waiting,
                 Place::Dm { .. } if !people.iter().any(|person| person.linked) => Phase::Connecting,
                 _ => Phase::Connected,
             },
@@ -136,7 +140,7 @@ impl Room {
             serde_json::json!({
                 "title": call.title, "muted": call.muted, "since": call.since,
                 "screen": call.stream, "camera": call.camera.is_some(),
-                "waiting": call.phase == Phase::Calling,
+                "waiting": call.unanswered(),
             })
             .to_string()
         });
@@ -161,7 +165,7 @@ impl Heard {
             let user = call.user.as_ref().map(|user| user.id.clone());
             (call.base.clone(), user, call.channel.clone())
         };
-        let waiting = |call: &CallView| call.phase == Phase::Calling;
+        let waiting = CallView::unanswered;
         let (before, now) = match (before, now) {
             (None, None) => return Vec::new(),
             (Some(_), None) => return vec![Cue::Leave],
@@ -175,6 +179,13 @@ impl Heard {
         let mut cues = Vec::new();
         if waiting(&before) && !waiting(now) {
             cues.push(Cue::Join);
+        }
+        // Собеседник вышел из личного разговора или вернулся в него.
+        let left = |call: &CallView| call.phase == Phase::Waiting && !waiting(call);
+        match (left(&before), left(now)) {
+            (false, true) => cues.push(Cue::Go),
+            (true, false) => cues.push(Cue::Come),
+            _ => {}
         }
         // Выключенный звук выключает и микрофон, но это одно действие.
         if before.deafened != now.deafened {
@@ -315,8 +326,13 @@ mod tests {
         let friend = Some(Profile::default());
         let ringing = CallView { user: friend.clone(), phase: Phase::Calling, ..channel(&[]) };
         assert_eq!(heard.follow(Some(&ringing), now), []);
-        let talking = CallView { user: friend, ..channel(&[("а", false)]) };
+        let quiet = CallView { phase: Phase::Waiting, ..ringing };
+        assert_eq!(heard.follow(Some(&quiet), now), []);
+        let talking = CallView { user: friend, since: Some(1), ..channel(&[("а", false)]) };
         assert_eq!(heard.follow(Some(&talking), now), [Cue::Join]);
+        let left = CallView { phase: Phase::Waiting, people: Vec::new(), ..talking.clone() };
+        assert_eq!(heard.follow(Some(&left), now), [Cue::Go]);
+        assert_eq!(heard.follow(Some(&talking), now), [Cue::Come]);
         assert_eq!(heard.follow(None, now), [Cue::Leave]);
     }
 }

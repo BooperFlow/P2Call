@@ -167,6 +167,19 @@ pub fn talking(state: &State) -> bool {
     })
 }
 
+/// Один вышел, второй остался ждать. Здесь ждать уже незачем: выходит и он.
+pub async fn left_alone(app: &App) {
+    app.until_state("собеседник вышел", |state, _| waits(state)).await;
+    app.core.voice().hang_up().await;
+    assert!(app.core.state().call.is_none());
+}
+
+/// Собеседник вышел, и мы ждём его в разговоре.
+pub fn waits(state: &State) -> bool {
+    let call = state.call.as_ref();
+    call.is_some_and(|call| call.phase == Phase::Waiting && call.people.is_empty())
+}
+
 /// Знакомит двоих по ссылке: `host` создаёт её и подтверждает. Возвращает их номера.
 pub async fn befriend(host: &App, guest: &App) -> (String, String) {
     let link = host.core.make_link().unwrap();

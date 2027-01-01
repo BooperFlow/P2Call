@@ -17,8 +17,14 @@ use crate::core::{dm, now};
 use crate::history::{Body, Message};
 use crate::post::{Post, post};
 
-/// Сколько звонить, пока не ответят, и как часто повторять вызов: телефон мог только проснуться.
+/// Сколько звенеть. Дальше вызов ждёт молча: ответить на него ещё можно.
 const RINGING: Duration = Duration::from_secs(45);
+/// Сколько ждать того, кто не отвечает, вышел из личного разговора или потерял связь.
+const WAITING: Duration = Duration::from_secs(5 * 60);
+/// Как часто звать обратно в разговор и сколько верить последнему приглашению.
+const INVITE: Duration = Duration::from_secs(10);
+const INVITED: Duration = Duration::from_secs(25);
+/// Как часто повторять вызов: телефон мог только проснуться.
 const REPEAT: Duration = Duration::from_secs(4);
 /// Вызов, о котором давно не слышно, считается отменённым.
 const SILENT: Duration = Duration::from_secs(13);
@@ -28,7 +34,7 @@ const LOST: Duration = Duration::from_secs(10);
 /// То же, если сменился адрес: по старой дороге связь уже не вернётся.
 const LOST_MOVED: Duration = Duration::from_secs(2);
 const MOVED: Duration = Duration::from_secs(20);
-/// После стольких секунд тишины личный звонок окончен.
+/// За сколько должен получиться перенос разговора или возвращение в него.
 const GIVE_UP: Duration = Duration::from_secs(45);
 /// На сколько уступаем первенство устройству с меньшим номером.
 const YIELD: Duration = Duration::from_secs(3);
@@ -97,8 +103,12 @@ pub(super) struct Talk {
     started: Instant,
     /// Когда в последний раз был слышен хоть кто-то.
     heard: Instant,
-    /// Разговор переносится сюда с другого своего устройства.
+    /// Разговор переносится сюда с другого своего устройства, или мы в него возвращаемся.
     taking: bool,
+    /// Собеседник вышел из личного разговора, и мы ждём, не вернётся ли он.
+    pub gone: bool,
+    /// Когда в последний раз звали его обратно.
+    invited: Option<Instant>,
 }
 
 /// Разговор, который можно продолжить на другом своём устройстве.
@@ -109,12 +119,37 @@ enum Beacon {
     Channel { server: String, channel: String },
 }
 
+impl Talk {
+    /// Вызов ещё звенит.
+    pub fn rings(&self) -> bool {
+        self.started.elapsed() <= RINGING
+    }
+}
+
 struct Away {
     online: Arc<Online>,
     beacon: Beacon,
-    /// Какое своё устройство об этом сказало.
+    /// Какое устройство об этом сказало.
     device: String,
+    /// Это не наше устройство, а собеседник: он остался в разговоре и ждёт нас.
+    invite: bool,
     heard: Instant,
+}
+
+impl Away {
+    fn fresh(&self) -> bool {
+        self.heard.elapsed() <= if self.invite { INVITED } else { REMEMBER }
+    }
+}
+
+/// Что оставшийся в разговоре говорит тому, кто вышел. Идёт запечатанным, как и вести своим.
+#[derive(Serialize, Deserialize)]
+struct Invite {
+    at: i64,
+    /// Номер разговора, в который можно вернуться; пусто — уже нельзя.
+    call: Option<String>,
+    /// Звонил ли тот, кого зовут.
+    mine: bool,
 }
 
 /// Что свои устройства говорят друг другу. Идёт запечатанным: серверу знать об этом незачем.
@@ -213,7 +248,15 @@ pub(super) struct Incoming {
     link: String,
     call: String,
     received: Box<Received>,
+    since: Instant,
     heard: Instant,
+}
+
+impl Incoming {
+    /// Отзвенел и теперь ждёт молча.
+    pub fn quiet(&self) -> bool {
+        self.since.elapsed() > RINGING
+    }
 }
 
 /// Запечатанная часть предложения: к какому разговору оно относится.
@@ -225,6 +268,9 @@ struct Note {
     /// Собеседник пересел на это устройство, прежнее больше не нужно.
     #[serde(default)]
     take: bool,
+    /// Разговор уже шёл, и связь в нём восстанавливается: это не новый звонок.
+    #[serde(default)]
+    again: bool,
     /// Стрим можно прислать и через медиасервер.
     #[serde(default)]
     cast: bool,
@@ -519,8 +565,10 @@ impl Room {
         if self.incoming.as_ref().is_some_and(same) {
             return self.accept().await;
         }
+        // Тому, кто вышел, можно позвонить и снова.
         if self.at_home(&online)
-            && let Some(Talk { place: Place::Dm { user: current, .. }, .. }) = &self.talk
+            && let Some(Talk { place: Place::Dm { user: current, .. }, gone: false, .. }) =
+                &self.talk
             && *current == user
         {
             bail!("Вы уже говорите с этим человеком");
@@ -560,6 +608,8 @@ impl Room {
             started: now,
             heard: now,
             taking: false,
+            gone: false,
+            invited: None,
         });
     }
 
@@ -602,8 +652,13 @@ impl Room {
 
     // ---------------------------------------------------------------- свои устройства
 
-    /// Переносит сюда разговор с другого своего устройства.
+    /// Переносит сюда разговор с другого своего устройства или возвращает в тот, где нас ждут.
     async fn resume(&mut self, online: Arc<Online>) -> Result<()> {
+        let quiet =
+            |incoming: &Incoming| incoming.quiet() && Arc::ptr_eq(&incoming.online, &online);
+        if self.incoming.as_ref().is_some_and(quiet) {
+            return self.accept().await;
+        }
         let known = self.elsewhere.iter().position(|away| Arc::ptr_eq(&away.online, &online));
         let away = self.elsewhere.remove(known.context("Этот разговор уже закончился")?);
         let (user, call, device, mine, since) = match away.beacon {
@@ -630,7 +685,8 @@ impl Room {
     }
 
     fn beacon(&self) -> Option<Beacon> {
-        let talk = self.talk.as_ref()?;
+        // Пока собеседника нет, переносить нечего.
+        let talk = self.talk.as_ref().filter(|talk| !talk.gone)?;
         match &talk.place {
             Place::Channel { server, channel } => {
                 Some(Beacon::Channel { server: server.clone(), channel: channel.clone() })
@@ -668,7 +724,7 @@ impl Room {
     fn tell_own(&self, online: &Arc<Online>, news: &OwnNews) {
         let Ok(core) = self.core() else { return };
         for (device, key) in core.own_others(online) {
-            if let Err(error) = whisper(online, &device, &key, news) {
+            if let Err(error) = tell(online, &device, &key, news) {
                 tracing::warn!("свои устройства: {error:#}");
             }
         }
@@ -695,7 +751,8 @@ impl Room {
         match note.news {
             OwnNews::Talk { talk: Some(beacon) } => {
                 self.forget_away(&online);
-                self.elsewhere.push(Away { online, beacon, device, heard: Instant::now() });
+                let heard = Instant::now();
+                self.elsewhere.push(Away { online, beacon, device, invite: false, heard });
             }
             OwnNews::Talk { talk: None } => {
                 if self.away_in(&online).is_some_and(|away| away.device == device) {
@@ -705,7 +762,7 @@ impl Room {
             OwnNews::Ask => {
                 if let Some(talk) = self.beacon().filter(|_| self.at_home(&online)) {
                     let news = OwnNews::Talk { talk: Some(talk) };
-                    whisper(&online, &device, key, &news)?;
+                    tell(&online, &device, key, &news)?;
                 }
             }
             OwnNews::Take { channel } => {
@@ -720,13 +777,112 @@ impl Room {
         Ok(())
     }
 
-    /// Разговор на другом устройстве глазами интерфейса.
+    /// Зовёт обратно того, кто пропал из личного разговора, а когда звать незачем — говорит и это.
+    fn invite(&mut self) {
+        let heard = !self.up(Kind::Voice).is_empty();
+        let Some(talk) = &mut self.talk else { return };
+        let Place::Dm { user, call, mine, answered: true } = &talk.place else { return };
+        let lonely = !heard && !talk.taking && (talk.gone || talk.heard.elapsed() > INVITE);
+        let call = match talk.invited {
+            None if !lonely => return,
+            Some(at) if lonely && at.elapsed() < INVITE => return,
+            _ => lonely.then(|| call.clone()),
+        };
+        talk.invited = lonely.then(Instant::now);
+        let (online, user, mine) = (talk.online.clone(), user.clone(), !*mine);
+        self.send_invite(&online, &user, call, mine);
+    }
+
+    fn send_invite(&self, online: &Arc<Online>, user: &str, call: Option<String>, mine: bool) {
+        let Ok(core) = self.core() else { return };
+        let invite = Invite { at: now(), call, mine };
+        for (device, key) in core.trusted(online, user).unwrap_or_default() {
+            if let Err(error) = whisper(online, &device, &key, "invite", &invite) {
+                tracing::warn!("приглашение вернуться: {error:#}");
+            }
+        }
+    }
+
+    /// Собеседник остался в разговоре и ждёт нас или больше не ждёт.
+    fn on_invite(
+        &mut self,
+        online: Arc<Online>,
+        user: String,
+        device: String,
+        key: &PublicKey,
+        id: &str,
+        sealed: &str,
+    ) -> Result<()> {
+        if user == online.user || Uuid::parse_str(id).is_err() || !self.first_time(id) {
+            return Ok(());
+        }
+        let own = online.device().context("нет устройства")?;
+        let binding = Binding { id, place: "invite", from_device: &device, to_device: &own };
+        let note: Invite = serde_json::from_slice(&online.identity.open(key, binding, sealed)?)?;
+        if (now() - note.at).abs() > STALE {
+            bail!("приглашение вернуться просрочено или часы сбиты");
+        }
+        let Some(call) = note.call else {
+            self.elsewhere.retain(|away| {
+                !(away.invite && away.device == device && Arc::ptr_eq(&away.online, &online))
+            });
+            return Ok(());
+        };
+        // Связь только восстанавливается: мы и так в этом разговоре.
+        if self.at_home(&online) && self.name() == Some(format!("dm:{call}")) {
+            return Ok(());
+        }
+        let core = self.core()?;
+        if !core.may_ring(&online, &user) || !core.can_meet(&online, &user) {
+            return Ok(());
+        }
+        // Своё устройство важнее, а из двух зовущих остаётся первый.
+        if self.away_in(&online).is_some_and(|away| !away.invite || away.device != device) {
+            return Ok(());
+        }
+        self.forget_away(&online);
+        let beacon =
+            Beacon::Dm { user, call, device: device.clone(), mine: note.mine, since: None };
+        self.elsewhere.push(Away { online, beacon, device, invite: true, heard: Instant::now() });
+        Ok(())
+    }
+
+    /// Собеседник вышел, а мы остаёмся: он может вернуться.
+    async fn stay(&mut self, device: &str) {
+        let links = self.links.iter().filter(|(_, link)| link.device == device);
+        for id in links.map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.close(id, None).await;
+        }
+        let Some(talk) = &mut self.talk else { return };
+        (talk.gone, talk.heard) = (true, Instant::now());
+        if let Some(peer) = talk.peers.get_mut(device) {
+            (peer.live, peer.watch) = (false, false);
+        }
+        self.invite();
+        self.notice(false, "Собеседник вышел. Он может вернуться в течение пяти минут");
+    }
+
+    /// Разговор, в который можно войти отсюда: на другом своём устройстве или там, где нас ждут.
     pub(super) fn away(&self, core: &Core) -> Option<Elsewhere> {
-        let away = self.elsewhere.iter().rfind(|_| self.talk.is_none())?;
-        let base = away.online.base.clone();
+        if self.talk.is_some() {
+            return None;
+        }
+        if let Some(Incoming { online, user, .. }) = self.incoming.as_ref().filter(|i| i.quiet()) {
+            return Some(Elsewhere {
+                base: online.base.clone(),
+                user: Some(user.clone()),
+                server: None,
+                channel: None,
+                title: core.profile(online, user).name,
+                invite: true,
+            });
+        }
+        let away = self.elsewhere.last()?;
+        let (base, invite) = (away.online.base.clone(), away.invite);
         Some(match &away.beacon {
             Beacon::Dm { user, .. } => Elsewhere {
                 base,
+                invite,
                 user: Some(user.clone()),
                 server: None,
                 channel: None,
@@ -734,6 +890,7 @@ impl Room {
             },
             Beacon::Channel { server, channel } => Elsewhere {
                 base,
+                invite,
                 user: None,
                 server: Some(server.clone()),
                 channel: Some(channel.clone()),
@@ -760,6 +917,7 @@ impl Room {
     async fn leave(&mut self, text: Option<&str>) {
         self.stop_stream().await;
         let _ = self.set_camera(None).await;
+        let alone = self.up(Kind::Voice).is_empty();
         for id in self.links.keys().copied().collect::<Vec<_>>() {
             self.close(id, Some(why::LEAVE)).await;
         }
@@ -769,8 +927,16 @@ impl Room {
             voice.video.clear();
         }
         if let Place::Dm { user, mine, answered, .. } = talk.place {
-            let seconds = talk.since.map(|since| ((now() - since) / 1000).max(0) as u32);
-            if let Err(error) = self.remember_call(&talk.online, &user, mine, seconds) {
+            if talk.invited.is_some() {
+                self.send_invite(&talk.online, &user, None, !mine);
+            }
+            // Ожидание в одиночестве — не разговор.
+            let idle = if alone { talk.heard.elapsed().as_millis() as i64 } else { 0 };
+            let seconds = talk.since.map(|since| ((now() - since - idle) / 1000).max(0) as u32);
+            // Вернуться не вышло — значит, и записывать нечего.
+            if !talk.taking
+                && let Err(error) = self.remember_call(&talk.online, &user, mine, seconds)
+            {
                 tracing::warn!("звонок не записан: {error:#}");
             }
             if mine && !answered {
@@ -893,10 +1059,12 @@ impl Room {
         let room = self.name().context("разговор уже закончился")?;
         let kind_note = if kind == Kind::Voice { NoteKind::Voice } else { NoteKind::Watch };
         let take = self.talk.as_ref().is_some_and(|talk| talk.taking);
+        let again =
+            matches!(&self.talk, Some(Talk { place: Place::Dm { answered: true, .. }, .. }));
         let cast = kind == Kind::Watch && self.can_sit(device);
         let small = cast && self.wants_small(device);
         let h265 = cast && self.shows_h265();
-        let note = Note { at: now(), room, kind: kind_note, take, cast, small, h265 };
+        let note = Note { at: now(), room, kind: kind_note, take, again, cast, small, h265 };
         let note = serde_json::to_vec(&note)?;
         let binding = Binding { id: &name, place: "", from_device: &own, to_device: device };
         let sealed = self.core()?.seal_offer(&online, device, key, binding, &note)?;
@@ -1100,6 +1268,7 @@ impl Room {
             "offer" => self.on_offer(online, user, device, key, link.to_owned(), &body).await,
             "reseal" => self.core()?.on_reseal(&online, &device, &key, &body),
             "own" => self.on_own(online, &user, device, &key, text("id"), text("box")).await,
+            "invite" => self.on_invite(online, user, device, &key, text("id"), text("box")),
             "bye" => self.on_bye(&online, &device, link, text("why")).await,
             // Остальное касается только идущего разговора, а он — в своей базе.
             _ if !self.at_home(&online) => Ok(()),
@@ -1197,6 +1366,11 @@ impl Room {
             bye(&online, &device, &name, why::LEAVE);
             return Ok(());
         }
+        if note.again {
+            // Приложение перезапустили посреди разговора. Звенеть незачем: вернуться в него
+            // предложит приглашение.
+            return Ok(());
+        }
         if !core.may_ring(&online, &user) {
             tracing::info!("звонок от незнакомого человека пропущен");
             return Ok(());
@@ -1204,6 +1378,18 @@ impl Room {
         if !core.can_meet(&online, &user) {
             // Ответив, мы раскрыли бы свой адрес: пусть человек сначала это разрешит.
             return core.ask_permission(&online, &user);
+        }
+        // Вышел и звонит снова, а мы всё ещё ждём его в разговоре: он просто возвращается.
+        if self.at_home(&online)
+            && let Some(talk) = self.talk.as_mut().filter(|talk| talk.gone)
+            && let Place::Dm { user: known, call: old, .. } = &mut talk.place
+            && *known == user
+        {
+            *old = call;
+            (talk.gone, talk.heard) = (false, Instant::now());
+            talk.peers.clear();
+            self.add_peer(&device, Peer::new(user, key));
+            return self.answer(&device, name, Kind::Voice, false, false, received).await;
         }
         // Позвонили друг другу одновременно: остаётся вызов устройства с меньшим номером.
         if self.at_home(&online)
@@ -1223,14 +1409,17 @@ impl Room {
             self.audio(true);
             return self.answer(&device, name, Kind::Voice, false, false, received).await;
         }
-        if self.talk.is_some() || self.incoming.is_some() {
+        // Тот, кто сидит в разговоре один, и тот, у кого вызов отзвенел, не заняты.
+        let busy = self.talk.as_ref().is_some_and(|talk| !talk.gone)
+            || self.incoming.as_ref().is_some_and(|incoming| !incoming.quiet());
+        if busy {
             bye(&online, &device, &name, why::BUSY);
             return Ok(());
         }
-        let heard = Instant::now();
+        let (since, heard) = (Instant::now(), Instant::now());
         let received = Box::new(received);
         self.incoming =
-            Some(Incoming { online, user, device, key, link: name, call, received, heard });
+            Some(Incoming { online, user, device, key, link: name, call, received, since, heard });
         Ok(())
     }
 
@@ -1268,6 +1457,9 @@ impl Room {
             return true;
         }
         if talk.peers.contains_key(device) {
+            if std::mem::take(&mut talk.gone) {
+                talk.heard = Instant::now();
+            }
             return true;
         }
         let Place::Dm { user: known, answered: true, .. } = &talk.place else { return false };
@@ -1292,6 +1484,7 @@ impl Room {
         }
         talk.peers.clear();
         talk.heard = Instant::now();
+        talk.gone = false;
         self.add_peer(device, Peer::new(user.to_owned(), key.clone()));
         for id in self.links.keys().copied().collect::<Vec<_>>() {
             self.close(id, Some(why::MOVED)).await;
@@ -1465,7 +1658,12 @@ impl Room {
                 }
                 self.leave(Some(text)).await;
             }
-            Place::Dm { .. } if reason == why::LEAVE => self.leave(Some("Собеседник вышел")).await,
+            Place::Dm { .. } if reason == why::LEAVE && talk.taking => {
+                self.leave(Some("Собеседник вышел")).await;
+            }
+            Place::Dm { .. } if matches!(reason, why::LEAVE | why::DECLINE) => {
+                self.stay(device).await;
+            }
             Place::Dm { .. } if reason == why::MOVED => {
                 self.leave(Some("Разговор продолжается на другом вашем устройстве")).await;
             }
@@ -1580,11 +1778,12 @@ impl Room {
         if let Some(talk) = &mut self.talk {
             talk.since.get_or_insert_with(now);
             talk.heard = Instant::now();
-            talk.taking = false;
+            (talk.taking, talk.gone) = (false, false);
             if let Some(peer) = talk.peers.get_mut(&device) {
                 peer.fails = 0;
             }
         }
+        self.invite();
         if self.muted {
             let _ = self.calls.set_muted(id, true).await;
         }
@@ -1932,7 +2131,7 @@ impl Room {
     /// Предлагает соединиться тем, с кем пора.
     fn connect_peers(&mut self) -> Result<()> {
         let Some(talk) = &self.talk else { return Ok(()) };
-        if matches!(talk.place, Place::Dm { answered: false, .. }) {
+        if talk.gone || matches!(talk.place, Place::Dm { answered: false, .. }) {
             return Ok(());
         }
         let Some(own) = talk.online.device() else { return Ok(()) };
@@ -1952,7 +2151,7 @@ impl Room {
         if self.incoming.as_ref().is_some_and(|incoming| incoming.heard.elapsed() > SILENT) {
             self.incoming = None;
         }
-        self.elsewhere.retain(|away| away.heard.elapsed() <= REMEMBER);
+        self.elsewhere.retain(Away::fresh);
         self.watch_encoder().await;
         self.try_hosting();
         self.check_guests().await;
@@ -1961,7 +2160,7 @@ impl Room {
         self.match_small().await;
         let Some(talk) = &self.talk else { return Ok(()) };
         let ringing = matches!(talk.place, Place::Dm { answered: false, .. });
-        if ringing && talk.started.elapsed() > RINGING {
+        if ringing && talk.started.elapsed() > WAITING {
             self.leave(Some("Никто не ответил")).await;
             return Ok(());
         }
@@ -1989,13 +2188,20 @@ impl Room {
         }
         let heard = !self.up(Kind::Voice).is_empty();
         if let Some(talk) = &mut self.talk {
+            let patience = if talk.taking { GIVE_UP } else { WAITING };
             if heard || ringing {
                 talk.heard = Instant::now();
-            } else if private && talk.heard.elapsed() > GIVE_UP {
-                self.leave(Some("Связь потеряна")).await;
+            } else if private && talk.heard.elapsed() > patience {
+                let text = if talk.gone {
+                    "Собеседник не вернулся"
+                } else {
+                    "Связь потеряна"
+                };
+                self.leave(Some(text)).await;
                 return Ok(());
             }
         }
+        self.invite();
         self.match_players().await;
         self.start_watching();
         self.connect_peers()
@@ -2018,13 +2224,23 @@ fn bye(online: &Arc<Online>, device: &str, link: &str, why: &str) {
 }
 
 /// Говорит своему устройству то, чего серверу знать незачем.
-fn whisper(online: &Arc<Online>, device: &str, key: &PublicKey, news: &OwnNews) -> Result<()> {
+fn tell(online: &Arc<Online>, device: &str, key: &PublicKey, news: &OwnNews) -> Result<()> {
+    whisper(online, device, key, "own", &OwnNote { at: now(), news: news.clone() })
+}
+
+/// Запечатывает записку для одного устройства; `kind` — что это за записка.
+fn whisper(
+    online: &Arc<Online>,
+    device: &str,
+    key: &PublicKey,
+    kind: &str,
+    note: &impl Serialize,
+) -> Result<()> {
     let own = online.device().context("нет устройства")?;
     let id = Uuid::new_v4().to_string();
-    let binding = Binding { id: &id, place: "own", from_device: &own, to_device: device };
-    let note = serde_json::to_vec(&OwnNote { at: now(), news: news.clone() })?;
-    let sealed = online.identity.seal(key, binding, &note)?;
-    post(online, device, Post::Other(json!({ "t": "own", "id": id, "box": sealed })));
+    let binding = Binding { id: &id, place: kind, from_device: &own, to_device: device };
+    let sealed = online.identity.seal(key, binding, &serde_json::to_vec(note)?)?;
+    post(online, device, Post::Other(json!({ "t": kind, "id": id, "box": sealed })));
     Ok(())
 }
 

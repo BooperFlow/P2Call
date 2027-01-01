@@ -268,6 +268,31 @@ export default {
     }
   },
 
+  "собеседник вышел, и его ждут": async (page, assert) => {
+    for (const size of [undefined, phone]) {
+      await page.open("", size);
+      // Ждут нас: вместо входящего звонка — строка с приглашением.
+      await page.run("void mock.change({ elsewhere: { base: mock.base, user: 'anna', server: null, channel: null, title: 'Анна', invite: true } })");
+      await page.until("!document.querySelector('.live-bar').hidden");
+      assert.match(await page.text(".live-bar"), /Вас ждут в разговоре\s+Анна/);
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "come-back-phone" : "come-back");
+      await page.click(".live-bar button", "Присоединиться");
+      await page.until("!!document.querySelector('.stage:not([hidden]) .tile')", "разговор на экране");
+      assert.deepEqual(await page.called("resume"), [{ base }]);
+      // Ждём мы: сначала вышедшего, а потом того, кто ещё не ответил.
+      const waiting = (since) => page.run(`void mock.change({ call: mock.callWith({ user: mock.anna, server: null, channel: null, title: 'Анна', phase: 'waiting', since: ${since} }) })`);
+      await waiting("Date.now() - 65000");
+      await page.until("document.querySelector('.stage').innerText.includes('Собеседник вышел, ждём…')");
+      assert.ok(await page.run("!!document.querySelector('button[aria-label=\"Позвонить\"]')"), "вышедшему можно позвонить снова");
+      assert.ok(await page.run(inside));
+      await page.shot(size ? "waiting-phone" : "waiting");
+      await waiting("null");
+      await page.until("document.querySelector('.stage').innerText.includes('Ждём ответа…')");
+      assert.ok(await page.run("!document.querySelector('button[aria-label=\"Позвонить\"]')"));
+    }
+  },
+
   "показ экрана: окон много, но выбрать можно любое": async (page, assert) => {
     for (const size of [[1200, 760], [900, 560]]) {
       await page.open("?os=windows", size);

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use p2c_core::{CallView, Corner, Phase, Profile, State};
+use p2c_core::{CallView, Corner, Profile, State};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -111,7 +111,7 @@ static OVERLAY: Mutex<Option<Overlay>> = Mutex::new(None);
 
 /// Разговор изменился.
 pub fn on_state(app: &App, state: &State) {
-    let call = state.call.clone().filter(|call| call.phase != Phase::Calling).and_then(|call| {
+    let call = state.call.clone().filter(|call| !call.unanswered()).and_then(|call| {
         let base = state.bases.iter().find(|base| base.id == call.base)?;
         Some((base.me.clone(), call))
     });

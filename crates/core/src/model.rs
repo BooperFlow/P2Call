@@ -367,6 +367,8 @@ pub struct Elsewhere {
     pub server: Option<String>,
     pub channel: Option<String>,
     pub title: String,
+    /// Это не наше устройство, а собеседник: он ждёт нас в разговоре.
+    pub invite: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -464,6 +466,13 @@ pub struct CallView {
     pub people: Vec<CallPerson>,
 }
 
+impl CallView {
+    /// Нам ещё не ответили.
+    pub fn unanswered(&self) -> bool {
+        self.since.is_none() && matches!(self.phase, Phase::Calling | Phase::Waiting)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Sending {
     pub width: u32,
@@ -482,6 +491,8 @@ pub struct Sending {
 pub enum Phase {
     /// Ждём, пока ответят.
     Calling,
+    /// Ждём молча: вызов отзвенел, или собеседник вышел и может вернуться.
+    Waiting,
     #[default]
     Connecting,
     Connected,

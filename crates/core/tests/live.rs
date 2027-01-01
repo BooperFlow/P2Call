@@ -244,6 +244,11 @@ fn talking(state: &View) -> bool {
     })
 }
 
+/// Собеседник вышел, и мы ждём его в разговоре.
+fn waits(state: &View) -> bool {
+    state.call.as_ref().is_some_and(|call| call.phase == Phase::Waiting && call.people.is_empty())
+}
+
 macro_rules! need_server {
     () => {
         if code().is_none() {
@@ -612,7 +617,8 @@ async fn private_call_with_a_stream() {
     b.until("конец звука", |s| s.call.as_ref().is_some_and(|c| !c.people[0].live)).await;
 
     a.core.voice().hang_up().await;
-    b.until("конец разговора", |state| state.call.is_none()).await;
+    b.until("собеседник вышел", waits).await;
+    b.core.voice().hang_up().await;
     let call = |body: &Body| matches!(body, Body::Call { mine: true, seconds: Some(_) });
     a.message(&format!("dm:{b_id}"), call).await;
 
@@ -900,7 +906,16 @@ async fn talk_continues_on_another_device() {
         b.until("собеседник вернулся", back)
     );
     a.core.voice().hang_up().await;
-    b.until("конец", alone).await;
+    b.until("собеседник вышел", waits).await;
+    // Вернуться можно с любого своего устройства, пока там ждут.
+    let invited = |state: &View| state.elsewhere.as_ref().is_some_and(|away| away.invite);
+    tokio::join!(a.until("ждут", invited), phone.until("ждут и на телефоне", invited));
+    phone.core.voice().resume(&phone.base).await.unwrap();
+    tokio::join!(phone.until("вернулся", talking), b.until("вернулся", talking));
+    phone.core.voice().hang_up().await;
+    b.until("снова вышел", waits).await;
+    b.core.voice().hang_up().await;
+    a.until("на компьютере уже не ждут", |state| state.elsewhere.is_none()).await;
     phone.until("предлагать нечего", |state| state.elsewhere.is_none()).await;
 
     // В канале сервера человек тоже один.
@@ -996,13 +1011,15 @@ async fn two_bases_work_side_by_side() {
 
     // Звонок в другую базу заканчивает прежний разговор.
     a.core.voice().call(&work, &c_id).await.unwrap();
-    b.until("друг свободен", |state| state.call.is_none()).await;
+    b.until("друг ждёт", waits).await;
+    b.core.voice().hang_up().await;
     c.until("звонок с работы", |state| state.incoming.is_some()).await;
     c.core.voice().accept().await.unwrap();
     tokio::join!(a.until("разговор", talking), c.until("разговор", talking));
     assert_eq!(a.state().call.unwrap().base, work);
     a.core.delete_account(&work).await.unwrap();
-    c.until("коллега свободен", |state| state.call.is_none()).await;
+    c.until("коллега ждёт", waits).await;
+    c.core.voice().hang_up().await;
     a.core.forget_base(&work).await.unwrap();
     assert_eq!(a.core.state().bases.len(), 1);
     assert!(a.state().online);

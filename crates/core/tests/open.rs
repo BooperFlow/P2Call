@@ -12,7 +12,7 @@ use std::time::Duration;
 use p2c_core::*;
 use tokio::time::sleep;
 
-use home::{App, asks, befriend, folder, paused, port, ready, talking};
+use home::{App, asks, befriend, folder, left_alone, paused, port, ready, talking, waits};
 use relay::Relay;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -98,7 +98,7 @@ async fn two_without_an_account() {
         })
         .await;
     anna.core.voice().hang_up().await;
-    boris.until_state("конец разговора", |state, _| state.call.is_none()).await;
+    left_alone(&boris).await;
     two.wake().await;
     anna.until("узел вернулся", |view| ready(view) == 2).await;
 
@@ -310,6 +310,88 @@ async fn neighbours_without_the_internet() {
     [anna, boris].into_iter().for_each(App::close);
 }
 
+/// Вышедшего ждут: он возвращается сам, звонит заново или узнаёт, что ждать перестали.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_one_who_left_can_come_back() {
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let mut boris = App::new("Борис", &[&relay]).await;
+    let (anna_id, boris_id) = befriend(&anna, &boris).await;
+    let invited = |state: &State, _: &BaseView| {
+        let away = state.elsewhere.as_ref();
+        state.call.is_none() && away.is_some_and(|away| away.invite)
+    };
+    let together = async |anna: &App, boris: &App| {
+        anna.until_state("разговор", |state, _| talking(state)).await;
+        boris.until_state("разговор", |state, _| talking(state)).await;
+    };
+    anna.core.voice().call(OPEN, &boris_id).await.unwrap();
+    boris.until_state("вызов", |state, _| state.incoming.is_some()).await;
+    boris.core.voice().accept().await.unwrap();
+    together(&anna, &boris).await;
+    let since = anna.core.state().call.unwrap().since;
+
+    // Вернулся по приглашению, и у оставшегося это тот же разговор.
+    boris.core.voice().hang_up().await;
+    anna.until_state("ждёт", |state, _| waits(state)).await;
+    boris.until_state("приглашение", invited).await;
+    assert_eq!(boris.core.state().elsewhere.unwrap().user, Some(anna_id.clone()));
+    boris.core.voice().resume(OPEN).await.unwrap();
+    together(&anna, &boris).await;
+    assert_eq!(anna.core.state().call.unwrap().since, since);
+
+    // Кнопка «Позвонить» тоже возвращает, и звонка у ждущего нет.
+    boris.core.voice().hang_up().await;
+    boris.until_state("приглашение", invited).await;
+    boris.core.voice().call(OPEN, &anna_id).await.unwrap();
+    together(&anna, &boris).await;
+
+    // Приложение закрыли и открыли снова: звать продолжают.
+    boris.core.voice().hang_up().await;
+    anna.until_state("ждёт", |state, _| waits(state)).await;
+    let (dir, name, options) = boris.quit().await;
+    boris = App::with(dir, &name, options);
+    boris.until_state("приглашение после перезапуска", invited).await;
+    assert!(boris.core.state().incoming.is_none());
+
+    // Ждать перестали, и возвращаться больше некуда.
+    anna.core.voice().hang_up().await;
+    boris.until_state("не ждут", |state, _| state.elsewhere.is_none()).await;
+    assert!(boris.core.voice().resume(OPEN).await.is_err());
+    [anna, boris].into_iter().for_each(App::close);
+}
+
+/// Вызов отзвенел, но ответить на него ещё можно.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_waits_after_it_stops_ringing() {
+    let relay = Relay::start().await;
+    let anna = App::new("Анна", &[&relay]).await;
+    let boris = App::new("Борис", &[&relay]).await;
+    let (_, boris_id) = befriend(&anna, &boris).await;
+    anna.core.voice().call(OPEN, &boris_id).await.unwrap();
+    boris.until_state("вызов", |state, _| state.incoming.is_some()).await;
+    sleep(Duration::from_secs(40)).await;
+    assert!(boris.core.state().incoming.is_some(), "звенеть ещё рано переставать");
+    boris
+        .until_state("отзвенел", |state, _| {
+            state.incoming.is_none() && state.elsewhere.as_ref().is_some_and(|away| away.invite)
+        })
+        .await;
+    anna.until_state("ждёт молча", |state, _| {
+        state.call.as_ref().is_some_and(|call| call.phase == Phase::Waiting && call.unanswered())
+    })
+    .await;
+    // Повторы вызова больше не звенят.
+    sleep(Duration::from_secs(5)).await;
+    assert!(boris.core.state().incoming.is_none());
+    boris.core.voice().resume(OPEN).await.unwrap();
+    anna.until_state("разговор", |state, _| talking(state)).await;
+    boris.until_state("разговор", |state, _| talking(state)).await;
+    anna.core.voice().hang_up().await;
+    left_alone(&boris).await;
+    [anna, boris].into_iter().for_each(App::close);
+}
+
 /// У обоих динамический адрес, и он сменился у обоих сразу, прямо посреди разговора.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn both_get_new_addresses_and_keep_in_touch() {
@@ -339,7 +421,7 @@ async fn both_get_new_addresses_and_keep_in_touch() {
     }
     tokio::join!(anna.until_state("разговор", linked), boris.until_state("разговор", linked));
     anna.core.voice().hang_up().await;
-    boris.until_state("конец", |state, _| state.call.is_none()).await;
+    left_alone(&boris).await;
 }
 
 /// Экран узнаёт об ответе сразу: иначе вопрос висел бы, будто кнопка не нажалась.

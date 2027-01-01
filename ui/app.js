@@ -395,7 +395,8 @@ function renderHead() {
   }
   frame.head.hidden = false;
   const { base, person, channel, server } = here;
-  const calling = sameCall(here);
+  // Тому, кто вышел, можно позвонить ещё раз.
+  const calling = sameCall(here) && !(app.state.call.phase === "waiting" && app.state.call.since);
   const timer = (person ?? channel).timer ?? 0;
   const clearing = (person ? !person.asks && !person.blocked : server.mine || timer > 0) && tool("clock", timer ? tr`Автоудаление: ${term(timer)}` : tr("Автоудаление"), () => {
     if (person || server.mine) timerCard({ ...split(app.chat), timer, channel });
@@ -805,6 +806,12 @@ function stopTiles() {
   tiles.clear();
 }
 
+/** Чем занят разговор. Ждут и того, кто ещё не ответил, и того, кто вышел и может вернуться. */
+const phaseOf = (call) => ({
+  calling: tr("Звоним…"), connecting: tr("Соединяем…"), connected: tr("Идёт разговор"),
+  waiting: call.since ? tr("Собеседник вышел, ждём…") : tr("Ждём ответа…"),
+})[call.phase];
+
 function renderCall() {
   const { call } = app.state;
   const here = place(app.chat);
@@ -826,8 +833,8 @@ function renderCall() {
         if (away.user) await please("open_chat", { base, user: away.user });
         openChat(away.user ? dm({ base, id: away.user }) : ch(base, away.channel));
       };
-      frame.live.replaceChildren(h("div.grow", h("strong", tr("Разговор на другом устройстве")), h("span.small.cut", away.title), badge(away.base)),
-        h("button.button.main", { type: "button", onclick: resume }, tr("Продолжить здесь")));
+      frame.live.replaceChildren(h("div.grow", h("strong", away.invite ? tr("Вас ждут в разговоре") : tr("Разговор на другом устройстве")), h("span.small.cut", away.title), badge(away.base)),
+        h("button.button.main", { type: "button", onclick: resume }, away.invite ? tr("Присоединиться") : tr("Продолжить здесь")));
     }
     closeMenu();
     stopTiles();
@@ -837,7 +844,7 @@ function renderCall() {
     return;
   }
   frame.live.classList.remove("away");
-  const phase = { calling: tr("Звоним…"), connecting: tr("Соединяем…"), connected: tr("Идёт разговор") }[call.phase];
+  const phase = phaseOf(call);
   if (!show) {
     fullScreen(false);
     stopTiles();
@@ -1057,7 +1064,7 @@ function renderTiles(call) {
       wanted.push({ id, video: away ? null : one.stream, note, tag: [tr`Стрим: ${one.person.name}`], stream: one.stream && one, menu: one.stream && ((event) => streamMenu(event, one, id)) });
     }
   }
-  if (call.phase === "calling") wanted.push({ id: "callee", person: call.user, tag: [call.user.name], status: tr("Звоним…") });
+  if (call.phase === "calling" || call.phase === "waiting") wanted.push({ id: "callee", person: call.user, tag: [call.user.name], status: phaseOf(call) });
 
   const ids = new Set(wanted.map((tile) => tile.id));
   for (const [id, tile] of tiles) {

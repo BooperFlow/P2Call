@@ -155,6 +155,8 @@
  "Собеседник занят другим разговором": "Die Person führt ein anderes Gespräch",
  "Дозвониться не вышло": "Anruf nicht durchgekommen",
  "Собеседник вышел": "Die andere Person ist gegangen",
+ "Собеседник вышел. Он может вернуться в течение пяти минут": "Die andere Person ist gegangen. Sie kann innerhalb von fünf Minuten zurückkommen",
+ "Собеседник не вернулся": "Die andere Person ist nicht zurückgekommen",
  "Камера отключилась": "Die Kamera ist ausgegangen",
  "Стрим остановлен": "Stream beendet",
  "Камера": "Kamera",

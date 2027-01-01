@@ -17,7 +17,7 @@ use tokio::time::{Instant, sleep};
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
-use home::{App, befriend, talking};
+use home::{App, befriend, left_alone, talking};
 use relay::Relay;
 
 fn server(always: bool) -> Option<MediaServer> {
@@ -60,7 +60,7 @@ async fn everything_can_go_through_the_own_server() {
     boris.hears(&anna_id, "через сервер").await;
     call(&anna, &boris, &boris_id).await;
     anna.core.voice().hang_up().await;
-    boris.until_state("конец", |state, _| state.call.is_none()).await;
+    left_alone(&boris).await;
 
     // Теперь через сервер ходят оба.
     boris.core.set_media(OPEN, Some(always)).await.unwrap();
@@ -68,7 +68,7 @@ async fn everything_can_go_through_the_own_server() {
     boris.say(&anna_id, "и я").await;
     anna.hears(&boris_id, "и я").await;
     boris.core.voice().hang_up().await;
-    anna.until_state("конец", |state, _| state.call.is_none()).await;
+    left_alone(&anna).await;
 
     // После перезапуска сервер на месте, а отключённый забыт.
     boris.core.set_media(OPEN, None).await.unwrap();
@@ -111,7 +111,7 @@ async fn ordinary_call_needs_no_server() {
     let (_, boris_id) = befriend(&anna, &boris).await;
     call(&anna, &boris, &boris_id).await;
     anna.core.voice().hang_up().await;
-    boris.until_state("конец", |state, _| state.call.is_none()).await;
+    left_alone(&boris).await;
     anna.close();
     boris.close();
 }
@@ -129,7 +129,7 @@ async fn call_goes_past_the_node() {
     sleep(Duration::from_secs(1)).await;
     call(&anna, &boris, &boris_id).await;
     boris.core.voice().hang_up().await;
-    anna.until_state("конец", |state, _| state.call.is_none()).await;
+    left_alone(&anna).await;
     anna.close();
     boris.close();
 }
